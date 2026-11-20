@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Zaki Link</title>
+  <link rel="icon" href="logo.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="style.css">
+  <script src="i18n.js" defer></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <symbol id="i-copy" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M9 9h10v10H9zM5 15V5h10"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/></symbol>
+    <symbol id="i-gear" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1 7 17M17 7l2.1-2.1"/></g></symbol>
+    <symbol id="i-chat" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M4 5h16v11H9l-5 4z"/></symbol>
+    <symbol id="i-file" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M6 3h8l4 4v14H6zM14 3v4h4"/></symbol>
+    <symbol id="i-full" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></symbol>
+    <symbol id="i-power" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M12 3v9M6.3 6.8a8 8 0 1 0 11.4 0"/></symbol>
+  </svg>
+
+  <header class="top">
+    <div class="brand">
+      <img src="logo.svg" alt="" width="36" height="36">
+      <span class="brand-text">
+        <strong dir="ltr">Zaki Link</strong>
+        <small data-i18n="tagline"></small>
+      </span>
+    </div>
+    <div class="top-end">
+      <span id="conn" class="chip" data-state="off" role="status"><span class="dot"></span><span id="conn-text"></span></span>
+      <button type="button" class="icon-btn" id="btn-settings" data-i18n-label="settings" data-i18n-title="settings"><svg><use href="#i-gear"/></svg></button>
+    </div>
+  </header>
+
+  <!-- ============ الصفحة الرئيسية ============ -->
+  <main id="home" class="home">
+    <section class="card" aria-labelledby="t-my">
+      <h2 id="t-my" data-i18n="my_desk"></h2>
+
+      <div class="field">
+        <span class="label" id="l-id" data-i18n="your_id"></span>
+        <div class="bigrow">
+          <output id="my-id" class="big" aria-labelledby="l-id" dir="ltr">--- --- ---</output>
+          <button type="button" class="icon-btn" data-copy="my-id" data-i18n-label="copy" data-i18n-title="copy"><svg><use href="#i-copy"/></svg></button>
+        </div>
+      </div>
+
+      <div class="field">
+        <span class="label" id="l-pw" data-i18n="temp_password"></span>
+        <div class="bigrow">
+          <output id="my-pw" class="big pw" aria-labelledby="l-pw" dir="ltr">--------</output>
+          <button type="button" class="icon-btn" data-copy="my-pw" data-i18n-label="copy" data-i18n-title="copy"><svg><use href="#i-copy"/></svg></button>
+          <button type="button" class="icon-btn" id="btn-newpw" data-i18n-label="new_password" data-i18n-title="new_password"><svg><use href="#i-refresh"/></svg></button>
+        </div>
+      </div>
+
+      <p class="hint" data-i18n="share_hint"></p>
+    </section>
+
+    <section class="card" aria-labelledby="t-remote">
+      <h2 id="t-remote" data-i18n="remote_desk"></h2>
+      <form id="connect-form" autocomplete="off">
+        <label class="label" for="remote-id" data-i18n="remote_id"></label>
+        <div class="bigrow">
+          <input id="remote-id" class="big input" dir="ltr" inputmode="numeric" maxlength="11" placeholder="000 000 000" required>
+          <button type="submit" class="btn primary" id="btn-connect" data-i18n="connect"></button>
+        </div>
+      </form>
+      <h3 class="sub" data-i18n="recent"></h3>
+      <ul id="recent" class="recent"></ul>
+    </section>
+  </main>
+
+  <!-- ============ الجلسة (للمتحكّم وللجهاز المشارَك) ============ -->
+  <main id="session" class="session" hidden>
+    <div class="bar" id="bar">
+      <div class="bar-info">
+        <span class="badge" id="role-badge"></span>
+        <strong id="peer-label" dir="ltr"></strong>
+        <span id="perm-note" class="muted"></span>
+        <span id="link-note" class="warn" role="status" hidden></span>
+      </div>
+      <div class="bar-tools">
+        <span id="stats" class="muted mono" aria-live="off"></span>
+        <label class="inline" id="monitor-wrap"><span data-i18n="monitor"></span>
+          <select id="monitor"></select></label>
+        <label class="inline" id="quality-wrap"><span data-i18n="quality"></span>
+          <select id="quality">
+            <option value="speed" data-i18n="q_speed"></option>
+            <option value="balanced" data-i18n="q_balanced" selected></option>
+            <option value="quality" data-i18n="q_quality"></option>
+          </select></label>
+        <label class="inline" id="viewonly-wrap"><input type="checkbox" id="viewonly"><span data-i18n="view_only"></span></label>
+        <button type="button" class="icon-btn" id="btn-side" data-i18n-label="chat" data-i18n-title="chat" aria-pressed="false"><svg><use href="#i-chat"/></svg><span id="unread" class="unread" hidden></span></button>
+        <button type="button" class="icon-btn" id="btn-full" data-i18n-label="fullscreen" data-i18n-title="fullscreen"><svg><use href="#i-full"/></svg></button>
+        <button type="button" class="btn danger" id="btn-end"><svg><use href="#i-power"/></svg><span data-i18n="disconnect"></span></button>
+      </div>
+    </div>
+
+    <div class="body">
+      <div class="stage" id="stage">
+        <canvas id="screen" tabindex="0" data-i18n-label="remote_screen"></canvas>
+        <div id="waiting" class="overlay" role="status"></div>
+        <div id="host-view" class="overlay host" hidden>
+          <div>
+            <img src="logo.svg" alt="" width="84" height="84" class="host-logo">
+            <div class="pulse" aria-hidden="true"></div>
+            <p id="host-msg"></p>
+          </div>
+        </div>
+        <div id="drop" class="overlay drop" hidden><p data-i18n="drop_files"></p></div>
+      </div>
+
+      <aside id="side" class="side" hidden data-i18n-label="side_label">
+        <div class="tabs" role="tablist">
+          <button type="button" role="tab" id="tab-chat" aria-selected="true" aria-controls="pane-chat" data-i18n="chat"></button>
+          <button type="button" role="tab" id="tab-files" aria-selected="false" aria-controls="pane-files" data-i18n="files"></button>
+        </div>
+        <section id="pane-chat" role="tabpanel" aria-labelledby="tab-chat" class="pane">
+          <ol id="chat-log" class="chat-log" aria-live="polite"></ol>
+          <form id="chat-form" class="chat-form" autocomplete="off">
+            <input id="chat-input" maxlength="2000" data-i18n-ph="type_message" data-i18n-label="chat">
+            <button type="submit" class="btn primary" data-i18n="send"></button>
+          </form>
+        </section>
+        <section id="pane-files" role="tabpanel" aria-labelledby="tab-files" class="pane" hidden>
+          <div class="pane-actions">
+            <button type="button" class="btn" id="btn-sendfile"><svg><use href="#i-file"/></svg><span data-i18n="send_file"></span></button>
+            <input type="file" id="file-input" multiple hidden>
+          </div>
+          <ul id="transfers" class="transfers"></ul>
+        </section>
+      </aside>
+    </div>
+  </main>
+
+  <div id="toasts" class="toasts" role="status" aria-live="polite"></div>
+
+  <!-- ============ النوافذ المنبثقة ============ -->
+  <dialog id="dlg-incoming" aria-labelledby="dlg-incoming-title">
+    <form method="dialog">
+      <h2 id="dlg-incoming-title" data-i18n="incoming_title"></h2>
+      <p id="incoming-body"></p>
+      <label class="check"><input type="checkbox" id="perm-control" checked><span data-i18n="allow_control"></span></label>
+      <label class="check"><input type="checkbox" id="perm-files" checked><span data-i18n="allow_files"></span></label>
+      <div class="actions">
+        <button value="reject" class="btn" autofocus data-i18n="reject"></button>
+        <button value="accept" class="btn primary" data-i18n="accept"></button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="dlg-password" aria-labelledby="dlg-password-title">
+    <form method="dialog">
+      <h2 id="dlg-password-title" data-i18n="enter_password"></h2>
+      <p id="password-body" class="muted"></p>
+      <label class="label" for="pw-input" data-i18n="password"></label>
+      <input id="pw-input" class="input mono-input" dir="ltr" autocomplete="off" autocapitalize="characters" spellcheck="false" autofocus>
+      <div class="actions">
+        <button value="cancel" class="btn" formnovalidate data-i18n="cancel"></button>
+        <button value="connect" class="btn primary" data-i18n="connect"></button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="dlg-settings" aria-labelledby="dlg-settings-title">
+    <form method="dialog" id="settings-form">
+      <h2 id="dlg-settings-title" data-i18n="settings"></h2>
+      <label class="label" for="set-server" data-i18n="server_url"></label>
+      <input id="set-server" class="input" dir="ltr" spellcheck="false" placeholder="ws://localhost:8080" autofocus>
+      <label class="check"><input type="checkbox" id="set-rotate"><span data-i18n="rotate_pw"></span></label>
+      <label class="check"><input type="checkbox" id="set-unattended"><span data-i18n="unattended"></span></label>
+      <p class="hint" data-i18n="unattended_hint"></p>
+      <label class="check"><input type="checkbox" id="set-lowmem"><span data-i18n="low_mem"></span></label>
+      <p class="hint" data-i18n="low_mem_hint"></p>
+      <div class="actions">
+        <button value="cancel" class="btn" formnovalidate data-i18n="cancel"></button>
+        <button value="save" class="btn primary" data-i18n="save"></button>
+      </div>
+    </form>
+  </dialog>
+</body>
+</html>

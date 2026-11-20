@@ -1,0 +1,17 @@
+{
+  "name": "zakilink-server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Zaki Link signaling + relay server",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node test/e2e.js"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

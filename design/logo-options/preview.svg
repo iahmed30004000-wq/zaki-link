@@ -1,0 +1,272 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1620" height="900" viewBox="0 0 1620 900">
+<rect width="1620" height="900" fill="#FFFFFF"/><rect y="560" width="1620" height="340" fill="#0B1A24"/><g transform="translate(50 40) scale(3.75)"><defs><linearGradient id="gas0" x1="0" y1="1" x2="1" y2="0"><stop offset="0" stop-color="#0E4C66"/><stop offset="1" stop-color="#17A5BF"/></linearGradient></defs><rect x="2" y="2" width="124" height="124" rx="30" fill="#F8FAFC" stroke="#D6E0E6" stroke-width="2"/>
+    <path d="M30,84 Q64,6 98,84" fill="none" stroke="#17A5BF" stroke-width="3.2" stroke-linecap="round" stroke-dasharray="0.1 7.5" />
+    <g transform="translate(34 16) scale(.5)">
+  <polygon points="88,20 78,12 62,14 56,2 50,16 38,30 26,52 20,70 8,62 18,74 12,84 28,82 44,56 56,40 68,32 80,22" fill="url(#gas0)"/>
+  <polygon points="78,12 62,14 56,2 50,16" fill="#4FC2D8" opacity=".9"/>
+  <polygon points="88,20 78,12 68,32 80,22" fill="#4FC2D8" opacity=".85"/>
+  <polygon points="62,14 50,16 38,30 44,50" fill="#17A5BF" opacity=".55"/>
+  <polygon points="38,30 26,52 20,70 18,74" fill="#0A4B66" opacity=".8"/>
+  <polygon points="20,70 8,62 18,74" fill="#0E4C66"/>
+  <polygon points="12,84 18,74 28,82" fill="#0E4C66"/>
+  <polygon points="50,16 38,30 44,56 56,40" fill="#3FB8CF" opacity=".85"/>
+  <polygon points="56,40 68,32 80,22 74,30" fill="#2FA3BF" opacity=".9"/>
+  <path d="M28,82 Q42,72 50,58 Q60,44 72,31 L80,22 Q64,34 56,44 Q46,58 38,68 Q33,74 28,82 Z" fill="#7FD4E5" opacity=".7"/>
+  <polygon points="56,2 50,16 44,12" fill="#0E4C66" opacity=".65"/>
+  <circle cx="81" cy="21.5" r="1.6" fill="#0A3350"/></g>
+    <g>
+      <rect x="10" y="84" width="38" height="25" rx="5" fill="#0E4C66"/><rect x="14" y="88" width="30" height="17" rx="2.5" fill="#4FC2D8"/>
+      <rect x="25" y="109" width="8" height="4" fill="#0E4C66"/><rect x="19" y="112.5" width="20" height="3.6" rx="1.8" fill="#0E4C66"/>
+      <rect x="80" y="84" width="38" height="25" rx="5" fill="#0E4C66"/><rect x="84" y="88" width="30" height="17" rx="2.5" fill="#17A5BF"/>
+      <rect x="95" y="109" width="8" height="4" fill="#0E4C66"/><rect x="89" y="112.5" width="20" height="3.6" rx="1.8" fill="#0E4C66"/>
+    </g></g><circle cx="74" cy="64" r="22" fill="#1A6382"/><text x="74" y="73" font-family="Segoe UI, Arial" font-size="26" font-weight="700" fill="#fff" text-anchor="middle">1</text><g transform="translate(70 600) scale(0.75)"><defs><linearGradient id="gas1" x1="0" y1="1" x2="1" y2="0"><stop offset="0" stop-color="#0E4C66"/><stop offset="1" stop-color="#17A5BF"/></linearGradient></defs><rect x="2" y="2" width="124" height="124" rx="30" fill="#F8FAFC" stroke="#27495A" stroke-width="2"/>
+    <path d="M30,84 Q64,6 98,84" fill="none" stroke="#17A5BF" stroke-width="3.2" stroke-linecap="round" stroke-dasharray="0.1 7.5" />
+    <g transform="translate(34 16) scale(.5)">
+  <polygon points="88,20 78,12 62,14 56,2 50,16 38,30 26,52 20,70 8,62 18,74 12,84 28,82 44,56 56,40 68,32 80,22" fill="url(#gas1)"/>
+  <polygon points="78,12 62,14 56,2 50,16" fill="#4FC2D8" opacity=".9"/>
+  <polygon points="88,20 78,12 68,32 80,22" fill="#4FC2D8" opacity=".85"/>
+  <polygon points="62,14 50,16 38,30 44,50" fill="#17A5BF" opacity=".55"/>
+  <polygon points="38,30 26,52 20,70 18,74" fill="#0A4B66" opacity=".8"/>
+  <polygon points="20,70 8,62 18,74" fill="#0E4C66"/>
+  <polygon points="12,84 18,74 28,82" fill="#0E4C66"/>
+  <polygon points="50,16 38,30 44,56 56,40" fill="#3FB8CF" opacity=".85"/>
+  <polygon points="56,40 68,32 80,22 74,30" fill="#2FA3BF" opacity=".9"/>
+  <path d="M28,82 Q42,72 50,58 Q60,44 72,31 L80,22 Q64,34 56,44 Q46,58 38,68 Q33,74 28,82 Z" fill="#7FD4E5" opacity=".7"/>
+  <polygon points="56,2 50,16 44,12" fill="#0E4C66" opacity=".65"/>
+  <circle cx="81" cy="21.5" r="1.6" fill="#0A3350"/></g>
+    <g>
+      <rect x="10" y="84" width="38" height="25" rx="5" fill="#0E4C66"/><rect x="14" y="88" width="30" height="17" rx="2.5" fill="#4FC2D8"/>
+      <rect x="25" y="109" width="8" height="4" fill="#0E4C66"/><rect x="19" y="112.5" width="20" height="3.6" rx="1.8" fill="#0E4C66"/>
+      <rect x="80" y="84" width="38" height="25" rx="5" fill="#0E4C66"/><rect x="84" y="88" width="30" height="17" rx="2.5" fill="#17A5BF"/>
+      <rect x="95" y="109" width="8" height="4" fill="#0E4C66"/><rect x="89" y="112.5" width="20" height="3.6" rx="1.8" fill="#0E4C66"/>
+    </g></g><g transform="translate(200 620) scale(0.5)"><defs><linearGradient id="gas2" x1="0" y1="1" x2="1" y2="0"><stop offset="0" stop-color="#0E4C66"/><stop offset="1" stop-color="#17A5BF"/></linearGradient></defs><rect x="2" y="2" width="124" height="124" rx="30" fill="#F8FAFC" stroke="#27495A" stroke-width="2"/>
+    <path d="M30,84 Q64,6 98,84" fill="none" stroke="#17A5BF" stroke-width="3.2" stroke-linecap="round" stroke-dasharray="0.1 7.5" />
+    <g transform="translate(34 16) scale(.5)">
+  <polygon points="88,20 78,12 62,14 56,2 50,16 38,30 26,52 20,70 8,62 18,74 12,84 28,82 44,56 56,40 68,32 80,22" fill="url(#gas2)"/>
+  <polygon points="78,12 62,14 56,2 50,16" fill="#4FC2D8" opacity=".9"/>
+  <polygon points="88,20 78,12 68,32 80,22" fill="#4FC2D8" opacity=".85"/>
+  <polygon points="62,14 50,16 38,30 44,50" fill="#17A5BF" opacity=".55"/>
+  <polygon points="38,30 26,52 20,70 18,74" fill="#0A4B66" opacity=".8"/>
+  <polygon points="20,70 8,62 18,74" fill="#0E4C66"/>
+  <polygon points="12,84 18,74 28,82" fill="#0E4C66"/>
+  <polygon points="50,16 38,30 44,56 56,40" fill="#3FB8CF" opacity=".85"/>
+  <polygon points="56,40 68,32 80,22 74,30" fill="#2FA3BF" opacity=".9"/>
+  <path d="M28,82 Q42,72 50,58 Q60,44 72,31 L80,22 Q64,34 56,44 Q46,58 38,68 Q33,74 28,82 Z" fill="#7FD4E5" opacity=".7"/>
+  <polygon points="56,2 50,16 44,12" fill="#0E4C66" opacity=".65"/>
+  <circle cx="81" cy="21.5" r="1.6" fill="#0A3350"/></g>
+    <g>
+      <rect x="10" y="84" width="38" height="25" rx="5" fill="#0E4C66"/><rect x="14" y="88" width="30" height="17" rx="2.5" fill="#4FC2D8"/>
+      <rect x="25" y="109" width="8" height="4" fill="#0E4C66"/><rect x="19" y="112.5" width="20" height="3.6" rx="1.8" fill="#0E4C66"/>
+      <rect x="80" y="84" width="38" height="25" rx="5" fill="#0E4C66"/><rect x="84" y="88" width="30" height="17" rx="2.5" fill="#17A5BF"/>
+      <rect x="95" y="109" width="8" height="4" fill="#0E4C66"/><rect x="89" y="112.5" width="20" height="3.6" rx="1.8" fill="#0E4C66"/>
+    </g></g><g transform="translate(300 632) scale(0.3125)"><defs><linearGradient id="gas3" x1="0" y1="1" x2="1" y2="0"><stop offset="0" stop-color="#0E4C66"/><stop offset="1" stop-color="#17A5BF"/></linearGradient></defs><rect x="2" y="2" width="124" height="124" rx="30" fill="#F8FAFC" stroke="#27495A" stroke-width="2"/>
+    <path d="M30,84 Q64,6 98,84" fill="none" stroke="#17A5BF" stroke-width="3.2" stroke-linecap="round" stroke-dasharray="0.1 7.5" />
+    <g transform="translate(34 16) scale(.5)">
+  <polygon points="88,20 78,12 62,14 56,2 50,16 38,30 26,52 20,70 8,62 18,74 12,84 28,82 44,56 56,40 68,32 80,22" fill="url(#gas3)"/>
+  <polygon points="78,12 62,14 56,2 50,16" fill="#4FC2D8" opacity=".9"/>
+  <polygon points="88,20 78,12 68,32 80,22" fill="#4FC2D8" opacity=".85"/>
+  <polygon points="62,14 50,16 38,30 44,50" fill="#17A5BF" opacity=".55"/>
+  <polygon points="38,30 26,52 20,70 18,74" fill="#0A4B66" opacity=".8"/>
+  <polygon points="20,70 8,62 18,74" fill="#0E4C66"/>
+  <polygon points="12,84 18,74 28,82" fill="#0E4C66"/>
+  <polygon points="50,16 38,30 44,56 56,40" fill="#3FB8CF" opacity=".85"/>
+  <polygon points="56,40 68,32 80,22 74,30" fill="#2FA3BF" opacity=".9"/>
+  <path d="M28,82 Q42,72 50,58 Q60,44 72,31 L80,22 Q64,34 56,44 Q46,58 38,68 Q33,74 28,82 Z" fill="#7FD4E5" opacity=".7"/>
+  <polygon points="56,2 50,16 44,12" fill="#0E4C66" opacity=".65"/>
+  <circle cx="81" cy="21.5" r="1.6" fill="#0A3350"/></g>
+    <g>
+      <rect x="10" y="84" width="38" height="25" rx="5" fill="#0E4C66"/><rect x="14" y="88" width="30" height="17" rx="2.5" fill="#4FC2D8"/>
+      <rect x="25" y="109" width="8" height="4" fill="#0E4C66"/><rect x="19" y="112.5" width="20" height="3.6" rx="1.8" fill="#0E4C66"/>
+      <rect x="80" y="84" width="38" height="25" rx="5" fill="#0E4C66"/><rect x="84" y="88" width="30" height="17" rx="2.5" fill="#17A5BF"/>
+      <rect x="95" y="109" width="8" height="4" fill="#0E4C66"/><rect x="89" y="112.5" width="20" height="3.6" rx="1.8" fill="#0E4C66"/>
+    </g></g><g transform="translate(370 640) scale(0.1875)"><defs><linearGradient id="gas4" x1="0" y1="1" x2="1" y2="0"><stop offset="0" stop-color="#0E4C66"/><stop offset="1" stop-color="#17A5BF"/></linearGradient></defs><rect x="2" y="2" width="124" height="124" rx="30" fill="#F8FAFC" stroke="#27495A" stroke-width="2"/>
+    <path d="M30,84 Q64,6 98,84" fill="none" stroke="#17A5BF" stroke-width="3.2" stroke-linecap="round" stroke-dasharray="0.1 7.5" />
+    <g transform="translate(34 16) scale(.5)">
+  <polygon points="88,20 78,12 62,14 56,2 50,16 38,30 26,52 20,70 8,62 18,74 12,84 28,82 44,56 56,40 68,32 80,22" fill="url(#gas4)"/>
+  <polygon points="78,12 62,14 56,2 50,16" fill="#4FC2D8" opacity=".9"/>
+  <polygon points="88,20 78,12 68,32 80,22" fill="#4FC2D8" opacity=".85"/>
+  <polygon points="62,14 50,16 38,30 44,50" fill="#17A5BF" opacity=".55"/>
+  <polygon points="38,30 26,52 20,70 18,74" fill="#0A4B66" opacity=".8"/>
+  <polygon points="20,70 8,62 18,74" fill="#0E4C66"/>
+  <polygon points="12,84 18,74 28,82" fill="#0E4C66"/>
+  <polygon points="50,16 38,30 44,56 56,40" fill="#3FB8CF" opacity=".85"/>
+  <polygon points="56,40 68,32 80,22 74,30" fill="#2FA3BF" opacity=".9"/>
+  <path d="M28,82 Q42,72 50,58 Q60,44 72,31 L80,22 Q64,34 56,44 Q46,58 38,68 Q33,74 28,82 Z" fill="#7FD4E5" opacity=".7"/>
+  <polygon points="56,2 50,16 44,12" fill="#0E4C66" opacity=".65"/>
+  <circle cx="81" cy="21.5" r="1.6" fill="#0A3350"/></g>
+    <g>
+      <rect x="10" y="84" width="38" height="25" rx="5" fill="#0E4C66"/><rect x="14" y="88" width="30" height="17" rx="2.5" fill="#4FC2D8"/>
+      <rect x="25" y="109" width="8" height="4" fill="#0E4C66"/><rect x="19" y="112.5" width="20" height="3.6" rx="1.8" fill="#0E4C66"/>
+      <rect x="80" y="84" width="38" height="25" rx="5" fill="#0E4C66"/><rect x="84" y="88" width="30" height="17" rx="2.5" fill="#17A5BF"/>
+      <rect x="95" y="109" width="8" height="4" fill="#0E4C66"/><rect x="89" y="112.5" width="20" height="3.6" rx="1.8" fill="#0E4C66"/>
+    </g></g><g transform="translate(415 644) scale(0.125)"><defs><linearGradient id="gas5" x1="0" y1="1" x2="1" y2="0"><stop offset="0" stop-color="#0E4C66"/><stop offset="1" stop-color="#17A5BF"/></linearGradient></defs><rect x="2" y="2" width="124" height="124" rx="30" fill="#F8FAFC" stroke="#27495A" stroke-width="2"/>
+    <path d="M30,84 Q64,6 98,84" fill="none" stroke="#17A5BF" stroke-width="3.2" stroke-linecap="round" stroke-dasharray="0.1 7.5" />
+    <g transform="translate(34 16) scale(.5)">
+  <polygon points="88,20 78,12 62,14 56,2 50,16 38,30 26,52 20,70 8,62 18,74 12,84 28,82 44,56 56,40 68,32 80,22" fill="url(#gas5)"/>
+  <polygon points="78,12 62,14 56,2 50,16" fill="#4FC2D8" opacity=".9"/>
+  <polygon points="88,20 78,12 68,32 80,22" fill="#4FC2D8" opacity=".85"/>
+  <polygon points="62,14 50,16 38,30 44,50" fill="#17A5BF" opacity=".55"/>
+  <polygon points="38,30 26,52 20,70 18,74" fill="#0A4B66" opacity=".8"/>
+  <polygon points="20,70 8,62 18,74" fill="#0E4C66"/>
+  <polygon points="12,84 18,74 28,82" fill="#0E4C66"/>
+  <polygon points="50,16 38,30 44,56 56,40" fill="#3FB8CF" opacity=".85"/>
+  <polygon points="56,40 68,32 80,22 74,30" fill="#2FA3BF" opacity=".9"/>
+  <path d="M28,82 Q42,72 50,58 Q60,44 72,31 L80,22 Q64,34 56,44 Q46,58 38,68 Q33,74 28,82 Z" fill="#7FD4E5" opacity=".7"/>
+  <polygon points="56,2 50,16 44,12" fill="#0E4C66" opacity=".65"/>
+  <circle cx="81" cy="21.5" r="1.6" fill="#0A3350"/></g>
+    <g>
+      <rect x="10" y="84" width="38" height="25" rx="5" fill="#0E4C66"/><rect x="14" y="88" width="30" height="17" rx="2.5" fill="#4FC2D8"/>
+      <rect x="25" y="109" width="8" height="4" fill="#0E4C66"/><rect x="19" y="112.5" width="20" height="3.6" rx="1.8" fill="#0E4C66"/>
+      <rect x="80" y="84" width="38" height="25" rx="5" fill="#0E4C66"/><rect x="84" y="88" width="30" height="17" rx="2.5" fill="#17A5BF"/>
+      <rect x="95" y="109" width="8" height="4" fill="#0E4C66"/><rect x="89" y="112.5" width="20" height="3.6" rx="1.8" fill="#0E4C66"/>
+    </g></g><g transform="translate(580 40) scale(3.75)"><defs><linearGradient id="gbs6" x1="0" y1="1" x2="1" y2="0"><stop offset="0" stop-color="#0E4C66"/><stop offset="1" stop-color="#17A5BF"/></linearGradient></defs><rect x="2" y="2" width="124" height="124" rx="30" fill="#F8FAFC" stroke="#D6E0E6" stroke-width="2"/>
+    <polygon points="20,22 108,22 108,40 20,40" fill="#17A5BF"/>
+    <polygon points="86,40 108,40 42,88 20,88" fill="#4FC2D8"/>
+    <polygon points="20,88 108,88 108,106 20,106" fill="#0E4C66"/>
+    <polygon points="108,22 108,40 86,40" fill="#7FD4E5" opacity=".85"/>
+    <polygon points="20,88 42,88 20,106" fill="#0A3350" opacity=".55"/>
+    <polygon points="20,22 20,40 40,40" fill="#0E4C66" opacity=".35"/>
+    <polygon points="84,60 84,98 94,89 101,106 108,103 101,86 114,85" fill="#FFFFFF" stroke="#0E4C66" stroke-width="2.6" stroke-linejoin="round"/></g><circle cx="604" cy="64" r="22" fill="#1A6382"/><text x="604" y="73" font-family="Segoe UI, Arial" font-size="26" font-weight="700" fill="#fff" text-anchor="middle">2</text><g transform="translate(600 600) scale(0.75)"><defs><linearGradient id="gbs7" x1="0" y1="1" x2="1" y2="0"><stop offset="0" stop-color="#0E4C66"/><stop offset="1" stop-color="#17A5BF"/></linearGradient></defs><rect x="2" y="2" width="124" height="124" rx="30" fill="#F8FAFC" stroke="#27495A" stroke-width="2"/>
+    <polygon points="20,22 108,22 108,40 20,40" fill="#17A5BF"/>
+    <polygon points="86,40 108,40 42,88 20,88" fill="#4FC2D8"/>
+    <polygon points="20,88 108,88 108,106 20,106" fill="#0E4C66"/>
+    <polygon points="108,22 108,40 86,40" fill="#7FD4E5" opacity=".85"/>
+    <polygon points="20,88 42,88 20,106" fill="#0A3350" opacity=".55"/>
+    <polygon points="20,22 20,40 40,40" fill="#0E4C66" opacity=".35"/>
+    <polygon points="84,60 84,98 94,89 101,106 108,103 101,86 114,85" fill="#FFFFFF" stroke="#0E4C66" stroke-width="2.6" stroke-linejoin="round"/></g><g transform="translate(730 620) scale(0.5)"><defs><linearGradient id="gbs8" x1="0" y1="1" x2="1" y2="0"><stop offset="0" stop-color="#0E4C66"/><stop offset="1" stop-color="#17A5BF"/></linearGradient></defs><rect x="2" y="2" width="124" height="124" rx="30" fill="#F8FAFC" stroke="#27495A" stroke-width="2"/>
+    <polygon points="20,22 108,22 108,40 20,40" fill="#17A5BF"/>
+    <polygon points="86,40 108,40 42,88 20,88" fill="#4FC2D8"/>
+    <polygon points="20,88 108,88 108,106 20,106" fill="#0E4C66"/>
+    <polygon points="108,22 108,40 86,40" fill="#7FD4E5" opacity=".85"/>
+    <polygon points="20,88 42,88 20,106" fill="#0A3350" opacity=".55"/>
+    <polygon points="20,22 20,40 40,40" fill="#0E4C66" opacity=".35"/>
+    <polygon points="84,60 84,98 94,89 101,106 108,103 101,86 114,85" fill="#FFFFFF" stroke="#0E4C66" stroke-width="2.6" stroke-linejoin="round"/></g><g transform="translate(830 632) scale(0.3125)"><defs><linearGradient id="gbs9" x1="0" y1="1" x2="1" y2="0"><stop offset="0" stop-color="#0E4C66"/><stop offset="1" stop-color="#17A5BF"/></linearGradient></defs><rect x="2" y="2" width="124" height="124" rx="30" fill="#F8FAFC" stroke="#27495A" stroke-width="2"/>
+    <polygon points="20,22 108,22 108,40 20,40" fill="#17A5BF"/>
+    <polygon points="86,40 108,40 42,88 20,88" fill="#4FC2D8"/>
+    <polygon points="20,88 108,88 108,106 20,106" fill="#0E4C66"/>
+    <polygon points="108,22 108,40 86,40" fill="#7FD4E5" opacity=".85"/>
+    <polygon points="20,88 42,88 20,106" fill="#0A3350" opacity=".55"/>
+    <polygon points="20,22 20,40 40,40" fill="#0E4C66" opacity=".35"/>
+    <polygon points="84,60 84,98 94,89 101,106 108,103 101,86 114,85" fill="#FFFFFF" stroke="#0E4C66" stroke-width="2.6" stroke-linejoin="round"/></g><g transform="translate(900 640) scale(0.1875)"><defs><linearGradient id="gbs10" x1="0" y1="1" x2="1" y2="0"><stop offset="0" stop-color="#0E4C66"/><stop offset="1" stop-color="#17A5BF"/></linearGradient></defs><rect x="2" y="2" width="124" height="124" rx="30" fill="#F8FAFC" stroke="#27495A" stroke-width="2"/>
+    <polygon points="20,22 108,22 108,40 20,40" fill="#17A5BF"/>
+    <polygon points="86,40 108,40 42,88 20,88" fill="#4FC2D8"/>
+    <polygon points="20,88 108,88 108,106 20,106" fill="#0E4C66"/>
+    <polygon points="108,22 108,40 86,40" fill="#7FD4E5" opacity=".85"/>
+    <polygon points="20,88 42,88 20,106" fill="#0A3350" opacity=".55"/>
+    <polygon points="20,22 20,40 40,40" fill="#0E4C66" opacity=".35"/>
+    <polygon points="84,60 84,98 94,89 101,106 108,103 101,86 114,85" fill="#FFFFFF" stroke="#0E4C66" stroke-width="2.6" stroke-linejoin="round"/></g><g transform="translate(945 644) scale(0.125)"><defs><linearGradient id="gbs11" x1="0" y1="1" x2="1" y2="0"><stop offset="0" stop-color="#0E4C66"/><stop offset="1" stop-color="#17A5BF"/></linearGradient></defs><rect x="2" y="2" width="124" height="124" rx="30" fill="#F8FAFC" stroke="#27495A" stroke-width="2"/>
+    <polygon points="20,22 108,22 108,40 20,40" fill="#17A5BF"/>
+    <polygon points="86,40 108,40 42,88 20,88" fill="#4FC2D8"/>
+    <polygon points="20,88 108,88 108,106 20,106" fill="#0E4C66"/>
+    <polygon points="108,22 108,40 86,40" fill="#7FD4E5" opacity=".85"/>
+    <polygon points="20,88 42,88 20,106" fill="#0A3350" opacity=".55"/>
+    <polygon points="20,22 20,40 40,40" fill="#0E4C66" opacity=".35"/>
+    <polygon points="84,60 84,98 94,89 101,106 108,103 101,86 114,85" fill="#FFFFFF" stroke="#0E4C66" stroke-width="2.6" stroke-linejoin="round"/></g><g transform="translate(1110 40) scale(3.75)"><defs><linearGradient id="gcs12" x1="0" y1="1" x2="1" y2="0"><stop offset="0" stop-color="#0E4C66"/><stop offset="1" stop-color="#17A5BF"/></linearGradient></defs><rect x="2" y="2" width="124" height="124" rx="30" fill="#F8FAFC" stroke="#D6E0E6" stroke-width="2"/>
+    <rect x="14" y="20" width="100" height="70" rx="10" fill="#0E4C66"/>
+    <rect x="20" y="26" width="88" height="58" rx="5" fill="#EAF6FA"/>
+    <g transform="translate(36.6 30.6) scale(.58)">
+  <polygon points="88,20 78,12 62,14 56,2 50,16 38,30 26,52 20,70 8,62 18,74 12,84 28,82 44,56 56,40 68,32 80,22" fill="url(#gcs12)"/>
+  <polygon points="78,12 62,14 56,2 50,16" fill="#4FC2D8" opacity=".9"/>
+  <polygon points="88,20 78,12 68,32 80,22" fill="#4FC2D8" opacity=".85"/>
+  <polygon points="62,14 50,16 38,30 44,50" fill="#17A5BF" opacity=".55"/>
+  <polygon points="38,30 26,52 20,70 18,74" fill="#0A4B66" opacity=".8"/>
+  <polygon points="20,70 8,62 18,74" fill="#0E4C66"/>
+  <polygon points="12,84 18,74 28,82" fill="#0E4C66"/>
+  <polygon points="50,16 38,30 44,56 56,40" fill="#3FB8CF" opacity=".85"/>
+  <polygon points="56,40 68,32 80,22 74,30" fill="#2FA3BF" opacity=".9"/>
+  <path d="M28,82 Q42,72 50,58 Q60,44 72,31 L80,22 Q64,34 56,44 Q46,58 38,68 Q33,74 28,82 Z" fill="#7FD4E5" opacity=".7"/>
+  <polygon points="56,2 50,16 44,12" fill="#0E4C66" opacity=".65"/>
+  <circle cx="81" cy="21.5" r="1.6" fill="#0A3350"/></g>
+    <rect x="56" y="90" width="16" height="10" fill="#0E4C66"/>
+    <rect x="40" y="99" width="48" height="8" rx="4" fill="#0E4C66"/>
+    <polygon points="88,66 88,100 97,92 103,106 109,103.5 103,90 115,89" fill="#FFFFFF" stroke="#0E4C66" stroke-width="2.6" stroke-linejoin="round"/></g><circle cx="1134" cy="64" r="22" fill="#1A6382"/><text x="1134" y="73" font-family="Segoe UI, Arial" font-size="26" font-weight="700" fill="#fff" text-anchor="middle">3</text><g transform="translate(1130 600) scale(0.75)"><defs><linearGradient id="gcs13" x1="0" y1="1" x2="1" y2="0"><stop offset="0" stop-color="#0E4C66"/><stop offset="1" stop-color="#17A5BF"/></linearGradient></defs><rect x="2" y="2" width="124" height="124" rx="30" fill="#F8FAFC" stroke="#27495A" stroke-width="2"/>
+    <rect x="14" y="20" width="100" height="70" rx="10" fill="#0E4C66"/>
+    <rect x="20" y="26" width="88" height="58" rx="5" fill="#EAF6FA"/>
+    <g transform="translate(36.6 30.6) scale(.58)">
+  <polygon points="88,20 78,12 62,14 56,2 50,16 38,30 26,52 20,70 8,62 18,74 12,84 28,82 44,56 56,40 68,32 80,22" fill="url(#gcs13)"/>
+  <polygon points="78,12 62,14 56,2 50,16" fill="#4FC2D8" opacity=".9"/>
+  <polygon points="88,20 78,12 68,32 80,22" fill="#4FC2D8" opacity=".85"/>
+  <polygon points="62,14 50,16 38,30 44,50" fill="#17A5BF" opacity=".55"/>
+  <polygon points="38,30 26,52 20,70 18,74" fill="#0A4B66" opacity=".8"/>
+  <polygon points="20,70 8,62 18,74" fill="#0E4C66"/>
+  <polygon points="12,84 18,74 28,82" fill="#0E4C66"/>
+  <polygon points="50,16 38,30 44,56 56,40" fill="#3FB8CF" opacity=".85"/>
+  <polygon points="56,40 68,32 80,22 74,30" fill="#2FA3BF" opacity=".9"/>
+  <path d="M28,82 Q42,72 50,58 Q60,44 72,31 L80,22 Q64,34 56,44 Q46,58 38,68 Q33,74 28,82 Z" fill="#7FD4E5" opacity=".7"/>
+  <polygon points="56,2 50,16 44,12" fill="#0E4C66" opacity=".65"/>
+  <circle cx="81" cy="21.5" r="1.6" fill="#0A3350"/></g>
+    <rect x="56" y="90" width="16" height="10" fill="#0E4C66"/>
+    <rect x="40" y="99" width="48" height="8" rx="4" fill="#0E4C66"/>
+    <polygon points="88,66 88,100 97,92 103,106 109,103.5 103,90 115,89" fill="#FFFFFF" stroke="#0E4C66" stroke-width="2.6" stroke-linejoin="round"/></g><g transform="translate(1260 620) scale(0.5)"><defs><linearGradient id="gcs14" x1="0" y1="1" x2="1" y2="0"><stop offset="0" stop-color="#0E4C66"/><stop offset="1" stop-color="#17A5BF"/></linearGradient></defs><rect x="2" y="2" width="124" height="124" rx="30" fill="#F8FAFC" stroke="#27495A" stroke-width="2"/>
+    <rect x="14" y="20" width="100" height="70" rx="10" fill="#0E4C66"/>
+    <rect x="20" y="26" width="88" height="58" rx="5" fill="#EAF6FA"/>
+    <g transform="translate(36.6 30.6) scale(.58)">
+  <polygon points="88,20 78,12 62,14 56,2 50,16 38,30 26,52 20,70 8,62 18,74 12,84 28,82 44,56 56,40 68,32 80,22" fill="url(#gcs14)"/>
+  <polygon points="78,12 62,14 56,2 50,16" fill="#4FC2D8" opacity=".9"/>
+  <polygon points="88,20 78,12 68,32 80,22" fill="#4FC2D8" opacity=".85"/>
+  <polygon points="62,14 50,16 38,30 44,50" fill="#17A5BF" opacity=".55"/>
+  <polygon points="38,30 26,52 20,70 18,74" fill="#0A4B66" opacity=".8"/>
+  <polygon points="20,70 8,62 18,74" fill="#0E4C66"/>
+  <polygon points="12,84 18,74 28,82" fill="#0E4C66"/>
+  <polygon points="50,16 38,30 44,56 56,40" fill="#3FB8CF" opacity=".85"/>
+  <polygon points="56,40 68,32 80,22 74,30" fill="#2FA3BF" opacity=".9"/>
+  <path d="M28,82 Q42,72 50,58 Q60,44 72,31 L80,22 Q64,34 56,44 Q46,58 38,68 Q33,74 28,82 Z" fill="#7FD4E5" opacity=".7"/>
+  <polygon points="56,2 50,16 44,12" fill="#0E4C66" opacity=".65"/>
+  <circle cx="81" cy="21.5" r="1.6" fill="#0A3350"/></g>
+    <rect x="56" y="90" width="16" height="10" fill="#0E4C66"/>
+    <rect x="40" y="99" width="48" height="8" rx="4" fill="#0E4C66"/>
+    <polygon points="88,66 88,100 97,92 103,106 109,103.5 103,90 115,89" fill="#FFFFFF" stroke="#0E4C66" stroke-width="2.6" stroke-linejoin="round"/></g><g transform="translate(1360 632) scale(0.3125)"><defs><linearGradient id="gcs15" x1="0" y1="1" x2="1" y2="0"><stop offset="0" stop-color="#0E4C66"/><stop offset="1" stop-color="#17A5BF"/></linearGradient></defs><rect x="2" y="2" width="124" height="124" rx="30" fill="#F8FAFC" stroke="#27495A" stroke-width="2"/>
+    <rect x="14" y="20" width="100" height="70" rx="10" fill="#0E4C66"/>
+    <rect x="20" y="26" width="88" height="58" rx="5" fill="#EAF6FA"/>
+    <g transform="translate(36.6 30.6) scale(.58)">
+  <polygon points="88,20 78,12 62,14 56,2 50,16 38,30 26,52 20,70 8,62 18,74 12,84 28,82 44,56 56,40 68,32 80,22" fill="url(#gcs15)"/>
+  <polygon points="78,12 62,14 56,2 50,16" fill="#4FC2D8" opacity=".9"/>
+  <polygon points="88,20 78,12 68,32 80,22" fill="#4FC2D8" opacity=".85"/>
+  <polygon points="62,14 50,16 38,30 44,50" fill="#17A5BF" opacity=".55"/>
+  <polygon points="38,30 26,52 20,70 18,74" fill="#0A4B66" opacity=".8"/>
+  <polygon points="20,70 8,62 18,74" fill="#0E4C66"/>
+  <polygon points="12,84 18,74 28,82" fill="#0E4C66"/>
+  <polygon points="50,16 38,30 44,56 56,40" fill="#3FB8CF" opacity=".85"/>
+  <polygon points="56,40 68,32 80,22 74,30" fill="#2FA3BF" opacity=".9"/>
+  <path d="M28,82 Q42,72 50,58 Q60,44 72,31 L80,22 Q64,34 56,44 Q46,58 38,68 Q33,74 28,82 Z" fill="#7FD4E5" opacity=".7"/>
+  <polygon points="56,2 50,16 44,12" fill="#0E4C66" opacity=".65"/>
+  <circle cx="81" cy="21.5" r="1.6" fill="#0A3350"/></g>
+    <rect x="56" y="90" width="16" height="10" fill="#0E4C66"/>
+    <rect x="40" y="99" width="48" height="8" rx="4" fill="#0E4C66"/>
+    <polygon points="88,66 88,100 97,92 103,106 109,103.5 103,90 115,89" fill="#FFFFFF" stroke="#0E4C66" stroke-width="2.6" stroke-linejoin="round"/></g><g transform="translate(1430 640) scale(0.1875)"><defs><linearGradient id="gcs16" x1="0" y1="1" x2="1" y2="0"><stop offset="0" stop-color="#0E4C66"/><stop offset="1" stop-color="#17A5BF"/></linearGradient></defs><rect x="2" y="2" width="124" height="124" rx="30" fill="#F8FAFC" stroke="#27495A" stroke-width="2"/>
+    <rect x="14" y="20" width="100" height="70" rx="10" fill="#0E4C66"/>
+    <rect x="20" y="26" width="88" height="58" rx="5" fill="#EAF6FA"/>
+    <g transform="translate(36.6 30.6) scale(.58)">
+  <polygon points="88,20 78,12 62,14 56,2 50,16 38,30 26,52 20,70 8,62 18,74 12,84 28,82 44,56 56,40 68,32 80,22" fill="url(#gcs16)"/>
+  <polygon points="78,12 62,14 56,2 50,16" fill="#4FC2D8" opacity=".9"/>
+  <polygon points="88,20 78,12 68,32 80,22" fill="#4FC2D8" opacity=".85"/>
+  <polygon points="62,14 50,16 38,30 44,50" fill="#17A5BF" opacity=".55"/>
+  <polygon points="38,30 26,52 20,70 18,74" fill="#0A4B66" opacity=".8"/>
+  <polygon points="20,70 8,62 18,74" fill="#0E4C66"/>
+  <polygon points="12,84 18,74 28,82" fill="#0E4C66"/>
+  <polygon points="50,16 38,30 44,56 56,40" fill="#3FB8CF" opacity=".85"/>
+  <polygon points="56,40 68,32 80,22 74,30" fill="#2FA3BF" opacity=".9"/>
+  <path d="M28,82 Q42,72 50,58 Q60,44 72,31 L80,22 Q64,34 56,44 Q46,58 38,68 Q33,74 28,82 Z" fill="#7FD4E5" opacity=".7"/>
+  <polygon points="56,2 50,16 44,12" fill="#0E4C66" opacity=".65"/>
+  <circle cx="81" cy="21.5" r="1.6" fill="#0A3350"/></g>
+    <rect x="56" y="90" width="16" height="10" fill="#0E4C66"/>
+    <rect x="40" y="99" width="48" height="8" rx="4" fill="#0E4C66"/>
+    <polygon points="88,66 88,100 97,92 103,106 109,103.5 103,90 115,89" fill="#FFFFFF" stroke="#0E4C66" stroke-width="2.6" stroke-linejoin="round"/></g><g transform="translate(1475 644) scale(0.125)"><defs><linearGradient id="gcs17" x1="0" y1="1" x2="1" y2="0"><stop offset="0" stop-color="#0E4C66"/><stop offset="1" stop-color="#17A5BF"/></linearGradient></defs><rect x="2" y="2" width="124" height="124" rx="30" fill="#F8FAFC" stroke="#27495A" stroke-width="2"/>
+    <rect x="14" y="20" width="100" height="70" rx="10" fill="#0E4C66"/>
+    <rect x="20" y="26" width="88" height="58" rx="5" fill="#EAF6FA"/>
+    <g transform="translate(36.6 30.6) scale(.58)">
+  <polygon points="88,20 78,12 62,14 56,2 50,16 38,30 26,52 20,70 8,62 18,74 12,84 28,82 44,56 56,40 68,32 80,22" fill="url(#gcs17)"/>
+  <polygon points="78,12 62,14 56,2 50,16" fill="#4FC2D8" opacity=".9"/>
+  <polygon points="88,20 78,12 68,32 80,22" fill="#4FC2D8" opacity=".85"/>
+  <polygon points="62,14 50,16 38,30 44,50" fill="#17A5BF" opacity=".55"/>
+  <polygon points="38,30 26,52 20,70 18,74" fill="#0A4B66" opacity=".8"/>
+  <polygon points="20,70 8,62 18,74" fill="#0E4C66"/>
+  <polygon points="12,84 18,74 28,82" fill="#0E4C66"/>
+  <polygon points="50,16 38,30 44,56 56,40" fill="#3FB8CF" opacity=".85"/>
+  <polygon points="56,40 68,32 80,22 74,30" fill="#2FA3BF" opacity=".9"/>
+  <path d="M28,82 Q42,72 50,58 Q60,44 72,31 L80,22 Q64,34 56,44 Q46,58 38,68 Q33,74 28,82 Z" fill="#7FD4E5" opacity=".7"/>
+  <polygon points="56,2 50,16 44,12" fill="#0E4C66" opacity=".65"/>
+  <circle cx="81" cy="21.5" r="1.6" fill="#0A3350"/></g>
+    <rect x="56" y="90" width="16" height="10" fill="#0E4C66"/>
+    <rect x="40" y="99" width="48" height="8" rx="4" fill="#0E4C66"/>
+    <polygon points="88,66 88,100 97,92 103,106 109,103.5 103,90 115,89" fill="#FFFFFF" stroke="#0E4C66" stroke-width="2.6" stroke-linejoin="round"/></g></svg>

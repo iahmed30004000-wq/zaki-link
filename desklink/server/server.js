@@ -1,0 +1,263 @@
+// DeskLink signaling + relay server.
+//
+// Every client registers a 9-digit ID (+ a secret key that "owns" the ID).
+// A viewer asks to connect to an ID; the host authenticates the viewer
+// (challenge/response on the host side, the server never sees passwords) and
+// the user on the host accepts. Only after the host sends `accept` does the
+// server relay session traffic between the two peers.
+//
+// Stability
+//   * An accepted session survives a dropped socket for GRACE_MS. The peer is
+//     told `{t:'peer', state:'down'|'up'}`; the dropped client simply
+//     re-registers with the same id+key and the session continues.
+//   * Memory is bounded: video frames are dropped (never queued) when the
+//     receiving socket is backed up, and the host is asked for a fresh frame
+//     once the receiver drains. Pending handshakes expire.
+//
+// Wire format
+//   text frames   : JSON  { t: <type>, to: <id>, ... }   -> forwarded with `from`
+//   binary frames : [u32 BE peerId][u8 kind][payload]    -> peerId is rewritten
+//                   to the sender's id before forwarding
+//                   kind 1 = video frame, 2 = file chunk
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { WebSocketServer } from 'ws';
+
+const PORT = Number(process.env.PORT || 8080);
+const HOST = process.env.HOST || '0.0.0.0';
+const DATA_DIR = process.env.DATA_DIR || path.join(path.dirname(fileURLToPath(import.meta.url)), 'data');
+const KEYS_FILE = path.join(DATA_DIR, 'keys.json');
+const MAX_PAYLOAD = 2 * 1024 * 1024;
+const GRACE_MS = Number(process.env.GRACE_MS || 120_000);       // how long a dropped peer may come back
+const PENDING_MS = Number(process.env.PENDING_MS || 120_000);   // handshake must finish within this
+const MAX_VIDEO_BUFFER = 1024 * 1024;                           // drop video when the viewer socket holds more than this
+const DRAINED_BUFFER = 128 * 1024;                              // ...and ask for a fresh frame below this
+const MAX_CLIENTS = Number(process.env.MAX_CLIENTS || 20_000);
+const MAX_PENDING_PER_VIEWER = 5;
+
+// Text message types a peer may send while a session is still pending.
+const PENDING_FROM_VIEWER = new Set(['auth']);
+const PENDING_FROM_HOST = new Set(['challenge', 'accept', 'reject']);
+
+fs.mkdirSync(DATA_DIR, { recursive: true });
+let keys = {};
+try { keys = JSON.parse(fs.readFileSync(KEYS_FILE, 'utf8')); } catch { /* first run */ }
+let saveTimer = null;
+function saveKeys() {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => {
+    fs.writeFile(KEYS_FILE, JSON.stringify(keys), () => {});
+  }, 500);
+}
+
+/** @type {Map<number, import('ws').WebSocket>} */
+const online = new Map();
+/** sessions: key "viewer>host" -> { viewer, host, active, down:Set<id>, timer, stale } */
+const sessions = new Map();
+
+const sKey = (viewer, host) => `${viewer}>${host}`;
+function findSession(a, b) {
+  return sessions.get(sKey(a, b)) || sessions.get(sKey(b, a)) || null;
+}
+function sessionsOf(id) {
+  return [...sessions.values()].filter((s) => s.viewer === id || s.host === id);
+}
+function sendJson(ws, obj) {
+  if (ws && ws.readyState === ws.OPEN) ws.send(JSON.stringify(obj));
+}
+function endSession(s, reason, notify = true) {
+  clearTimeout(s.timer);
+  sessions.delete(sKey(s.viewer, s.host));
+  if (!notify) return;
+  sendJson(online.get(s.viewer), { t: 'bye', from: s.host, reason });
+  sendJson(online.get(s.host), { t: 'bye', from: s.viewer, reason });
+}
+
+const server = http.createServer((req, res) => {
+  if (req.url === '/health') {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ ok: true, online: online.size, sessions: sessions.size, rssMB: Math.round(process.memoryUsage().rss / 1048576) }));
+    return;
+  }
+  res.writeHead(404); res.end();
+});
+const wss = new WebSocketServer({ server, maxPayload: MAX_PAYLOAD, perMessageDeflate: false });
+
+wss.on('connection', (ws) => {
+  if (wss.clients.size > MAX_CLIENTS) { ws.close(1013, 'busy'); return; }
+  ws.id = null;
+  ws.isAlive = true;
+  ws.connectTimes = [];
+  ws.on('pong', () => { ws.isAlive = true; });
+
+  ws.on('message', (data, isBinary) => {
+    try {
+      if (isBinary) handleBinary(ws, data);
+      else handleText(ws, data.toString());
+    } catch (e) {
+      sendJson(ws, { t: 'error', code: 'bad_message' });
+    }
+  });
+  ws.on('close', () => onClose(ws));
+  ws.on('error', () => {});
+});
+
+function onClose(ws) {
+  if (ws.id === null || online.get(ws.id) !== ws) return;
+  const id = ws.id;
+  online.delete(id);
+  for (const s of sessionsOf(id)) {
+    if (!s.active) { endSession(s, 'disconnected'); continue; }
+    // accepted session: keep it alive for a grace period so the client can reconnect
+    s.down.add(id);
+    const otherId = s.viewer === id ? s.host : s.viewer;
+    sendJson(online.get(otherId), { t: 'peer', from: id, state: 'down' });
+    if (!s.timer) s.timer = setTimeout(() => endSession(s, 'timeout'), GRACE_MS);
+  }
+}
+
+function handleText(ws, raw) {
+  const m = JSON.parse(raw);
+  if (typeof m !== 'object' || m === null || typeof m.t !== 'string') return;
+
+  if (m.t === 'register') return register(ws, m);
+  if (ws.id === null) return sendJson(ws, { t: 'error', code: 'not_registered' });
+  if (m.t === 'ping') return sendJson(ws, { t: 'pong' });
+  if (m.t === 'connect') return connect(ws, m);
+
+  const to = Number(m.to);
+  if (!Number.isInteger(to)) return;
+  const s = findSession(ws.id, to);
+  if (!s) return sendJson(ws, { t: 'error', code: 'no_session', to });
+
+  if (m.t === 'bye') return endSession(s, m.reason || 'closed');
+
+  if (!s.active) {
+    const isHost = s.host === ws.id;
+    const allowed = isHost ? PENDING_FROM_HOST : PENDING_FROM_VIEWER;
+    if (!allowed.has(m.t)) return sendJson(ws, { t: 'error', code: 'not_authorized', to });
+    if (m.t === 'accept' && isHost) { s.active = true; clearTimeout(s.timer); s.timer = null; }
+    if (m.t === 'reject' && isHost) {
+      forward(ws, to, m);
+      return endSession(s, 'rejected', false);
+    }
+  }
+  forward(ws, to, m);
+}
+
+function forward(ws, to, m) {
+  const peer = online.get(to);
+  if (!peer) return; // peer is reconnecting: drop, never queue
+  const out = { ...m, from: ws.id };
+  delete out.to;
+  sendJson(peer, out);
+}
+
+function register(ws, m) {
+  if (ws.id !== null) return;
+  const id = Number(m.id);
+  const key = typeof m.key === 'string' ? m.key : '';
+  if (!Number.isInteger(id) || id < 100000000 || id > 999999999 || key.length < 16 || key.length > 128) {
+    return sendJson(ws, { t: 'error', code: 'bad_register' });
+  }
+  if (keys[id] && keys[id] !== key) return sendJson(ws, { t: 'error', code: 'id_taken' });
+  if (!keys[id]) { keys[id] = key; saveKeys(); }
+  const old = online.get(id);
+  if (old && old !== ws) {
+    // The same client reconnecting while the old socket is still half-open:
+    // hand the sessions over to the new socket instead of ending them.
+    old.id = null;
+    old.close(4000, 'replaced');
+  }
+  ws.id = id;
+  online.set(id, ws);
+
+  const live = [];
+  for (const s of sessionsOf(id)) {
+    if (!s.active) continue;
+    live.push(s.viewer === id ? s.host : s.viewer);
+    if (s.down.delete(id)) {
+      const otherId = s.viewer === id ? s.host : s.viewer;
+      sendJson(online.get(otherId), { t: 'peer', from: id, state: 'up' });
+      if (s.down.size === 0) { clearTimeout(s.timer); s.timer = null; }
+    }
+  }
+  sendJson(ws, { t: 'registered', id, sessions: live });
+}
+
+function connect(ws, m) {
+  const to = Number(m.to);
+  const now = Date.now();
+  ws.connectTimes = ws.connectTimes.filter((x) => now - x < 60_000);
+  if (ws.connectTimes.length >= 10) return sendJson(ws, { t: 'error', code: 'rate_limited' });
+  ws.connectTimes.push(now);
+
+  if (!Number.isInteger(to) || to === ws.id) return sendJson(ws, { t: 'error', code: 'bad_target' });
+  const host = online.get(to);
+  if (!host) return sendJson(ws, { t: 'offline', to });
+  const existing = findSession(ws.id, to);
+  if (existing) endSession(existing, 'replaced', false);
+  const pending = sessionsOf(ws.id).filter((s) => s.viewer === ws.id && !s.active);
+  if (pending.length >= MAX_PENDING_PER_VIEWER) return sendJson(ws, { t: 'error', code: 'rate_limited' });
+
+  const s = { viewer: ws.id, host: to, active: false, down: new Set(), timer: null, stale: false };
+  s.timer = setTimeout(() => { if (!s.active) endSession(s, 'timeout'); }, PENDING_MS);
+  sessions.set(sKey(ws.id, to), s);
+  sendJson(host, { t: 'incoming', from: ws.id });
+}
+
+function handleBinary(ws, data) {
+  if (ws.id === null || data.length < 6) return;
+  const to = data.readUInt32BE(0);
+  const s = findSession(ws.id, to);
+  if (!s || !s.active) return;
+  const peer = online.get(to);
+  if (!peer || peer.readyState !== peer.OPEN) return;
+  // Video is lossy by design: if the viewer can't keep up, drop instead of queueing.
+  if (data[4] === 1 && peer.bufferedAmount > MAX_VIDEO_BUFFER) { s.stale = true; return; }
+  data.writeUInt32BE(ws.id, 0);
+  peer.send(data, { binary: true });
+}
+
+// Once a backed-up viewer has drained, ask the host for one fresh frame so a
+// static screen doesn't stay stuck on an old picture.
+setInterval(() => {
+  for (const s of sessions.values()) {
+    if (!s.stale) continue;
+    const viewer = online.get(s.viewer);
+    if (!viewer) { s.stale = false; continue; }
+    if (viewer.bufferedAmount < DRAINED_BUFFER) {
+      s.stale = false;
+      sendJson(online.get(s.host), { t: 'ctrl', from: s.viewer, op: 'refresh' });
+    }
+  }
+}, 250).unref();
+
+setInterval(() => {
+  for (const ws of wss.clients) {
+    if (!ws.isAlive) { ws.terminate(); continue; }
+    ws.isAlive = false;
+    ws.ping();
+  }
+}, 20_000).unref();
+
+server.listen(PORT, HOST, () => {
+  console.log(`Zaki Link server listening on ${HOST}:${PORT}`);
+});
+
+// Graceful shutdown (Docker/Coolify send SIGTERM on every redeploy): persist the
+// id->key table immediately (the debounced save could be lost), tell clients to
+// reconnect, then exit. Clients reconnect on their own.
+function shutdown(code = 0) {
+  clearTimeout(saveTimer);
+  try { fs.writeFileSync(KEYS_FILE, JSON.stringify(keys)); } catch { /* read-only volume etc. */ }
+  for (const ws of wss.clients) { try { ws.close(1001, 'server restarting'); } catch { /* ignore */ } }
+  server.close(() => process.exit(code));
+  setTimeout(() => process.exit(code), 3000).unref();
+}
+process.on('SIGTERM', () => shutdown(0));
+process.on('SIGINT', () => shutdown(0));
+
+export { server, wss, shutdown };

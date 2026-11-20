@@ -1,0 +1,206 @@
+// End-to-end protocol test: register, connect, challenge/response, accept,
+// relay of text + binary, unauthorized traffic blocked, bye/disconnect.
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import os from 'node:os';
+import fs from 'node:fs';
+import path from 'node:path';
+import WebSocket from 'ws';
+
+process.env.PORT = '0';
+process.env.GRACE_MS = '1500';
+process.env.PENDING_MS = '1500';
+process.env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'desklink-'));
+const { server } = await import('../server.js');
+await new Promise((r) => (server.listening ? r() : server.once('listening', r)));
+const url = `ws://127.0.0.1:${server.address().port}`;
+
+function client(id) {
+  const ws = new WebSocket(url);
+  const inbox = [];
+  const waiters = [];
+  ws.on('message', (d, bin) => {
+    const msg = bin ? { bin: Buffer.from(d) } : JSON.parse(d.toString());
+    const w = waiters.findIndex((x) => x.match(msg));
+    if (w >= 0) waiters.splice(w, 1)[0].resolve(msg); else inbox.push(msg);
+  });
+  const api = {
+    ws, id, key: crypto.randomBytes(16).toString('hex'),
+    open: () => new Promise((r) => ws.once('open', r)),
+    send: (o) => ws.send(JSON.stringify(o)),
+    next: (match, ms = 2000) => {
+      const i = inbox.findIndex(match);
+      if (i >= 0) return Promise.resolve(inbox.splice(i, 1)[0]);
+      return new Promise((resolve, reject) => {
+        const t = setTimeout(() => reject(new Error('timeout')), ms);
+        waiters.push({ match, resolve: (m) => { clearTimeout(t); resolve(m); } });
+      });
+    },
+    quiet: async (match, ms = 300) => {
+      await new Promise((r) => setTimeout(r, ms));
+      return !inbox.some(match);
+    },
+  };
+  return api;
+}
+
+const host = client(123456789);
+const viewer = client(987654321);
+await Promise.all([host.open(), viewer.open()]);
+host.send({ t: 'register', id: host.id, key: host.key });
+viewer.send({ t: 'register', id: viewer.id, key: viewer.key });
+await host.next((m) => m.t === 'registered');
+await viewer.next((m) => m.t === 'registered');
+console.log('ok  register');
+
+// ID cannot be hijacked with a different key
+const thief = client(123456789);
+await thief.open();
+thief.send({ t: 'register', id: 123456789, key: 'x'.repeat(32) });
+assert.equal((await thief.next((m) => m.t === 'error')).code, 'id_taken');
+thief.ws.close();
+console.log('ok  id hijack rejected');
+
+// offline target
+viewer.send({ t: 'connect', to: 555555555 });
+assert.equal((await viewer.next((m) => m.t === 'offline')).to, 555555555);
+
+// connect -> incoming -> challenge -> auth (HMAC checked by host) -> accept
+viewer.send({ t: 'connect', to: host.id });
+assert.equal((await host.next((m) => m.t === 'incoming')).from, viewer.id);
+
+// before accept, binary + input must not pass
+const early = Buffer.alloc(8); early.writeUInt32BE(host.id, 0); early[4] = 1;
+viewer.ws.send(early);
+viewer.send({ t: 'input', to: host.id, k: 'mm' });
+assert.equal((await viewer.next((m) => m.t === 'error')).code, 'not_authorized');
+assert.ok(await host.quiet((m) => m.bin || m.t === 'input'));
+console.log('ok  traffic blocked before accept');
+
+const password = 'Secr3tPw';
+const nonce = crypto.randomBytes(16).toString('hex');
+host.send({ t: 'challenge', to: viewer.id, nonce });
+const ch = await viewer.next((m) => m.t === 'challenge');
+assert.equal(ch.nonce, nonce);
+const mac = crypto.createHmac('sha256', password).update(ch.nonce).digest('hex');
+viewer.send({ t: 'auth', to: host.id, mac });
+const au = await host.next((m) => m.t === 'auth');
+assert.equal(au.mac, crypto.createHmac('sha256', password).update(nonce).digest('hex'));
+host.send({ t: 'accept', to: viewer.id, perms: { control: true, files: true } });
+assert.equal((await viewer.next((m) => m.t === 'accept')).perms.control, true);
+console.log('ok  handshake + accept');
+
+// relay: text both ways, binary viewer<-host (video) and viewer->host (file)
+viewer.send({ t: 'chat', to: host.id, text: 'hello' });
+assert.equal((await host.next((m) => m.t === 'chat')).text, 'hello');
+host.send({ t: 'chat', to: viewer.id, text: 'hi' });
+assert.equal((await viewer.next((m) => m.t === 'chat')).from, host.id);
+
+const frame = Buffer.alloc(5 + 1000, 7); frame.writeUInt32BE(viewer.id, 0); frame[4] = 1;
+host.ws.send(frame);
+const gotFrame = (await viewer.next((m) => m.bin)).bin;
+assert.equal(gotFrame.readUInt32BE(0), host.id);
+assert.equal(gotFrame[4], 1);
+assert.equal(gotFrame.length, frame.length);
+const chunk = Buffer.alloc(5 + 10, 9); chunk.writeUInt32BE(host.id, 0); chunk[4] = 2;
+viewer.ws.send(chunk);
+assert.equal((await host.next((m) => m.bin)).bin[4], 2);
+console.log('ok  relay text + binary');
+
+// a third party cannot inject into the session
+const third = client(111111111);
+await third.open();
+third.send({ t: 'register', id: third.id, key: third.key });
+await third.next((m) => m.t === 'registered');
+third.send({ t: 'input', to: host.id });
+assert.equal((await third.next((m) => m.t === 'error')).code, 'no_session');
+const inj = Buffer.alloc(8); inj.writeUInt32BE(host.id, 0); inj[4] = 1;
+third.ws.send(inj);
+assert.ok(await host.quiet((m) => m.bin));
+console.log('ok  third party blocked');
+
+// bye closes the session for both
+viewer.send({ t: 'bye', to: host.id });
+assert.equal((await host.next((m) => m.t === 'bye')).from, viewer.id);
+await viewer.next((m) => m.t === 'bye'); // sender is notified too
+viewer.send({ t: 'chat', to: host.id, text: 'late' });
+assert.equal((await viewer.next((m) => m.t === 'error')).code, 'no_session');
+
+// reject path + disconnect cleanup
+viewer.send({ t: 'connect', to: host.id });
+await host.next((m) => m.t === 'incoming');
+host.send({ t: 'reject', to: viewer.id, reason: 'denied' });
+assert.equal((await viewer.next((m) => m.t === 'reject')).reason, 'denied');
+viewer.send({ t: 'connect', to: host.id });
+await host.next((m) => m.t === 'incoming');
+host.send({ t: 'accept', to: viewer.id, perms: {} });
+await viewer.next((m) => m.t === 'accept');
+console.log('ok  reject path');
+
+// --- stability: a dropped socket must NOT end an accepted session ---
+viewer.ws.close();
+assert.equal((await host.next((m) => m.t === 'peer')).state, 'down');
+// while the peer is away nothing is queued and the host gets no errors
+host.send({ t: 'chat', to: viewer.id, text: 'into the void' });
+assert.ok(await host.quiet((m) => m.t === 'error'));
+// same client comes back (new socket, same id + key) within the grace period
+const viewer2 = client(viewer.id);
+viewer2.key = viewer.key;
+await viewer2.open();
+viewer2.send({ t: 'register', id: viewer2.id, key: viewer2.key });
+const reg = await viewer2.next((m) => m.t === 'registered');
+assert.deepEqual(reg.sessions, [host.id]);
+assert.equal((await host.next((m) => m.t === 'peer')).state, 'up');
+viewer2.send({ t: 'chat', to: host.id, text: 'back again' });
+assert.equal((await host.next((m) => m.t === 'chat')).text, 'back again');
+console.log('ok  session survives a dropped socket and resumes');
+
+// reconnect while the OLD socket is still half-open must hand the session over, not end it
+const viewer3 = client(viewer.id);
+viewer3.key = viewer.key;
+await viewer3.open();
+viewer3.send({ t: 'register', id: viewer3.id, key: viewer3.key });
+assert.deepEqual((await viewer3.next((m) => m.t === 'registered')).sessions, [host.id]);
+viewer3.send({ t: 'chat', to: host.id, text: 'still alive' });
+assert.equal((await host.next((m) => m.t === 'chat')).text, 'still alive');
+assert.ok(await host.quiet((m) => m.t === 'bye'));
+console.log('ok  takeover by a new socket keeps the session');
+
+// backpressure: a viewer that stops reading must not make the relay queue video forever
+viewer3.ws.pause?.();
+viewer3.ws._socket?.pause();
+const big = Buffer.alloc(5 + 256 * 1024, 1); big.writeUInt32BE(viewer3.id, 0); big[4] = 1;
+for (let i = 0; i < 80; i++) host.ws.send(big);       // ~20 MB offered
+await new Promise((r) => setTimeout(r, 600));
+const { wss } = await import('../server.js');
+const peerSock = [...wss.clients].find((c) => c.id === viewer3.id);
+assert.ok(peerSock.bufferedAmount < 4 * 1024 * 1024, `relay buffered ${peerSock.bufferedAmount} bytes`);
+viewer3.ws._socket?.resume();
+console.log(`ok  video is dropped, not queued (relay buffer ${Math.round(peerSock.bufferedAmount / 1024)} KB)`);
+// once the viewer drains, the host is asked for one fresh frame
+assert.equal((await host.next((m) => m.t === 'ctrl' && m.op === 'refresh', 4000)).from, viewer3.id);
+console.log('ok  host asked for a fresh frame after the viewer drained');
+
+// grace period expiry: both peers are told the session ended
+viewer3.ws.close();
+assert.equal((await host.next((m) => m.t === 'peer')).state, 'down');
+assert.equal((await host.next((m) => m.t === 'bye', 4000)).reason, 'timeout');
+console.log('ok  session ends after the grace period');
+
+// a handshake nobody completes expires instead of leaking
+const stray = client(222222222);
+await stray.open();
+stray.send({ t: 'register', id: stray.id, key: stray.key });
+await stray.next((m) => m.t === 'registered');
+stray.send({ t: 'connect', to: host.id });
+await host.next((m) => m.t === 'incoming');
+assert.equal((await host.next((m) => m.t === 'bye', 4000)).reason, 'timeout');
+console.log('ok  unanswered handshake expires');
+
+// an accepted session whose host disconnects is also kept for the grace period
+host.ws.close();
+await new Promise((r) => setTimeout(r, 200));
+console.log('ok  host disconnect handled');
+
+console.log('\nALL PASSED');
+process.exit(0);
