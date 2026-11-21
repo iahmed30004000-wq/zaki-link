@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod capture;
+mod clipboard;
 mod files;
 mod input;
 mod power;
@@ -23,6 +24,16 @@ struct AppState {
 #[tauri::command]
 fn keep_awake(on: bool, state: State<AppState>) {
     state.power.keep_awake(on);
+}
+
+#[tauri::command]
+fn clip_poll(last: u32) -> clipboard::ClipPoll {
+    clipboard::poll(last)
+}
+
+#[tauri::command]
+fn clip_set(text: String) -> u32 {
+    clipboard::set(&text)
 }
 
 #[tauri::command]
@@ -190,6 +201,8 @@ fn main() {
             power: Arc::new(Power::default()),
         })
         .invoke_handler(tauri::generate_handler![
+            clip_poll,
+            clip_set,
             list_monitors,
             start_capture,
             set_capture,

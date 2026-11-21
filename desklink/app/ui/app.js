@@ -80,7 +80,7 @@ const S = {
   ws: null, online: false, wsState: 'off',
   id: store.get('id'), key: store.get('key'), pw: store.get('pw'),
   server: store.get('server', DEFAULT_SERVER),
-  rotate: store.get('rotate', true), unattended: store.get('unattended', false),
+  rotate: store.get('rotate', true), unattended: store.get('unattended', false), clipSync: store.get('clipsync', true),
   deviceName: 'PC',
   role: null,            // null | 'host' | 'viewer' (all sessions of a device have the same role)
   sessions: new Map(),   // peer id -> session (see addSession)
@@ -239,6 +239,7 @@ function onText(m) {
     case 'input': { const s = S.sessions.get(m.from); if (S.role === 'host' && s) onRemoteInput(m, s); break; }
     case 'ctrl': { const s = S.sessions.get(m.from); if (S.role === 'host' && s) onCtrl(m, s); break; }
     case 'chat': onChat(m); break;
+    case 'clip': onClip(m); break;
     case 'file': onFileMsg(m); break;
   }
 }
@@ -1240,7 +1241,7 @@ $('#btn-settings').addEventListener('click', async () => {
   try { lowMemInitial = await invoke('get_low_memory'); } catch { lowMemInitial = false; }
   $('#set-lowmem').checked = lowMemInitial;
   $('#set-server').value = S.server;
-  $('#set-rotate').checked = S.rotate; $('#set-unattended').checked = S.unattended;
+  $('#set-rotate').checked = S.rotate; $('#set-unattended').checked = S.unattended; $('#set-clip').checked = S.clipSync;
   $('#dlg-settings').showModal();
 });
 $('#dlg-settings').addEventListener('close', () => {
@@ -1252,6 +1253,7 @@ $('#dlg-settings').addEventListener('close', () => {
   S.server = server; store.set('server', server);
   S.rotate = $('#set-rotate').checked; store.set('rotate', S.rotate);
   S.unattended = $('#set-unattended').checked; store.set('unattended', S.unattended);
+  S.clipSync = $('#set-clip').checked; store.set('clipsync', S.clipSync);
   if (changed) {
     if (S.sessions.size) endAll(t('ended'));
     S.reconnectDelay = 1000; connectWs();
@@ -1265,6 +1267,40 @@ $('#dlg-settings').addEventListener('close', () => {
     }).catch(() => {});
   }
 });
+
+// ---- clipboard sync (plain text, only with peers that hold the control permission) ----
+const CLIP_MAX = 200000;
+const clip = { seq: 0, live: false, busy: false, last: '' };   // last = the text most recently sent or received (breaks echo loops)
+function clipTargets() {
+  if (S.role === 'host') return [...S.sessions.values()].filter((s) => s.perms.control && !s.peerDown);
+  const a = activeViewer();
+  return a && a.perms.control && !a.peerDown ? [a] : [];
+}
+async function clipTick() {
+  if (clip.busy) return;
+  if (!S.clipSync || !S.sessions.size) { clip.live = false; clip.last = ''; return; }
+  clip.busy = true;
+  try {
+    const r = await invoke('clip_poll', { last: clip.seq });
+    const first = !clip.live;
+    clip.live = true;
+    if (r.seq === clip.seq) return;
+    clip.seq = r.seq;
+    if (first) { clip.last = typeof r.text === 'string' ? r.text : ''; return; }   // what was already copied before the session stays private
+    if (typeof r.text !== 'string' || !r.text || r.text === clip.last) return;
+    clip.last = r.text;
+    for (const s of clipTargets()) send({ t: 'clip', to: s.id, text: r.text });
+  } catch { /* clipboard busy or unavailable: try again next tick */ }
+  finally { clip.busy = false; }
+}
+setInterval(clipTick, 700);
+async function onClip(m) {
+  const s = S.sessions.get(m.from);
+  if (!s || !S.clipSync || !s.perms.control || typeof m.text !== 'string' || !m.text || m.text.length > CLIP_MAX) return;
+  if (S.role === 'viewer' && S.active !== s.id) return;      // only the session in front touches my clipboard
+  clip.last = m.text;
+  try { clip.seq = await invoke('clip_set', { text: m.text }); } catch { /* ignore */ }
+}
 
 window.addEventListener('beforeunload', () => { for (const id of S.sessions.keys()) send({ t: 'bye', to: id, reason: 'closed' }); });
 
