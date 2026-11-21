@@ -6,7 +6,7 @@
   "description": "Zaki Link signaling + relay server",
   "scripts": {
     "start": "node server.js",
-    "test": "node test/e2e.js"
+    "test": "node test/e2e.js && node test/updates.js"
   },
   "dependencies": {
     "ws": "^8.18.0"

@@ -11,7 +11,7 @@ ENV NODE_ENV=production \
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev && npm cache clean --force
-COPY server.js ./
+COPY server.js updates.js ./
 
 # /data holds keys.json (which id belongs to which client). Mount a Coolify
 # persistent volume here; without it ids can be re-claimed after a redeploy.

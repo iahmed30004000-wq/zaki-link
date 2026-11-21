@@ -179,6 +179,7 @@ const LOW_MEM_ARGS: &str = "--disable-gpu --disable-gpu-compositing";
 fn main() {
     input::init();
     tauri::Builder::default()
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             let mut args = BASE_ARGS.to_string();
             if low_memory_flag(app.handle()).exists() {

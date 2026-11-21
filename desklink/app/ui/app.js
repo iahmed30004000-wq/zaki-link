@@ -728,6 +728,7 @@ function tabButton(label, selected, onSelect, onClose) {
   return wrap;
 }
 function renderSessions() {
+  renderUpdate();
   const bar = $('#sessbar');
   bar.hidden = S.sessions.size === 0;
   if (bar.hidden) { bar.replaceChildren(); return; }
@@ -1268,6 +1269,7 @@ $('#btn-settings').addEventListener('click', async () => {
   try { lowMemInitial = await invoke('get_low_memory'); } catch { lowMemInitial = false; }
   $('#set-lowmem').checked = lowMemInitial;
   $('#set-server').value = S.server;
+  try { $('#app-version').textContent = 'Zaki Link v' + await window.__TAURI__.app.getVersion(); } catch { /* ignore */ }
   $('#set-rotate').checked = S.rotate; $('#set-unattended').checked = S.unattended; $('#set-clip').checked = S.clipSync;
   $('#dlg-settings').showModal();
 });
@@ -1336,6 +1338,44 @@ async function onClip(m) {
   clip.last = m.text;
   try { clip.seq = await invoke('clip_set', { text: m.text }); } catch { /* ignore */ }
 }
+
+/* ------------------------------------------------------------------ auto update */
+// The relay serves a signed update feed; the native updater verifies the signature before installing.
+const upd = { found: null, busy: false };
+function renderUpdate() {
+  const bar = $('#update-bar');
+  bar.hidden = !upd.found;
+  if (!upd.found) return;
+  const inSession = S.sessions.size > 0;
+  $('#update-text').textContent = t('update_avail').replace('{v}', upd.found.version);
+  const b = $('#btn-update');
+  b.textContent = inSession ? t('update_busy') : t('update_now');
+  b.disabled = inSession || upd.busy;
+}
+async function checkUpdate() {
+  if (upd.busy || S.sessions.size) return;                 // never poll in the middle of a session
+  try {
+    const u = await window.__TAURI__.updater.check();
+    upd.found = u ?? null;
+  } catch { /* offline or no feed: stay quiet */ }
+  renderUpdate();
+}
+$('#btn-update').addEventListener('click', async () => {
+  if (!upd.found || upd.busy || S.sessions.size) return;
+  upd.busy = true; renderUpdate();
+  const b = $('#btn-update');
+  let total = 0, got = 0;
+  try {
+    await upd.found.downloadAndInstall((ev) => {
+      if (ev.event === 'Started') total = ev.data.contentLength ?? 0;
+      else if (ev.event === 'Progress') { got += ev.data.chunkLength; if (total) b.textContent = t('update_downloading').replace('{p}', Math.min(100, Math.round((got / total) * 100))); }
+      else if (ev.event === 'Finished') b.textContent = t('update_installing');
+    });
+    // on Windows the installer takes over and closes the app here
+  } catch { upd.busy = false; toast(t('update_failed'), true); renderUpdate(); }
+});
+setTimeout(checkUpdate, 15_000);
+setInterval(checkUpdate, 6 * 3600_000);
 
 window.addEventListener('beforeunload', () => { for (const id of S.sessions.keys()) send({ t: 'bye', to: id, reason: 'closed' }); });
 

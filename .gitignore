@@ -5,3 +5,6 @@ target/
 *.log
 .env
 .env.*
+
+# updater signing key + release upload token: NEVER commit
+/.keys/

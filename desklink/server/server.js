@@ -24,6 +24,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer } from 'ws';
+import { createUpdateHandler } from './updates.js';
 
 const PORT = Number(process.env.PORT || 8080);
 const HOST = process.env.HOST || '0.0.0.0';
@@ -75,7 +76,9 @@ function endSession(s, reason, notify = true) {
   sendJson(online.get(s.host), { t: 'bye', from: s.viewer, reason });
 }
 
+const updateHandler = createUpdateHandler({ dataDir: DATA_DIR });
 const server = http.createServer((req, res) => {
+  if (updateHandler(req, res)) return;
   if (req.url === '/health') {
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end(JSON.stringify({ ok: true, online: online.size, sessions: sessions.size, rssMB: Math.round(process.memoryUsage().rss / 1048576) }));
