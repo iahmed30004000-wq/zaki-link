@@ -5,6 +5,7 @@ mod clipboard;
 mod files;
 mod input;
 mod power;
+mod secret;
 
 use capture::{CaptureCfg, CaptureState, MonitorInfo};
 use files::Transfers;
@@ -24,6 +25,16 @@ struct AppState {
 #[tauri::command]
 fn keep_awake(on: bool, state: State<AppState>) {
     state.power.keep_awake(on);
+}
+
+#[tauri::command]
+fn secret_protect(text: String) -> Option<String> {
+    secret::protect(&text)
+}
+
+#[tauri::command]
+fn secret_unprotect(data: String) -> Option<String> {
+    secret::unprotect(&data)
 }
 
 #[tauri::command]
@@ -201,6 +212,8 @@ fn main() {
             power: Arc::new(Power::default()),
         })
         .invoke_handler(tauri::generate_handler![
+            secret_protect,
+            secret_unprotect,
             clip_poll,
             clip_set,
             list_monitors,

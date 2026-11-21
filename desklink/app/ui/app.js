@@ -316,7 +316,7 @@ function onChallenge(m) {
   const input = $('#pw-input');
   input.value = '';
   const known = contacts().find((c) => c.id === m.from);
-  $('#pw-save').checked = !!known; $('#pw-save-pw').checked = !!known?.pw;
+  $('#pw-save').checked = !!known; $('#pw-save-pw').checked = !!known?.pwe;
   $('#dlg-password').showModal();
 }
 $('#dlg-password').addEventListener('close', async () => {
@@ -350,8 +350,12 @@ function onAccepted(m) {
   const s = addSession(m.from, 'viewer', { perms: { control: !!m.perms?.control, files: !!m.perms?.files }, screens, name });
   rememberRecent(m.from, name);
   const saved = contacts().find((c) => c.id === m.from);
-  if (pend.save) saveContact(m.from, saved?.name || name, pend.savePw ? pend.typedPw : null);
-  else if (saved && pend.pwUsed) saveContact(m.from, saved.name || name, saved.pw); // refresh order/name only
+  if (pend.save) {
+    const nm = saved?.name || name;
+    // the password is stored encrypted with Windows DPAPI (this user, this PC) - never as plain text
+    (pend.savePw && pend.typedPw ? invoke('secret_protect', { text: pend.typedPw }).catch(() => null) : Promise.resolve(null))
+      .then((pwe) => saveContact(m.from, nm, pwe));
+  } else if (saved && pend.pwUsed) saveContact(m.from, saved.name || name, saved.pwe); // refresh order/name only
   send({ t: 'hello', to: m.from, name: S.deviceName });
   S.active = s.id;
   showView('session');
@@ -1194,9 +1198,21 @@ function renderRecent() {
 
 /* ------------------------------------------------------------------ saved contacts (quick connect) */
 const contacts = () => store.get('contacts', []);
-function saveContact(id, name, pw) {
+// older versions kept saved passwords as plain text: encrypt them once (and drop them if that is impossible)
+async function migrateContacts() {
+  const list = contacts();
+  if (!list.some((c) => typeof c.pw === 'string')) return;
+  const out = [];
+  for (const c of list) {
+    const { pw, ...rest } = c;
+    if (typeof pw === 'string' && pw) { try { const pwe = await invoke('secret_protect', { text: pw }); if (pwe) rest.pwe = pwe; } catch { /* dropped */ } }
+    out.push(rest);
+  }
+  store.set('contacts', out); renderContacts();
+}
+function saveContact(id, name, pwe) {
   const list = contacts().filter((c) => c.id !== id);
-  list.unshift({ id, name: name || '', ...(pw ? { pw } : {}) });
+  list.unshift({ id, name: name || '', ...(pwe ? { pwe } : {}) });
   store.set('contacts', list.slice(0, 50));
   renderContacts();
 }
@@ -1210,9 +1226,13 @@ function renderContacts() {
     const b = document.createElement('button');
     b.type = 'button'; b.title = t('contact_quick');
     const a = document.createElement('span'); a.dir = 'ltr'; a.textContent = fmtId(c.id);
-    const n = document.createElement('span'); n.className = 'muted'; n.textContent = (c.pw ? '⚡ ' : '') + (c.name || '');
+    const n = document.createElement('span'); n.className = 'muted'; n.textContent = (c.pwe ? '⚡ ' : '') + (c.name || '');
     b.append(a, n);
-    b.onclick = () => { $('#remote-id').value = fmtId(c.id); startConnect(String(c.id), { pw: c.pw }); };
+    b.onclick = () => {
+      $('#remote-id').value = fmtId(c.id);
+      if (!c.pwe) return startConnect(String(c.id));
+      invoke('secret_unprotect', { data: c.pwe }).then((pw) => startConnect(String(c.id), pw ? { pw } : {})).catch(() => startConnect(String(c.id)));
+    };
     const d = document.createElement('button');
     d.type = 'button'; d.className = 'contact-del'; d.textContent = '✕';
     d.title = t('contact_remove'); d.setAttribute('aria-label', t('contact_remove'));
@@ -1321,6 +1341,7 @@ window.addEventListener('beforeunload', () => { for (const id of S.sessions.keys
 
 (async function init() {
   applyI18n();
+  migrateContacts();
   renderIdentity();
   try { S.deviceName = await invoke('device_name'); } catch { /* ignore */ }
   connectWs();
