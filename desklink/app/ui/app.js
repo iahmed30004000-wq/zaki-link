@@ -493,7 +493,7 @@ function arbitrate(s) {
     invoke('release_all_input').catch(() => {}); // never leave the previous driver's keys held
     renderHostPeers(); scheduleCursors();
   }
-  S.controllerAt = now;
+  S.controllerAt = now; S.lastDriver = s.id;
   return true;
 }
 function onRemoteInput(m, s) {
@@ -530,7 +530,14 @@ function applyHostCfg() {
     any = true;
     fps = Math.max(fps, x.cfg.fps); quality = Math.max(quality, x.cfg.quality); scale = Math.max(scale, x.cfg.scale);
   }
-  if (!any) return;   // nobody has asked for anything yet: keep the capture as started
+  if (!any) {
+    // nobody has asked for anything (yet, or any more): go back to the defaults only if a viewer had changed them
+    if (!S.cfgApplied) return;
+    S.cfgApplied = false;
+    const q = QUALITY.balanced;
+    return void invoke('set_capture', { cfg: { monitor: S.hostMonitor, fps: q.fps, quality: q.quality, scale: q.scale } }).catch(() => {});
+  }
+  S.cfgApplied = true;
   invoke('set_capture', { cfg: { monitor: S.hostMonitor, fps, quality, scale } }).catch(() => {});
 }
 
@@ -663,7 +670,7 @@ function endSession(id, msg, { notify = true, error = false } = {}) {
   if (S.sessions.size === 0) {
     const wasHost = s.role === 'host';
     clearTimeout(S.downTimer); S.linkDown = false;
-    S.role = null; S.active = null; S.controller = null;
+    S.role = null; S.active = null; S.controller = null; S.lastDriver = null; S.cfgApplied = false;
     S.room = { chat: [], unread: 0 };
     if (wasHost) { invoke('stop_capture').catch(() => {}); invoke('keep_awake', { on: false }).catch(() => {}); }
     appWindow.setFullscreen(false).catch(() => {});
@@ -1271,11 +1278,19 @@ $('#dlg-settings').addEventListener('close', () => {
 // ---- clipboard sync (plain text, only with peers that hold the control permission) ----
 const CLIP_MAX = 200000;
 const clip = { seq: 0, live: false, busy: false, last: '' };   // last = the text most recently sent or received (breaks echo loops)
-function clipTargets() {
-  if (S.role === 'host') return [...S.sessions.values()].filter((s) => s.perms.control && !s.peerDown);
+// Windows has one clipboard: on a host only the viewer that is driving (or the sole viewer)
+// shares it, so a viewer that merely watches can neither read what the host copies nor overwrite it.
+function clipPeer() {
+  if (S.role === 'host') {
+    const live = (id) => { const x = S.sessions.get(id); return x && x.perms.control && !x.peerDown ? x : null; };
+    const pick = (S.controller !== null && live(S.controller)) || (S.lastDriver != null && live(S.lastDriver))
+      || (S.sessions.size === 1 ? live([...S.sessions.keys()][0]) : null);
+    return pick || null;
+  }
   const a = activeViewer();
-  return a && a.perms.control && !a.peerDown ? [a] : [];
+  return a && S.view === 'session' && a.perms.control && !a.peerDown ? a : null;
 }
+function clipTargets() { const p = clipPeer(); return p ? [p] : []; }
 async function clipTick() {
   if (clip.busy) return;
   if (!S.clipSync || !S.sessions.size) { clip.live = false; clip.last = ''; return; }
@@ -1297,7 +1312,7 @@ setInterval(clipTick, 700);
 async function onClip(m) {
   const s = S.sessions.get(m.from);
   if (!s || !S.clipSync || !s.perms.control || typeof m.text !== 'string' || !m.text || m.text.length > CLIP_MAX) return;
-  if (S.role === 'viewer' && S.active !== s.id) return;      // only the session in front touches my clipboard
+  if (clipPeer()?.id !== s.id) return;                         // only the peer I currently share the clipboard with
   clip.last = m.text;
   try { clip.seq = await invoke('clip_set', { text: m.text }); } catch { /* ignore */ }
 }
