@@ -24,6 +24,10 @@ pub enum InputEvent {
     KeyDown { code: String },
     #[serde(rename = "ku")]
     KeyUp { code: String },
+    /// Switch the host's keyboard layout (Arabic <-> English ...). The viewer's own OS
+    /// swallows Alt+Shift / Win+Space, so this is a dedicated command instead of key events.
+    #[serde(rename = "lang")]
+    NextLayout,
 }
 
 /// What is currently held down, so we can release everything when a session
@@ -99,6 +103,19 @@ mod win {
         }
         if dx != 0 {
             send(&[mouse(MOUSEEVENTF_HWHEEL, 0, 0, dx)]);
+        }
+    }
+
+    /// Ask the focused window to switch to the next installed keyboard layout.
+    pub fn next_layout() {
+        use windows::Win32::Foundation::{LPARAM, WPARAM};
+        unsafe {
+            let hwnd = GetForegroundWindow();
+            if hwnd.0.is_null() {
+                return;
+            }
+            const HKL_NEXT: isize = 1;
+            let _ = PostMessageW(Some(hwnd), WM_INPUTLANGCHANGEREQUEST, WPARAM(0), LPARAM(HKL_NEXT));
         }
     }
 
@@ -190,6 +207,7 @@ pub fn apply(held: &HeldState, geo: Geometry, ev: InputEvent) {
             held.keys.lock().unwrap().remove(&code);
             win::key(&code, false);
         }
+        InputEvent::NextLayout => win::next_layout(),
     }
     #[cfg(not(windows))]
     {

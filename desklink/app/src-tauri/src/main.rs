@@ -163,10 +163,21 @@ fn main() {
                 args.push(' ');
                 args.push_str(LOW_MEM_ARGS);
             }
+            // Fit the window to the screen: on a 1366x768 laptop at 125-150% scaling the usable
+            // area is only ~900x470 logical px, so a fixed 1000x680 window ran off the screen.
+            let (sw, sh) = match app.handle().primary_monitor() {
+                Ok(Some(m)) => {
+                    let sf = m.scale_factor().max(1.0);
+                    (m.size().width as f64 / sf, m.size().height as f64 / sf)
+                }
+                _ => (1920.0, 1080.0),
+            };
+            let win_w = 1000f64.min(sw * 0.94);
+            let win_h = 680f64.min(sh * 0.82);
             tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::App("index.html".into()))
                 .title("Zaki Link")
-                .inner_size(1000.0, 680.0)
-                .min_inner_size(780.0, 540.0)
+                .inner_size(win_w, win_h)
+                .min_inner_size(640f64.min(win_w), 400f64.min(win_h))
                 .center()
                 .additional_browser_args(&args)
                 .build()?;

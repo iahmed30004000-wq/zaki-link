@@ -28,7 +28,7 @@ function applyI18n() {
   for (const el of document.querySelectorAll('[data-i18n-title]')) el.title = t(el.dataset.i18nTitle);
   for (const el of document.querySelectorAll('[data-i18n-label]')) el.setAttribute('aria-label', t(el.dataset.i18nLabel));
   for (const el of document.querySelectorAll('[data-i18n-ph]')) el.placeholder = t(el.dataset.i18nPh);
-  renderConn(); renderRecent(); renderSessionBar();
+  renderConn(); renderRecent(); renderContacts(); renderSessionBar();
 }
 
 function toast(msg, isErr = false) {
@@ -231,13 +231,15 @@ function renderIdentity() {
 function newPassword() { S.pw = randomPassword(); store.set('pw', S.pw); renderIdentity(); }
 
 /* ------------------------------------------------------------------ viewer: connect */
-function startConnect(rawId) {
-  const id = Number(rawId.replace(/\s+/g, ''));
+function startConnect(rawId, opts = {}) {
+  const id = Number(String(rawId).replace(/\s+/g, ''));
   if (!/^\d{9}$/.test(String(id))) return toast(t('err_invalid_id'), true);
   if (id === S.id) return toast(t('err_self'), true);
   if (!S.online) return toast(t('err_not_connected'), true);
   if (S.role || S.pending) return;
-  S.pending = { to: id, nonce: null, timer: setTimeout(() => failPending(t('err_timeout')), 90000) };
+  // opts.pw: saved password of a contact -> no password dialog (quick connect)
+  S.pending = { to: id, nonce: null, pw: opts.pw || null, pwUsed: false, save: false, savePw: false, typedPw: null,
+                timer: setTimeout(() => failPending(t('err_timeout')), 90000) };
   setConnecting(true);
   send({ t: 'connect', to: id });
 }
@@ -260,9 +262,20 @@ function failPending(msg) {
 function onChallenge(m) {
   if (!S.pending || m.from !== S.pending.to || typeof m.nonce !== 'string') return;
   S.pending.nonce = m.nonce;
+  if (S.pending.pw) { // saved contact: answer the challenge without asking
+    const pend = S.pending; pend.pwUsed = true;
+    hmacHex(normPw(pend.pw), m.nonce).then((mac) => {
+      if (S.pending !== pend) return;
+      send({ t: 'auth', to: pend.to, mac });
+      $('#btn-connect').textContent = t('waiting_accept');
+    });
+    return;
+  }
   $('#password-body').textContent = t('password_body', { id: fmtId(m.from) });
   const input = $('#pw-input');
   input.value = '';
+  const known = contacts().find((c) => c.id === m.from);
+  $('#pw-save').checked = !!known; $('#pw-save-pw').checked = !!known?.pw;
   $('#dlg-password').showModal();
 }
 $('#dlg-password').addEventListener('close', async () => {
@@ -272,6 +285,9 @@ $('#dlg-password').addEventListener('close', async () => {
   if (rv === 'connect') {
     const pw = normPw($('#pw-input').value);
     $('#pw-input').value = '';
+    S.pending.save = $('#pw-save').checked;
+    S.pending.savePw = S.pending.save && $('#pw-save-pw').checked;
+    S.pending.typedPw = S.pending.savePw ? pw : null; // kept in memory only until the host accepts
     const mac = await hmacHex(pw, S.pending.nonce);
     send({ t: 'auth', to: S.pending.to, mac });
     setConnecting(true);
@@ -286,18 +302,29 @@ $('#dlg-password').addEventListener('close', async () => {
 function onAccepted(m) {
   if (!S.pending || m.from !== S.pending.to) return;
   clearTimeout(S.pending.timer);
+  const pend = S.pending;
   S.pending = null; setConnecting(false);
   S.role = 'viewer'; S.peer = m.from;
   S.perms = { control: !!m.perms?.control, files: !!m.perms?.files };
   S.screens = Array.isArray(m.screens) ? m.screens : [];
   S.peerName = String(m.name ?? '').slice(0, 60);
   rememberRecent(m.from, S.peerName);
+  const saved = contacts().find((c) => c.id === m.from);
+  if (pend.save) saveContact(m.from, saved?.name || S.peerName, pend.savePw ? pend.typedPw : null);
+  else if (saved && pend.pwUsed) saveContact(m.from, saved.name || S.peerName, saved.pw); // refresh order/name only
   enterSession();
   sendCfg();
 }
 function onRejected(m) {
   const reasons = { bad_password: 'err_bad_password', busy: 'err_busy', locked: 'err_locked', denied: 'err_denied' };
-  if (S.pending && m.from === S.pending.to) failPending(t(reasons[m.reason] ?? 'err_rejected'));
+  if (S.pending && m.from === S.pending.to) {
+    if (m.reason === 'bad_password' && S.pending.pwUsed) { // the saved password is stale: forget it
+      const c = contacts().find((x) => x.id === m.from);
+      if (c) saveContact(c.id, c.name, null);
+      return failPending(t('err_saved_pw'));
+    }
+    failPending(t(reasons[m.reason] ?? 'err_rejected'));
+  }
 }
 
 /* ------------------------------------------------------------------ host: incoming */
@@ -403,6 +430,7 @@ function onRemoteInput(m) {
     case 'md': case 'mu': ev = { k: m.k, b: num(m.b, 0, 4) | 0 }; break;
     case 'wh': ev = { k: 'wh', dx: num(m.dx, -2400, 2400) | 0, dy: num(m.dy, -2400, 2400) | 0 }; break;
     case 'kd': case 'ku': if (typeof m.code !== 'string' || m.code.length > 24) return; ev = { k: m.k, code: m.code }; break;
+    case 'lang': ev = { k: 'lang' }; break;
     default: return;
   }
   invoke('inject_input', { ev }).catch(() => {});
@@ -457,6 +485,7 @@ function enterSession() {
   $('#viewonly-wrap').hidden = !viewer || !S.perms.control;
   $('#viewonly').checked = false;
   $('#btn-full').hidden = !viewer;
+  $('#btn-lang').hidden = !viewer || !S.perms.control;
   $('#btn-sendfile').disabled = !S.perms.files;
   const sel = $('#monitor');
   sel.replaceChildren(...S.screens.map((s, i) => new Option(`${i + 1}: ${s.width}×${s.height}${s.primary ? ' ★' : ''}`, i)));
@@ -566,6 +595,7 @@ canvas.addEventListener('keyup', (e) => {
   e.preventDefault();
   sendInput({ k: 'ku', code: e.code });
 });
+$('#btn-lang').addEventListener('click', () => { sendInput({ k: 'lang' }); canvas.focus(); toast(t('lang_sent')); });
 canvas.addEventListener('blur', () => { if (S.role === 'viewer') send({ t: 'ctrl', to: S.peer, op: 'release' }); });
 $('#viewonly').addEventListener('change', () => { send({ t: 'ctrl', to: S.peer, op: 'release' }); });
 
@@ -801,6 +831,36 @@ function renderRecent() {
     b.append(a, n);
     b.onclick = () => { $('#remote-id').value = fmtId(r.id); $('#remote-id').focus(); };
     li.append(b);
+    return li;
+  }));
+}
+
+/* ------------------------------------------------------------------ saved contacts (quick connect) */
+const contacts = () => store.get('contacts', []);
+function saveContact(id, name, pw) {
+  const list = contacts().filter((c) => c.id !== id);
+  list.unshift({ id, name: name || '', ...(pw ? { pw } : {}) });
+  store.set('contacts', list.slice(0, 50));
+  renderContacts();
+}
+function removeContact(id) { store.set('contacts', contacts().filter((c) => c.id !== id)); renderContacts(); }
+function renderContacts() {
+  const ul = $('#contacts');
+  const list = contacts();
+  if (!list.length) { const li = document.createElement('li'); li.className = 'empty'; li.textContent = t('no_contacts'); ul.replaceChildren(li); return; }
+  ul.replaceChildren(...list.map((c) => {
+    const li = document.createElement('li'); li.className = 'contact-row';
+    const b = document.createElement('button');
+    b.type = 'button'; b.title = t('contact_quick');
+    const a = document.createElement('span'); a.dir = 'ltr'; a.textContent = fmtId(c.id);
+    const n = document.createElement('span'); n.className = 'muted'; n.textContent = (c.pw ? '⚡ ' : '') + (c.name || '');
+    b.append(a, n);
+    b.onclick = () => { $('#remote-id').value = fmtId(c.id); startConnect(String(c.id), { pw: c.pw }); };
+    const d = document.createElement('button');
+    d.type = 'button'; d.className = 'contact-del'; d.textContent = '✕';
+    d.title = t('contact_remove'); d.setAttribute('aria-label', t('contact_remove'));
+    d.onclick = () => removeContact(c.id);
+    li.append(b, d);
     return li;
   }));
 }
