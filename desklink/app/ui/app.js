@@ -8,6 +8,7 @@ const { invoke, Channel } = window.__TAURI__.core;
 const appWindow = window.__TAURI__.window.getCurrentWindow();
 const $ = (s, r = document) => r.querySelector(s);
 const enc = new TextEncoder();
+const DEFAULT_SERVER = 'wss://link.zakiai.io';
 
 /* ------------------------------------------------------------------ utils */
 const store = {
@@ -69,7 +70,7 @@ const CHUNK = 64 * 1024;
 const S = {
   ws: null, online: false, wsState: 'off',
   id: store.get('id'), key: store.get('key'), pw: store.get('pw'),
-  server: store.get('server', 'ws://localhost:8080'),
+  server: store.get('server', DEFAULT_SERVER),
   rotate: store.get('rotate', true), unattended: store.get('unattended', false),
   deviceName: 'PC',
   role: null,            // null | 'host' | 'viewer'
@@ -833,7 +834,7 @@ $('#dlg-settings').addEventListener('close', () => {
   const dlg = $('#dlg-settings');
   const rv = dlg.returnValue; dlg.returnValue = '';
   if (rv !== 'save') return;
-  const server = $('#set-server').value.trim() || 'ws://localhost:8080';
+  const server = $('#set-server').value.trim() || DEFAULT_SERVER;
   const changed = server !== S.server;
   S.server = server; store.set('server', server);
   S.rotate = $('#set-rotate').checked; store.set('rotate', S.rotate);
