@@ -1347,7 +1347,7 @@ function renderUpdate() {
   bar.hidden = !upd.found;
   if (!upd.found) return;
   const inSession = S.sessions.size > 0;
-  $('#update-text').textContent = t('update_avail').replace('{v}', upd.found.version);
+  $('#update-text').textContent = t('update_avail', { v: upd.found.version });
   const b = $('#btn-update');
   b.textContent = inSession ? t('update_busy') : t('update_now');
   b.disabled = inSession || upd.busy;
@@ -1368,7 +1368,7 @@ $('#btn-update').addEventListener('click', async () => {
   try {
     await upd.found.downloadAndInstall((ev) => {
       if (ev.event === 'Started') total = ev.data.contentLength ?? 0;
-      else if (ev.event === 'Progress') { got += ev.data.chunkLength; if (total) b.textContent = t('update_downloading').replace('{p}', Math.min(100, Math.round((got / total) * 100))); }
+      else if (ev.event === 'Progress') { got += ev.data.chunkLength; if (total) b.textContent = t('update_downloading', { p: Math.min(100, Math.round((got / total) * 100)) }); }
       else if (ev.event === 'Finished') b.textContent = t('update_installing');
     });
     // on Windows the installer takes over and closes the app here
