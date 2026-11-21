@@ -189,6 +189,7 @@ function onPeerState(m) {
   const down = m.state === 'down';
   if (down === s.peerDown) return;
   s.peerDown = down;
+  if (S.role === 'host') hostAudioSync();
   if (down) {
     failLiveTransfers(s.id);
     if (S.controller === s.id) { S.controller = null; invoke('release_all_input').catch(() => {}); }
@@ -240,6 +241,7 @@ function onText(m) {
     case 'ctrl': { const s = S.sessions.get(m.from); if (S.role === 'host' && s) onCtrl(m, s); break; }
     case 'chat': onChat(m); break;
     case 'clip': onClip(m); break;
+    case 'audio': onAudioMsg(m); break;
     case 'file': onFileMsg(m); break;
   }
 }
@@ -259,6 +261,7 @@ function onBinary(buf) {
   const kind = new Uint8Array(buf)[4];
   if (kind === 1 && s.role === 'viewer') onVideo(s, buf);
   else if (kind === 2) onFileChunk(buf, from);
+  else if (kind === 3 && s.role === 'viewer') onAudioPacket(s, buf);
 }
 
 /* ------------------------------------------------------------------ identity UI */
@@ -523,7 +526,8 @@ function onCtrl(m, s) {
     };
     S.hostMonitor = s.cfg.monitor;
     applyHostCfg();
-  } else if (m.op === 'refresh') invoke('request_frame');
+  } else if (m.op === 'audio') { s.audio = !!m.on; hostAudioSync(); }
+  else if (m.op === 'refresh') invoke('request_frame');
   else if (m.op === 'release') { if (S.controller === null || S.controller === s.id) invoke('release_all_input'); }
 }
 // one capture serves everybody: use the best settings any viewer asked for
@@ -650,7 +654,7 @@ function addSession(id, role, init) {
   return s;
 }
 function disposeSession(s) {
-  if (s.role === 'viewer') { s.latest = null; s.canvas?.remove(); s.layer?.remove(); s.canvas = null; s.layer = null; }
+  if (s.role === 'viewer') { try { s.dec?.close(); } catch { /* closed */ } s.dec = null; s.latest = null; s.canvas?.remove(); s.layer?.remove(); s.canvas = null; s.layer = null; }
 }
 function createViewerDom(s) {
   const cv = document.createElement('canvas');
@@ -670,6 +674,7 @@ function endSession(id, msg, { notify = true, error = false } = {}) {
   failLiveTransfers(id);
   disposeSession(s);
   S.sessions.delete(id);
+  if (s.role === 'host') hostAudioSync();
   if (S.controller === id) { S.controller = null; if (S.role === 'host') invoke('release_all_input').catch(() => {}); }
   if (S.sessions.size === 0) {
     const wasHost = s.role === 'host';
@@ -760,6 +765,8 @@ function renderActive() {
   $('#viewonly-wrap').hidden = !a || !a.perms.control;
   $('#btn-full').hidden = !viewer;
   $('#btn-lang').hidden = !a || !a.perms.control;
+  $('#btn-sound').hidden = !a || !audioSupported();
+  $('#btn-sound').setAttribute('aria-pressed', String(!!a?.audioOn));
   $('#btn-sendfile').disabled = viewer ? !a?.perms.files : ![...S.sessions.values()].some((s) => s.perms.files);
   if (a) {
     const sel = $('#monitor');
@@ -852,6 +859,7 @@ function applyCfgAll() {
     if (s.role !== 'viewer') continue;
     const on = s.id === S.active && S.view === 'session';
     sendCfg(s, on ? undefined : BACKGROUND_FPS);
+    sendAudioFlag(s);
     if (on) send({ t: 'ctrl', to: s.id, op: 'refresh' });
   }
 }
@@ -906,6 +914,14 @@ function wireCanvas(s) {
   });
   cv.addEventListener('blur', () => { if (S.sessions.has(s.id)) send({ t: 'ctrl', to: s.id, op: 'release' }); });
 }
+$('#btn-sound').addEventListener('click', () => {
+  const a = activeViewer(); if (!a) return;
+  a.audioOn = !a.audioOn;
+  if (a.audioOn) ensureAudio();
+  sendAudioFlag(a);
+  $('#btn-sound').setAttribute('aria-pressed', String(a.audioOn));
+  toast(t(a.audioOn ? 'audio_on' : 'audio_off'));
+});
 $('#btn-lang').addEventListener('click', () => { const a = activeViewer(); if (!a) return; a.sendIn({ k: 'lang' }); a.canvas.focus(); toast(t('lang_sent')); });
 $('#viewonly').addEventListener('change', () => {
   const a = activeViewer(); if (!a) return;
@@ -1337,6 +1353,103 @@ async function onClip(m) {
   if (clipPeer()?.id !== s.id) return;                         // only the peer I currently share the clipboard with
   clip.last = m.text;
   try { clip.seq = await invoke('clip_set', { text: m.text }); } catch { /* ignore */ }
+}
+
+/* ------------------------------------------------------------------ audio */
+// Host: WASAPI loopback (native) -> 20 ms PCM -> Opus (WebCodecs) -> relay kind 3, only to viewers that switched sound on.
+// Viewer: relay kind 3 -> Opus decoder -> small jitter buffer -> speakers. Sound is off until the viewer asks for it.
+const AUDIO = { enc: null, on: false, busy: false, again: false, ts: 0 };
+const A = { ctx: null, gain: null, next: 0, played: 0 };
+const audioSupported = () => typeof AudioEncoder !== 'undefined' && typeof AudioDecoder !== 'undefined' && typeof AudioContext !== 'undefined';
+
+function stopHostAudio() {
+  invoke('audio_stop').catch(() => {});
+  try { AUDIO.enc?.close(); } catch { /* closed */ }
+  AUDIO.enc = null; AUDIO.on = false;
+}
+async function hostAudioSync() {
+  if (AUDIO.busy) { AUDIO.again = true; return; }
+  const want = S.role === 'host' && audioSupported() && [...S.sessions.values()].some((s) => s.audio && !s.peerDown);
+  if (want === AUDIO.on) return;
+  AUDIO.busy = true;
+  try {
+    if (want) {
+      const enc = new AudioEncoder({ output: onOpusChunk, error: () => stopHostAudio() });
+      enc.configure({ codec: 'opus', sampleRate: 48000, numberOfChannels: 2, bitrate: 64000 });
+      const ch = new Channel();
+      ch.onmessage = (ab) => encodePcm(enc, ab);
+      await invoke('audio_start', { onPcm: ch });
+      AUDIO.enc = enc; AUDIO.on = true; AUDIO.ts = 0;
+    } else stopHostAudio();
+  } catch {
+    stopHostAudio();
+    for (const s of S.sessions.values()) if (s.audio) { s.audio = false; send({ t: 'audio', to: s.id, state: 'err' }); }
+  } finally {
+    AUDIO.busy = false;
+    if (AUDIO.again) { AUDIO.again = false; hostAudioSync(); }
+  }
+}
+function encodePcm(enc, ab) {
+  if (!(ab instanceof ArrayBuffer)) ab = new Uint8Array(ab).buffer;
+  const ts = AUDIO.ts; AUDIO.ts += 20000;
+  if (enc !== AUDIO.enc || enc.state !== 'configured' || enc.encodeQueueSize > 8) return;   // never let sound pile up
+  const ad = new AudioData({ format: 'f32', sampleRate: 48000, numberOfFrames: 960, numberOfChannels: 2, timestamp: ts, data: new Float32Array(ab) });
+  try { enc.encode(ad); } finally { ad.close(); }
+}
+function onOpusChunk(chunk) {
+  if (S.linkDown || S.ws?.readyState !== WebSocket.OPEN || S.ws.bufferedAmount > 256 * 1024) return;
+  const targets = [...S.sessions.values()].filter((s) => s.audio && !s.peerDown);
+  for (const s of targets) {
+    const buf = new ArrayBuffer(5 + chunk.byteLength);
+    const dv = new DataView(buf);
+    dv.setUint32(0, s.id); dv.setUint8(4, 3);
+    chunk.copyTo(new Uint8Array(buf, 5));
+    S.ws.send(buf);
+  }
+}
+function onAudioMsg(m) {
+  const s = S.sessions.get(m.from);
+  if (!s || s.role !== 'viewer' || m.state !== 'err') return;
+  s.audioOn = false;
+  if (s.id === S.active) $('#btn-sound').setAttribute('aria-pressed', 'false');
+  toast(t('audio_unavailable'), true);
+}
+function ensureAudio() {
+  if (!A.ctx) {
+    A.ctx = new AudioContext({ latencyHint: 'interactive', sampleRate: 48000 });
+    A.gain = A.ctx.createGain();
+    A.gain.connect(A.ctx.destination);
+  }
+  A.ctx.resume().catch(() => {});
+}
+function sendAudioFlag(s) {
+  if (s.role !== 'viewer') return;
+  send({ t: 'ctrl', to: s.id, op: 'audio', on: !!(s.audioOn && s.id === S.active && S.view === 'session') });   // a background tab stays silent
+}
+function onAudioPacket(s, buf) {
+  if (!s.audioOn || s.id !== S.active || S.view !== 'session' || !A.ctx || buf.byteLength < 6) return;
+  if (!s.dec) {
+    s.dec = new AudioDecoder({ output: (ad) => playAudio(ad), error: () => { try { s.dec?.close(); } catch { /* closed */ } s.dec = null; } });
+    s.dec.configure({ codec: 'opus', sampleRate: 48000, numberOfChannels: 2 });
+  }
+  if (s.dec.decodeQueueSize > 10) return;
+  s.ats = (s.ats ?? 0) + 20000;
+  s.dec.decode(new EncodedAudioChunk({ type: 'key', timestamp: s.ats, data: new Uint8Array(buf, 5) }));
+}
+function playAudio(ad) {
+  try {
+    const n = ad.numberOfFrames;
+    const buf = A.ctx.createBuffer(2, n, 48000);
+    const tmp = new Float32Array(n);
+    for (let c = 0; c < 2; c++) { ad.copyTo(tmp, { planeIndex: Math.min(c, ad.numberOfChannels - 1), format: 'f32-planar' }); buf.copyToChannel(tmp, c); }
+    const src = A.ctx.createBufferSource();
+    src.buffer = buf; src.connect(A.gain);
+    const now = A.ctx.currentTime;
+    if (A.next < now + 0.02 || A.next > now + 0.4) A.next = now + 0.08;   // ~80 ms jitter buffer; resync after silence or a stall
+    src.start(A.next);
+    A.next += n / 48000;
+    A.played++;
+  } finally { ad.close(); }
 }
 
 /* ------------------------------------------------------------------ auto update */

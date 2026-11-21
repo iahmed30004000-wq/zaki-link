@@ -35,6 +35,7 @@ const GRACE_MS = Number(process.env.GRACE_MS || 120_000);       // how long a dr
 const PENDING_MS = Number(process.env.PENDING_MS || 120_000);   // handshake must finish within this
 const MAX_VIDEO_BUFFER = 1024 * 1024;                           // drop video when the viewer socket holds more than this
 const DRAINED_BUFFER = 128 * 1024;                              // ...and ask for a fresh frame below this
+const MAX_AUDIO_BUFFER = 256 * 1024;
 const MAX_CLIENTS = Number(process.env.MAX_CLIENTS || 20_000);
 const MAX_PENDING_PER_VIEWER = 5;
 
@@ -220,6 +221,8 @@ function handleBinary(ws, data) {
   if (!peer || peer.readyState !== peer.OPEN) return;
   // Video is lossy by design: if the viewer can't keep up, drop instead of queueing.
   if (data[4] === 1 && peer.bufferedAmount > MAX_VIDEO_BUFFER) { s.stale = true; return; }
+  // Audio is real-time too: a backed-up viewer skips sound instead of hearing it seconds late.
+  if (data[4] === 3 && peer.bufferedAmount > MAX_AUDIO_BUFFER) return;
   data.writeUInt32BE(ws.id, 0);
   peer.send(data, { binary: true });
 }

@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod audio;
 mod capture;
 mod clipboard;
 mod files;
@@ -7,6 +8,7 @@ mod input;
 mod power;
 mod secret;
 
+use audio::Audio;
 use capture::{CaptureCfg, CaptureState, MonitorInfo};
 use files::Transfers;
 use input::{HeldState, InputEvent};
@@ -20,11 +22,22 @@ struct AppState {
     held: HeldState,
     transfers: Transfers,
     power: Arc<Power>,
+    audio: Arc<Audio>,
 }
 
 #[tauri::command]
 fn keep_awake(on: bool, state: State<AppState>) {
     state.power.keep_awake(on);
+}
+
+#[tauri::command]
+fn audio_start(on_pcm: Channel<InvokeResponseBody>, state: State<AppState>) -> Result<(), String> {
+    state.audio.start(on_pcm)
+}
+
+#[tauri::command]
+fn audio_stop(state: State<AppState>) {
+    state.audio.stop();
 }
 
 #[tauri::command]
@@ -211,8 +224,11 @@ fn main() {
             held: HeldState::default(),
             transfers: Transfers::default(),
             power: Arc::new(Power::default()),
+            audio: Arc::new(Audio::default()),
         })
         .invoke_handler(tauri::generate_handler![
+            audio_start,
+            audio_stop,
             secret_protect,
             secret_unprotect,
             clip_poll,
