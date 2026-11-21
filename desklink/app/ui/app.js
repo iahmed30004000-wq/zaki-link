@@ -2,7 +2,11 @@
 /* Zaki Link frontend.
  * Rust (src-tauri) provides native capabilities: screen capture, input
  * injection, receiving files. This file owns the network protocol (see
- * server/server.js), the UI and the session state machine. */
+ * server/server.js), the UI and the session state machine.
+ *
+ * Sessions: a device is either a HOST (any number of viewers at once) or a
+ * VIEWER (any number of hosts at once, one tab each). The relay already keeps
+ * one session per (viewer, host) pair, so this is all client side. */
 
 const { invoke, Channel } = window.__TAURI__.core;
 const appWindow = window.__TAURI__.window.getCurrentWindow();
@@ -28,7 +32,7 @@ function applyI18n() {
   for (const el of document.querySelectorAll('[data-i18n-title]')) el.title = t(el.dataset.i18nTitle);
   for (const el of document.querySelectorAll('[data-i18n-label]')) el.setAttribute('aria-label', t(el.dataset.i18nLabel));
   for (const el of document.querySelectorAll('[data-i18n-ph]')) el.placeholder = t(el.dataset.i18nPh);
-  renderConn(); renderRecent(); renderContacts(); renderSessionBar();
+  renderConn(); renderRecent(); renderContacts(); renderSessions(); renderActive();
 }
 
 function toast(msg, isErr = false) {
@@ -65,6 +69,11 @@ const QUALITY = {
 };
 const MAX_FILE = 4 * 1024 * 1024 * 1024;
 const CHUNK = 64 * 1024;
+const MAX_VIEWERS = 8;                 // viewers one host serves at once
+const MAX_VIEW_SESSIONS = 6;           // hosts one viewer keeps open at once
+const BACKGROUND_FPS = 2;              // a tab you are not looking at only needs a trickle
+const CONTROL_IDLE_MS = 1200;          // a viewer keeps the real mouse until it has been idle this long
+const PALETTE = ['#e8590c', '#1c7ed6', '#2f9e44', '#ae3ec9', '#f08c00', '#0ca678', '#d6336c', '#4263eb'];
 
 /* ------------------------------------------------------------------ state */
 const S = {
@@ -73,24 +82,31 @@ const S = {
   server: store.get('server', DEFAULT_SERVER),
   rotate: store.get('rotate', true), unattended: store.get('unattended', false),
   deviceName: 'PC',
-  role: null,            // null | 'host' | 'viewer'
-  peer: null, perms: { control: false, files: false }, screens: [], peerName: '',
-  pending: null,         // viewer: { to, nonce, timer }
+  role: null,            // null | 'host' | 'viewer' (all sessions of a device have the same role)
+  sessions: new Map(),   // peer id -> session (see addSession)
+  active: null,          // viewer: peer id of the tab being shown
+  view: 'home',          // 'home' | 'session'
+  room: { chat: [], unread: 0 },   // host: one shared chat room with all viewers
+  controller: null, controllerAt: 0, hostMonitor: 0,  // host: who may drive the real mouse/keyboard
+  pending: null,         // viewer: { to, nonce, timer, ... } (one handshake at a time)
   hostPending: new Map(),// host: from -> { nonce, timer, authed }
   fails: 0, lockUntil: 0,
   reconnectDelay: 1000, reconnectTimer: null, pingTimer: null, lastPong: 0,
-  linkDown: false, peerDown: false, downTimer: null,
+  linkDown: false, downTimer: null,
 };
 
 if (!S.id || !S.key) { S.id = randomId(); S.key = hex(rand(16)); store.set('id', S.id); store.set('key', S.key); }
 if (!S.pw) { S.pw = randomPassword(); store.set('pw', S.pw); }
 
+const activeViewer = () => (S.role === 'viewer' ? S.sessions.get(S.active) ?? null : null);
+const peerLabel = (s) => fmtId(s.id) + (s.name ? ` · ${s.name}` : '');
+
 /* ------------------------------------------------------------------ network */
 function send(obj) { if (S.ws?.readyState === WebSocket.OPEN) S.ws.send(JSON.stringify(obj)); }
-function sendBin(kind, payload) {
+function sendBin(kind, payload, peer) {
   if (S.ws?.readyState !== WebSocket.OPEN) return;
   const out = new Uint8Array(5 + payload.byteLength);
-  new DataView(out.buffer).setUint32(0, S.peer);
+  new DataView(out.buffer).setUint32(0, peer);
   out[4] = kind;
   out.set(payload, 5);
   S.ws.send(out);
@@ -114,9 +130,9 @@ function connectWs() {
     setWsState('off');
     if (S.pending) failPending(t('err_not_connected'));   // a half-done handshake dies with the socket
     cancelAllHostPending();
-    // An accepted session is NOT ended here: the server keeps it for ~2 minutes
+    // Accepted sessions are NOT ended here: the server keeps them for ~2 minutes
     // and we reconnect in the background (see onLinkDown / onRegistered).
-    if (S.role) onLinkDown();
+    if (S.sessions.size) onLinkDown();
     scheduleReconnect();
   };
   ws.onerror = () => {};
@@ -136,10 +152,11 @@ function startPing() {
   }, 15000);
 }
 
-/* ---- link state: keep the session alive across network drops ---- */
+/* ---- link state: keep sessions alive across network drops ---- */
 function renderLink() {
   const n = $('#link-note');
-  const msg = S.linkDown ? t('link_down') : S.peerDown ? t('peer_down') : '';
+  const a = activeViewer();
+  const msg = S.linkDown ? t('link_down') : a?.peerDown ? t('peer_down') : '';
   n.hidden = !msg; n.textContent = msg;
 }
 function onLinkDown() {
@@ -149,7 +166,7 @@ function onLinkDown() {
   if (S.role === 'host') invoke('release_all_input').catch(() => {});
   renderLink();
   clearTimeout(S.downTimer);
-  S.downTimer = setTimeout(() => endSession(t('err_conn_lost'), { notify: false, error: true }), 125000);
+  S.downTimer = setTimeout(() => endAll(t('err_conn_lost'), { notify: false, error: true }), 125000);
 }
 function onLinkRestored() {
   clearTimeout(S.downTimer);
@@ -160,23 +177,39 @@ function onLinkRestored() {
   refreshStream();
 }
 function refreshStream() {
-  if (S.role === 'host') { invoke('release_all_input').catch(() => {}); invoke('request_frame').catch(() => {}); }
-  else if (S.role === 'viewer') { sendCfg(); send({ t: 'ctrl', to: S.peer, op: 'refresh' }); }
+  if (S.role === 'host') { invoke('release_all_input').catch(() => {}); invoke('request_frame').catch(() => {}); broadcastRoster(); }
+  else if (S.role === 'viewer') {
+    applyCfgAll();
+    for (const s of S.sessions.values()) send({ t: 'ctrl', to: s.id, op: 'refresh' });
+  }
 }
 function onPeerState(m) {
-  if (m.from !== S.peer) return;
+  const s = S.sessions.get(m.from);
+  if (!s) return;
   const down = m.state === 'down';
-  if (down === S.peerDown) return;
-  S.peerDown = down;
-  if (down) failLiveTransfers();
-  renderLink();
-  if (!down) refreshStream();
+  if (down === s.peerDown) return;
+  s.peerDown = down;
+  if (down) {
+    failLiveTransfers(s.id);
+    if (S.controller === s.id) { S.controller = null; invoke('release_all_input').catch(() => {}); }
+  }
+  renderLink(); renderHostPeers();
+  if (!down) {
+    if (S.role === 'host') { invoke('request_frame').catch(() => {}); broadcastRoster(); }
+    else { sendCfg(s, s.id === S.active && S.view === 'session' ? undefined : BACKGROUND_FPS); send({ t: 'ctrl', to: s.id, op: 'refresh' }); }
+  }
 }
 function onRegistered(m) {
   S.reconnectDelay = 1000; setWsState('on'); startPing();
-  if (S.role) {
-    if (Array.isArray(m.sessions) && m.sessions.includes(S.peer)) onLinkRestored();
-    else endSession(t('ended_timeout'), { notify: false, error: true });
+  if (S.sessions.size) {
+    const live = new Set(Array.isArray(m.sessions) ? m.sessions : []);
+    let first = true;
+    for (const id of [...S.sessions.keys()]) {
+      if (live.has(id)) continue;
+      endSession(id, first ? t('ended_timeout') : null, { notify: false, error: true });
+      first = false;
+    }
+    if (S.sessions.size) onLinkRestored();
   }
 }
 function setWsState(s) { S.wsState = s; S.online = s === 'on'; renderConn(); }
@@ -200,10 +233,13 @@ function onText(m) {
     case 'accept': onAccepted(m); break;
     case 'reject': onRejected(m); break;
     case 'bye': onBye(m); break;
-    case 'input': if (S.role === 'host' && m.from === S.peer) onRemoteInput(m); break;
-    case 'ctrl': if (S.role === 'host' && m.from === S.peer) onCtrl(m); break;
-    case 'chat': if (m.from === S.peer) addChat(String(m.text ?? '').slice(0, 2000), false); break;
-    case 'file': if (m.from === S.peer) onFileMsg(m); break;
+    case 'hello': onHello(m); break;
+    case 'roster': onRoster(m); break;
+    case 'cursors': onCursors(m); break;
+    case 'input': { const s = S.sessions.get(m.from); if (S.role === 'host' && s) onRemoteInput(m, s); break; }
+    case 'ctrl': { const s = S.sessions.get(m.from); if (S.role === 'host' && s) onCtrl(m, s); break; }
+    case 'chat': onChat(m); break;
+    case 'file': onFileMsg(m); break;
   }
 }
 
@@ -217,10 +253,11 @@ function onServerError(m) {
 function onBinary(buf) {
   if (buf.byteLength < 6) return;
   const from = new DataView(buf).getUint32(0);
-  if (from !== S.peer) return;
+  const s = S.sessions.get(from);
+  if (!s) return;
   const kind = new Uint8Array(buf)[4];
-  if (kind === 1 && S.role === 'viewer') onVideo(buf);
-  else if (kind === 2) onFileChunk(buf);
+  if (kind === 1 && s.role === 'viewer') onVideo(s, buf);
+  else if (kind === 2) onFileChunk(buf, from);
 }
 
 /* ------------------------------------------------------------------ identity UI */
@@ -236,7 +273,10 @@ function startConnect(rawId, opts = {}) {
   if (!/^\d{9}$/.test(String(id))) return toast(t('err_invalid_id'), true);
   if (id === S.id) return toast(t('err_self'), true);
   if (!S.online) return toast(t('err_not_connected'), true);
-  if (S.role || S.pending) return;
+  if (S.role === 'host') return toast(t('busy_hosting'), true);
+  if (S.sessions.has(id)) { S.active = id; showView('session'); return; }   // already open: just show it
+  if (S.sessions.size >= MAX_VIEW_SESSIONS) return toast(t('err_max_sessions'), true);
+  if (S.pending) return;
   // opts.pw: saved password of a contact -> no password dialog (quick connect)
   S.pending = { to: id, nonce: null, pw: opts.pw || null, pwUsed: false, save: false, savePw: false, typedPw: null,
                 timer: setTimeout(() => failPending(t('err_timeout')), 90000) };
@@ -304,16 +344,16 @@ function onAccepted(m) {
   clearTimeout(S.pending.timer);
   const pend = S.pending;
   S.pending = null; setConnecting(false);
-  S.role = 'viewer'; S.peer = m.from;
-  S.perms = { control: !!m.perms?.control, files: !!m.perms?.files };
-  S.screens = Array.isArray(m.screens) ? m.screens : [];
-  S.peerName = String(m.name ?? '').slice(0, 60);
-  rememberRecent(m.from, S.peerName);
+  const screens = Array.isArray(m.screens) ? m.screens : [];
+  const name = String(m.name ?? '').slice(0, 60);
+  const s = addSession(m.from, 'viewer', { perms: { control: !!m.perms?.control, files: !!m.perms?.files }, screens, name });
+  rememberRecent(m.from, name);
   const saved = contacts().find((c) => c.id === m.from);
-  if (pend.save) saveContact(m.from, saved?.name || S.peerName, pend.savePw ? pend.typedPw : null);
-  else if (saved && pend.pwUsed) saveContact(m.from, saved.name || S.peerName, saved.pw); // refresh order/name only
-  enterSession();
-  sendCfg();
+  if (pend.save) saveContact(m.from, saved?.name || name, pend.savePw ? pend.typedPw : null);
+  else if (saved && pend.pwUsed) saveContact(m.from, saved.name || name, saved.pw); // refresh order/name only
+  send({ t: 'hello', to: m.from, name: S.deviceName });
+  S.active = s.id;
+  showView('session');
 }
 function onRejected(m) {
   const reasons = { bad_password: 'err_bad_password', busy: 'err_busy', locked: 'err_locked', denied: 'err_denied' };
@@ -329,10 +369,13 @@ function onRejected(m) {
 
 /* ------------------------------------------------------------------ host: incoming */
 function onIncoming(from) {
-  if (S.role || S.pending || Date.now() < S.lockUntil || !S.online) {
-    send({ t: 'reject', to: from, reason: S.role || S.pending ? 'busy' : 'locked' });
+  const busy = S.role === 'viewer' || S.pending || (S.role === 'host' && S.sessions.size >= MAX_VIEWERS && !S.sessions.has(from));
+  if (busy || Date.now() < S.lockUntil || !S.online) {
+    send({ t: 'reject', to: from, reason: busy ? 'busy' : 'locked' });
     return;
   }
+  // the relay replaced an old session of this peer: forget our stale copy
+  if (S.sessions.has(from)) endSession(from, null, { notify: false });
   const old = S.hostPending.get(from);
   if (old) clearTimeout(old.timer);
   const nonce = hex(rand(16));
@@ -388,42 +431,72 @@ $('#dlg-incoming').addEventListener('close', () => {
 
 async function acceptIncoming(from, perms) {
   dropHostPending(from, false);
-  if (S.role) return send({ t: 'reject', to: from, reason: 'busy' });
+  if (S.role === 'viewer' || S.sessions.size >= MAX_VIEWERS) return send({ t: 'reject', to: from, reason: 'busy' });
   let screens = [];
   try { screens = await invoke('list_monitors'); } catch (e) { console.error(e); }
-  S.role = 'host'; S.peer = from; S.perms = perms; S.screens = screens; S.peerName = '';
+  if (S.role === 'viewer' || S.sessions.size >= MAX_VIEWERS) return send({ t: 'reject', to: from, reason: 'busy' }); // changed while we awaited
+  const first = S.sessions.size === 0;   // decided after the await: two quick accepts must not start capture twice
+  addSession(from, 'host', { perms, screens, name: '' });
   send({ t: 'accept', to: from, perms, screens, name: S.deviceName });
-  const ch = new Channel();
-  ch.onmessage = onHostFrame;
-  const q = QUALITY.balanced;
-  const primary = Math.max(0, screens.findIndex((s) => s.primary));
-  try {
-    await invoke('start_capture', { cfg: { monitor: primary, fps: q.fps, quality: q.quality, scale: q.scale }, onFrame: ch });
-  } catch (e) { console.error(e); toast(t('err_capture'), true); }
-  invoke('keep_awake', { on: true }).catch(() => {}); // the host PC must not sleep mid-session
-  enterSession();
+  if (first) {
+    const ch = new Channel();
+    ch.onmessage = onHostFrame;
+    const q = QUALITY.balanced;
+    const primary = Math.max(0, screens.findIndex((s) => s.primary));
+    S.hostMonitor = primary;
+    try {
+      await invoke('start_capture', { cfg: { monitor: primary, fps: q.fps, quality: q.quality, scale: q.scale }, onFrame: ch });
+    } catch (e) { console.error(e); toast(t('err_capture'), true); }
+    invoke('keep_awake', { on: true }).catch(() => {}); // the host PC must not sleep mid-session
+    showView('session');
+  } else {
+    invoke('request_frame').catch(() => {});             // the newcomer needs a picture right away
+    renderSessions(); renderActive();
+  }
+  broadcastRoster();
 }
 
 let dropped = false;
 function onHostFrame(ab) {
   // Frames are never queued: if the link is down or backed up the frame is dropped
   // (the stream catches up with the newest picture), so memory and lag stay bounded.
-  if (S.role !== 'host' || S.linkDown || S.peerDown || S.ws?.readyState !== WebSocket.OPEN) { dropped = true; return; }
+  if (S.role !== 'host' || S.linkDown || S.ws?.readyState !== WebSocket.OPEN) { dropped = true; return; }
   if (!(ab instanceof ArrayBuffer)) ab = new Uint8Array(ab).buffer;
-  if (S.ws.bufferedAmount > 1_000_000) { dropped = true; return; }
-  const dv = new DataView(ab);
-  dv.setUint32(0, S.peer);
-  dv.setUint8(4, 1);
-  S.ws.send(ab);
+  if (S.ws.bufferedAmount > 1_000_000 * Math.max(1, S.sessions.size)) { dropped = true; return; }
+  const targets = [...S.sessions.values()].filter((s) => !s.peerDown);
+  targets.forEach((s, i) => {
+    // every viewer needs its own copy: the peer id lives in the frame header
+    const buf = i === targets.length - 1 ? ab : ab.slice(0);
+    const dv = new DataView(buf);
+    dv.setUint32(0, s.id);
+    dv.setUint8(4, 1);
+    S.ws.send(buf);
+  });
 }
 setInterval(() => {
-  if (dropped && S.role === 'host' && !S.linkDown && !S.peerDown && S.ws?.bufferedAmount < 200_000) { dropped = false; invoke('request_frame'); }
+  if (dropped && S.role === 'host' && !S.linkDown && S.ws?.bufferedAmount < 200_000) { dropped = false; invoke('request_frame'); }
 }, 300);
 
-/* host: remote input + control messages */
+/* host: remote input, with one "driver" at a time */
 function num(v, lo, hi) { v = Number(v); return Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : lo; }
-function onRemoteInput(m) {
-  if (!S.perms.control) return;
+
+// Windows has ONE real pointer. Every viewer sees everybody else's pointer as a coloured
+// ghost, but only the viewer that is currently acting drives the real mouse/keyboard;
+// the others take over once it has been idle for CONTROL_IDLE_MS.
+function arbitrate(s) {
+  const now = Date.now();
+  const holder = S.controller;
+  if (holder !== null && holder !== s.id && S.sessions.has(holder) && now - S.controllerAt < CONTROL_IDLE_MS) return false;
+  if (holder !== s.id) {
+    S.controller = s.id;
+    invoke('release_all_input').catch(() => {}); // never leave the previous driver's keys held
+    renderHostPeers(); scheduleCursors();
+  }
+  S.controllerAt = now;
+  return true;
+}
+function onRemoteInput(m, s) {
+  if (!s.perms.control) return;
   let ev;
   switch (m.k) {
     case 'mm': ev = { k: 'mm', x: num(m.x, 0, 1), y: num(m.y, 0, 1) }; break;
@@ -433,202 +506,466 @@ function onRemoteInput(m) {
     case 'lang': ev = { k: 'lang' }; break;
     default: return;
   }
+  if (ev.k === 'mm') { s.cursor = { x: ev.x, y: ev.y }; scheduleCursors(); }
+  if (!arbitrate(s)) return;
   invoke('inject_input', { ev }).catch(() => {});
 }
-function onCtrl(m) {
+function onCtrl(m, s) {
   if (m.op === 'cfg') {
-    const cfg = {
+    s.cfg = {
       monitor: num(m.monitor, 0, 16) | 0, fps: num(m.fps, 1, 60) | 0,
       quality: num(m.quality, 10, 95) | 0, scale: num(m.scale, 0.25, 1),
     };
-    invoke('set_capture', { cfg }).catch(() => {});
+    S.hostMonitor = s.cfg.monitor;
+    applyHostCfg();
   } else if (m.op === 'refresh') invoke('request_frame');
-  else if (m.op === 'release') invoke('release_all_input');
+  else if (m.op === 'release') { if (S.controller === null || S.controller === s.id) invoke('release_all_input'); }
+}
+// one capture serves everybody: use the best settings any viewer asked for
+function applyHostCfg() {
+  let fps = 1, quality = 10, scale = 0.25, any = false;
+  for (const x of S.sessions.values()) {
+    if (!x.cfg) continue;
+    any = true;
+    fps = Math.max(fps, x.cfg.fps); quality = Math.max(quality, x.cfg.quality); scale = Math.max(scale, x.cfg.scale);
+  }
+  if (!any) return;   // nobody has asked for anything yet: keep the capture as started
+  invoke('set_capture', { cfg: { monitor: S.hostMonitor, fps, quality, scale } }).catch(() => {});
 }
 
-/* ------------------------------------------------------------------ session lifecycle */
+/* host <-> viewers: who is here, where everybody points */
+function onHello(m) {
+  const s = S.sessions.get(m.from);
+  if (!s || S.role !== 'host') return;
+  s.name = String(m.name ?? '').slice(0, 60);
+  renderHostPeers(); renderSessionBar(); broadcastRoster();
+}
+function broadcastRoster() {
+  if (S.role !== 'host') return;
+  const list = [...S.sessions.values()].map((s) => ({ id: s.id, name: s.name, color: s.color }));
+  for (const s of S.sessions.values()) send({ t: 'roster', to: s.id, list });
+}
+function onRoster(m) {
+  const s = S.sessions.get(m.from);
+  if (!s || s.role !== 'viewer' || !Array.isArray(m.list)) return;
+  s.roster = new Map(m.list.slice(0, 16).map((r) => [Number(r.id), { name: String(r.name ?? '').slice(0, 40), color: /^#[0-9a-f]{6}$/i.test(r.color) ? r.color : '#888888' }]));
+  renderCtlNote(s);
+}
+let cursorTimer = null;
+function scheduleCursors() {
+  if (cursorTimer || S.sessions.size < 2) return;
+  cursorTimer = setTimeout(() => { cursorTimer = null; broadcastCursors(); }, 80);
+}
+function broadcastCursors() {
+  if (S.role !== 'host' || S.sessions.size < 2) return;
+  const withCursor = [...S.sessions.values()].filter((x) => x.cursor && !x.peerDown);
+  for (const s of S.sessions.values()) {
+    const others = withCursor.filter((o) => o.id !== s.id).map((o) => ({ id: o.id, x: o.cursor.x, y: o.cursor.y }));
+    send({ t: 'cursors', to: s.id, ctl: S.controller, list: others });
+  }
+}
+setInterval(() => { // the driver went idle: free the mouse
+  if (S.role === 'host' && S.controller !== null && Date.now() - S.controllerAt > CONTROL_IDLE_MS * 2) {
+    S.controller = null; renderHostPeers(); scheduleCursors();
+  }
+}, 700);
+
+function onCursors(m) {
+  const s = S.sessions.get(m.from);
+  if (!s || s.role !== 'viewer' || !Array.isArray(m.list)) return;
+  s.ctl = m.ctl ?? null;
+  s.lastCursors = m.list.slice(0, 16);
+  if (s.id === S.active && S.view === 'session') renderGhosts(s);
+  renderCtlNote(s);
+}
+function renderCtlNote(s) {
+  if (s.id !== S.active) return;
+  renderSessionBar();
+}
+function makeGhost() {
+  const el = document.createElement('div');
+  el.className = 'ghost';
+  el.innerHTML = '<svg viewBox="0 0 16 22" width="16" height="22" aria-hidden="true"><path d="M1 1l0 17 4.6-4.2 3 6.8 2.8-1.2-3-6.7 6.4 0z" fill="currentColor" stroke="#fff" stroke-width="1.2" stroke-linejoin="round"/></svg><span></span>';
+  return el;
+}
+// where the remote picture really is inside its (letterboxed) canvas element
+function imageRect(cv) {
+  const r = cv.getBoundingClientRect();
+  if (!cv.width || !cv.height || !r.width || !r.height) return r;
+  const k = Math.min(r.width / cv.width, r.height / cv.height);
+  const w = cv.width * k, h = cv.height * k;
+  return { left: r.left + (r.width - w) / 2, top: r.top + (r.height - h) / 2, width: w, height: h };
+}
+function renderGhosts(s) {
+  const st = $('#stage').getBoundingClientRect();
+  const r = imageRect(s.canvas);
+  const seen = new Set();
+  for (const c of s.lastCursors ?? []) {
+    const id = Number(c.id);
+    seen.add(id);
+    let el = s.ghosts.get(id);
+    if (!el) { el = makeGhost(); s.layer.append(el); s.ghosts.set(id, el); }
+    const info = s.roster.get(id) ?? { name: fmtId(id), color: '#888888' };
+    el.style.setProperty('--c', info.color);
+    el.lastChild.textContent = info.name || fmtId(id);
+    el.style.left = `${r.left - st.left + num(c.x, 0, 1) * r.width}px`;
+    el.style.top = `${r.top - st.top + num(c.y, 0, 1) * r.height}px`;
+  }
+  for (const [id, el] of s.ghosts) if (!seen.has(id)) { el.remove(); s.ghosts.delete(id); }
+}
+
+/* ------------------------------------------------------------------ sessions */
+function addSession(id, role, init) {
+  const old = S.sessions.get(id);
+  if (old) disposeSession(old);
+  const used = new Set([...S.sessions.values()].map((x) => x.color));
+  const s = {
+    id, role, perms: init.perms, screens: init.screens ?? [], name: init.name ?? '', peerDown: false,
+    chat: [], unread: 0,
+    color: PALETTE.find((c) => !used.has(c)) ?? PALETTE[S.sessions.size % PALETTE.length],
+  };
+  if (role === 'viewer') {
+    const prim = s.screens.findIndex((x) => x.primary);
+    Object.assign(s, {
+      quality: 'balanced', monitor: Math.max(0, prim), viewonly: false, waiting: true,
+      latest: null, decoding: false, frames: 0, bytes: 0, lastStat: performance.now(), statsText: '',
+      roster: new Map(), ghosts: new Map(), lastCursors: [], ctl: null,
+    });
+    createViewerDom(s);
+  } else { s.cursor = null; s.cfg = null; }
+  S.sessions.set(id, s);
+  S.role = role;
+  return s;
+}
+function disposeSession(s) {
+  if (s.role === 'viewer') { s.latest = null; s.canvas?.remove(); s.layer?.remove(); s.canvas = null; s.layer = null; }
+}
+function createViewerDom(s) {
+  const cv = document.createElement('canvas');
+  cv.className = 'screen'; cv.tabIndex = 0; cv.hidden = true;
+  cv.setAttribute('aria-label', t('remote_screen'));
+  const layer = document.createElement('div');
+  layer.className = 'cursors'; layer.hidden = true;
+  $('#stage').prepend(cv, layer);   // before the overlays, so they stay on top
+  s.canvas = cv; s.layer = layer; s.ctx = cv.getContext('2d', { alpha: false });
+  wireCanvas(s);
+}
+
+function endSession(id, msg, { notify = true, error = false } = {}) {
+  const s = S.sessions.get(id);
+  if (!s) return;
+  if (notify) send({ t: 'bye', to: id, reason: 'closed' });
+  failLiveTransfers(id);
+  disposeSession(s);
+  S.sessions.delete(id);
+  if (S.controller === id) { S.controller = null; if (S.role === 'host') invoke('release_all_input').catch(() => {}); }
+  if (S.sessions.size === 0) {
+    const wasHost = s.role === 'host';
+    clearTimeout(S.downTimer); S.linkDown = false;
+    S.role = null; S.active = null; S.controller = null;
+    S.room = { chat: [], unread: 0 };
+    if (wasHost) { invoke('stop_capture').catch(() => {}); invoke('keep_awake', { on: false }).catch(() => {}); }
+    appWindow.setFullscreen(false).catch(() => {});
+    $('#chat-log').replaceChildren(); $('#transfers').replaceChildren();
+    showView('home');
+    if (wasHost && S.rotate && !S.unattended) newPassword();
+  } else {
+    if (S.active === id) S.active = [...S.sessions.keys()].pop();
+    if (S.role === 'host') { broadcastRoster(); scheduleCursors(); applyHostCfg(); }
+    renderSessions(); renderActive();
+    if (S.role === 'viewer') applyCfgAll();
+  }
+  if (msg) toast(msg, error);
+}
+function endAll(msg, opts = {}) {
+  let first = true;
+  for (const id of [...S.sessions.keys()]) { endSession(id, first ? msg : null, opts); first = false; }
+}
 function onBye(m) {
   if (S.pending && m.from === S.pending.to) return failPending(t('err_rejected'));
   if (S.hostPending.has(m.from)) return dropHostPending(m.from, false);
-  if (m.from === S.peer) {
+  if (S.sessions.has(m.from)) {
     const msg = m.reason === 'replaced' ? t('ended_replaced') : m.reason === 'timeout' ? t('ended_timeout') : t('ended_peer');
-    endSession(msg, { notify: false });
+    endSession(m.from, msg, { notify: false });
   }
 }
 
-function endSession(msg, { notify = true, error = false } = {}) {
-  const wasHost = S.role === 'host';
-  if (notify && S.peer !== null) send({ t: 'bye', to: S.peer, reason: 'closed' });
-  if (S.pending) { clearTimeout(S.pending.timer); S.pending = null; setConnecting(false); }
-  if (wasHost) { invoke('stop_capture').catch(() => {}); invoke('keep_awake', { on: false }).catch(() => {}); }
-  abortAllTransfers();
-  clearTimeout(S.downTimer); S.linkDown = false; S.peerDown = false; renderLink();
-  S.role = null; S.peer = null; S.perms = { control: false, files: false };
-  resetViewer();
-  appWindow.setFullscreen(false).catch(() => {});
-  $('#session').hidden = true; $('#home').hidden = false;
-  if (wasHost && S.rotate && !S.unattended) newPassword();
-  if (msg) toast(msg, error);
+/* ---- views + tabs ---- */
+function showView(v) {
+  S.view = v;
+  $('#home').hidden = v !== 'home';
+  $('#session').hidden = v !== 'session';
+  renderSessions(); renderActive();
+  if (S.role === 'viewer') applyCfgAll();
+  if (v === 'session') activeViewer()?.canvas?.focus();
+}
+function tabButton(label, selected, onSelect, onClose) {
+  const wrap = document.createElement('span');
+  wrap.className = 'stab' + (selected ? ' on' : '');
+  const b = document.createElement('button');
+  b.type = 'button'; b.role = 'tab'; b.textContent = label; b.setAttribute('aria-selected', String(selected));
+  b.onclick = onSelect;
+  wrap.append(b);
+  if (onClose) {
+    const x = document.createElement('button');
+    x.type = 'button'; x.className = 'stab-x'; x.textContent = '✕';
+    x.title = t('close_session'); x.setAttribute('aria-label', t('close_session'));
+    x.onclick = onClose;
+    wrap.append(x);
+  }
+  return wrap;
+}
+function renderSessions() {
+  const bar = $('#sessbar');
+  bar.hidden = S.sessions.size === 0;
+  if (bar.hidden) { bar.replaceChildren(); return; }
+  const items = [tabButton(t('tab_home'), S.view === 'home', () => showView('home'))];
+  if (S.role === 'viewer') {
+    for (const s of S.sessions.values()) {
+      items.push(tabButton(s.name || fmtId(s.id), S.view === 'session' && s.id === S.active,
+        () => { S.active = s.id; showView('session'); }, () => endSession(s.id, t('ended'))));
+    }
+  } else {
+    items.push(tabButton(t('host_tab', { n: S.sessions.size }), S.view === 'session', () => showView('session')));
+  }
+  bar.replaceChildren(...items);
 }
 
-function enterSession() {
-  $('#home').hidden = true; $('#session').hidden = false;
-  $('#chat-log').replaceChildren(); $('#transfers').replaceChildren();
-  unread = 0; renderUnread(); showSide(false);
+function renderActive() {
   const viewer = S.role === 'viewer';
-  $('#screen').hidden = !viewer;
-  $('#host-view').hidden = viewer;
-  $('#waiting').hidden = !viewer;
+  const a = activeViewer();
+  for (const s of S.sessions.values()) {
+    if (s.role !== 'viewer') continue;
+    const on = s === a && S.view === 'session';
+    s.canvas.hidden = !on; s.layer.hidden = !on;
+  }
+  $('#host-view').hidden = S.role !== 'host';
+  $('#waiting').hidden = !(viewer && a && a.waiting);
   $('#waiting').textContent = t('waiting_screen');
-  $('#monitor-wrap').hidden = !viewer || S.screens.length < 2;
+  $('#monitor-wrap').hidden = !a || a.screens.length < 2;
   $('#quality-wrap').hidden = !viewer;
-  $('#viewonly-wrap').hidden = !viewer || !S.perms.control;
-  $('#viewonly').checked = false;
+  $('#viewonly-wrap').hidden = !a || !a.perms.control;
   $('#btn-full').hidden = !viewer;
-  $('#btn-lang').hidden = !viewer || !S.perms.control;
-  $('#btn-sendfile').disabled = !S.perms.files;
-  const sel = $('#monitor');
-  sel.replaceChildren(...S.screens.map((s, i) => new Option(`${i + 1}: ${s.width}×${s.height}${s.primary ? ' ★' : ''}`, i)));
-  const prim = S.screens.findIndex((s) => s.primary);
-  if (prim >= 0) sel.value = String(prim);
-  renderSessionBar();
-  if (viewer) $('#screen').focus();
+  $('#btn-lang').hidden = !a || !a.perms.control;
+  $('#btn-sendfile').disabled = viewer ? !a?.perms.files : ![...S.sessions.values()].some((s) => s.perms.files);
+  if (a) {
+    const sel = $('#monitor');
+    sel.replaceChildren(...a.screens.map((s, i) => new Option(`${i + 1}: ${s.width}×${s.height}${s.primary ? ' ★' : ''}`, i)));
+    sel.value = String(a.monitor);
+    $('#quality').value = a.quality;
+    $('#viewonly').checked = a.viewonly;
+  }
+  $('#stats').textContent = a && !a.waiting ? a.statsText : '';
+  renderSessionBar(); renderChat(); applyTransferFilter(); renderHostPeers(); renderLink();
+  if (a && S.view === 'session') renderGhosts(a);
+}
+function renderCtl(a) {
+  if (!a || a.ctl == null) return '';
+  if (a.ctl === S.id) return t('ctl_you');
+  const who = a.roster.get(a.ctl)?.name || fmtId(a.ctl);
+  return t('ctl_other', { name: who });
 }
 function renderSessionBar() {
   if (S.role === null) return;
   const viewer = S.role === 'viewer';
+  const a = activeViewer();
   const badge = $('#role-badge');
   badge.textContent = t(viewer ? 'role_viewer' : 'role_host');
   badge.classList.toggle('host', !viewer);
-  $('#peer-label').textContent = fmtId(S.peer) + (S.peerName ? ` · ${S.peerName}` : '');
-  $('#perm-note').textContent = viewer && !S.perms.control ? t('view_only_note') : '';
-  $('#host-msg').textContent = t('host_msg', { id: fmtId(S.peer), ctl: S.perms.control ? t('host_msg_ctl') : '' });
+  $('#peer-label').textContent = viewer ? (a ? peerLabel(a) : '') : t('host_count', { n: S.sessions.size });
+  $('#perm-note').textContent = viewer && a ? (!a.perms.control ? t('view_only_note') : renderCtl(a)) : '';
+  $('#host-msg').textContent = t('host_msg_multi');
+  $('#host-title').textContent = t('viewers_now');
+}
+function renderHostPeers() {
+  const ul = $('#host-peers');
+  if (S.role !== 'host') { ul.replaceChildren(); return; }
+  ul.replaceChildren(...[...S.sessions.values()].map((s) => {
+    const li = document.createElement('li');
+    const dot = document.createElement('i'); dot.className = 'dot'; dot.style.background = s.color;
+    const nm = document.createElement('span'); nm.className = 'who'; nm.dir = 'ltr'; nm.textContent = peerLabel(s);
+    const chip = document.createElement('span'); chip.className = 'chip2';
+    chip.textContent = S.controller === s.id ? t('controlling_now') : s.perms.control ? t('chip_control') : t('chip_view');
+    if (S.controller === s.id) chip.classList.add('on');
+    if (s.peerDown) chip.textContent = t('peer_down');
+    const kick = document.createElement('button');
+    kick.type = 'button'; kick.className = 'btn danger small'; kick.textContent = t('kick');
+    kick.onclick = () => endSession(s.id, t('ended'));
+    li.append(dot, nm, chip, kick);
+    return li;
+  }));
 }
 
 /* ------------------------------------------------------------------ viewer: video + input */
-const canvas = $('#screen');
-const ctx = canvas.getContext('2d', { alpha: false });
-let latestFrame = null, decoding = false, frames = 0, bytes = 0, statTimer = null, framesTotal = 0;
-
-function resetViewer() {
-  latestFrame = null; clearInterval(statTimer); $('#stats').textContent = '';
-  ctx.clearRect(0, 0, canvas.width, canvas.height);
-  pendingMove = null;
+function onVideo(s, buf) {
+  s.latest = buf;
+  if (!s.decoding) pump(s);
 }
-function onVideo(buf) {
-  latestFrame = buf;
-  if (!decoding) pump();
-}
-async function pump() {
-  decoding = true;
-  while (latestFrame) {
-    const buf = latestFrame; latestFrame = null;
+async function pump(s) {
+  s.decoding = true;
+  while (s.latest) {
+    const buf = s.latest; s.latest = null;
     try {
       const bmp = await createImageBitmap(new Blob([new Uint8Array(buf, 5)], { type: 'image/jpeg' }));
-      if (S.role !== 'viewer') { bmp.close(); continue; }
-      if (canvas.width !== bmp.width || canvas.height !== bmp.height) { canvas.width = bmp.width; canvas.height = bmp.height; }
-      ctx.drawImage(bmp, 0, 0);
+      if (!s.canvas || !S.sessions.has(s.id)) { bmp.close(); break; }
+      if (s.canvas.width !== bmp.width || s.canvas.height !== bmp.height) { s.canvas.width = bmp.width; s.canvas.height = bmp.height; }
+      s.ctx.drawImage(bmp, 0, 0);
       bmp.close();
-      frames++; framesTotal++; bytes += buf.byteLength;
-      if (!$('#waiting').hidden) {
-        $('#waiting').hidden = true;
-        clearInterval(statTimer);
-        let last = performance.now();
-        statTimer = setInterval(() => {
-          const now = performance.now(), dt = (now - last) / 1000; last = now;
-          $('#stats').textContent = `${Math.round(frames / dt)} ${t('fps_unit')} · ${Math.round(bytes / 1024 / dt)} ${t('kbs_unit')}`;
-          frames = 0; bytes = 0;
-        }, 1000);
-      }
+      s.frames++; s.bytes += buf.byteLength;
+      if (s.waiting) { s.waiting = false; if (s.id === S.active) renderActive(); }
     } catch { /* corrupt frame: skip */ }
   }
-  decoding = false;
+  s.decoding = false;
 }
+setInterval(() => { // per-session throughput, shown for the tab you are looking at
+  const now = performance.now();
+  for (const s of S.sessions.values()) {
+    if (s.role !== 'viewer') continue;
+    const dt = Math.max(0.5, (now - s.lastStat) / 1000); s.lastStat = now;
+    s.statsText = `${Math.round(s.frames / dt)} ${t('fps_unit')} · ${Math.round(s.bytes / 1024 / dt)} ${t('kbs_unit')}`;
+    s.frames = 0; s.bytes = 0;
+  }
+  const a = activeViewer();
+  $('#stats').textContent = a && !a.waiting ? a.statsText : '';
+}, 1000);
 
-function sendCfg() {
-  const q = QUALITY[$('#quality').value] ?? QUALITY.balanced;
-  send({ t: 'ctrl', to: S.peer, op: 'cfg', monitor: Number($('#monitor').value) || 0, fps: q.fps, quality: q.quality, scale: q.scale });
+function sendCfg(s, fps) {
+  const q = QUALITY[s.quality] ?? QUALITY.balanced;
+  send({ t: 'ctrl', to: s.id, op: 'cfg', monitor: s.monitor, fps: fps ?? q.fps, quality: q.quality, scale: q.scale });
 }
-$('#quality').addEventListener('change', sendCfg);
-$('#monitor').addEventListener('change', () => { $('#waiting').hidden = false; sendCfg(); });
+// the tab you look at streams at full rate, the others only trickle (saves CPU, RAM and bandwidth)
+function applyCfgAll() {
+  for (const s of S.sessions.values()) {
+    if (s.role !== 'viewer') continue;
+    const on = s.id === S.active && S.view === 'session';
+    sendCfg(s, on ? undefined : BACKGROUND_FPS);
+    if (on) send({ t: 'ctrl', to: s.id, op: 'refresh' });
+  }
+}
+$('#quality').addEventListener('change', () => { const a = activeViewer(); if (!a) return; a.quality = $('#quality').value; sendCfg(a); });
+$('#monitor').addEventListener('change', () => { const a = activeViewer(); if (!a) return; a.monitor = Number($('#monitor').value) || 0; a.waiting = true; renderActive(); sendCfg(a); });
 
-const canControl = () => S.role === 'viewer' && S.perms.control && !$('#viewonly').checked;
-function sendInput(o) { if (canControl()) send({ t: 'input', to: S.peer, ...o }); }
-function norm(e) {
-  const r = canvas.getBoundingClientRect();
-  return { x: Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)), y: Math.min(1, Math.max(0, (e.clientY - r.top) / r.height)) };
+function wireCanvas(s) {
+  const cv = s.canvas;
+  const can = () => S.role === 'viewer' && s.perms.control && !s.viewonly;
+  const sendIn = (o) => { if (can()) send({ t: 'input', to: s.id, ...o }); };
+  s.sendIn = sendIn;
+  const norm = (e) => {
+    const r = imageRect(cv);
+    return { x: Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)), y: Math.min(1, Math.max(0, (e.clientY - r.top) / r.height)) };
+  };
+  let pendingMove = null;
+  cv.addEventListener('pointermove', (e) => {
+    if (!can()) return;
+    const first = pendingMove === null;
+    pendingMove = norm(e);
+    if (first) requestAnimationFrame(() => { if (pendingMove) sendIn({ k: 'mm', ...pendingMove }); pendingMove = null; });
+  });
+  cv.addEventListener('pointerdown', (e) => {
+    cv.focus();
+    if (!can()) return;
+    e.preventDefault();
+    cv.setPointerCapture(e.pointerId);
+    sendIn({ k: 'mm', ...norm(e) });
+    sendIn({ k: 'md', b: e.button });
+  });
+  cv.addEventListener('pointerup', (e) => {
+    if (!can()) return;
+    sendIn({ k: 'mm', ...norm(e) });
+    sendIn({ k: 'mu', b: e.button });
+  });
+  cv.addEventListener('contextmenu', (e) => e.preventDefault());
+  cv.addEventListener('wheel', (e) => {
+    if (!can()) return;
+    e.preventDefault();
+    const k = e.deltaMode === 0 ? 1.2 : e.deltaMode === 1 ? 40 : 360;
+    sendIn({ k: 'wh', dx: Math.round(e.deltaX * k), dy: Math.round(-e.deltaY * k) });
+  }, { passive: false });
+  cv.addEventListener('keydown', (e) => {
+    if (!can()) return;
+    e.preventDefault();
+    sendIn({ k: 'kd', code: e.code });
+  });
+  cv.addEventListener('keyup', (e) => {
+    if (!can()) return;
+    e.preventDefault();
+    sendIn({ k: 'ku', code: e.code });
+  });
+  cv.addEventListener('blur', () => { if (S.sessions.has(s.id)) send({ t: 'ctrl', to: s.id, op: 'release' }); });
 }
-let pendingMove = null;
-canvas.addEventListener('pointermove', (e) => {
-  if (!canControl()) return;
-  const first = pendingMove === null;
-  pendingMove = norm(e);
-  if (first) requestAnimationFrame(() => { if (pendingMove) sendInput({ k: 'mm', ...pendingMove }); pendingMove = null; });
+$('#btn-lang').addEventListener('click', () => { const a = activeViewer(); if (!a) return; a.sendIn({ k: 'lang' }); a.canvas.focus(); toast(t('lang_sent')); });
+$('#viewonly').addEventListener('change', () => {
+  const a = activeViewer(); if (!a) return;
+  a.viewonly = $('#viewonly').checked;
+  send({ t: 'ctrl', to: a.id, op: 'release' });
 });
-canvas.addEventListener('pointerdown', (e) => {
-  canvas.focus();
-  if (!canControl()) return;
-  e.preventDefault();
-  canvas.setPointerCapture(e.pointerId);
-  sendInput({ k: 'mm', ...norm(e) });
-  sendInput({ k: 'md', b: e.button });
-});
-canvas.addEventListener('pointerup', (e) => {
-  if (!canControl()) return;
-  sendInput({ k: 'mm', ...norm(e) });
-  sendInput({ k: 'mu', b: e.button });
-});
-canvas.addEventListener('contextmenu', (e) => e.preventDefault());
-canvas.addEventListener('wheel', (e) => {
-  if (!canControl()) return;
-  e.preventDefault();
-  const k = e.deltaMode === 0 ? 1.2 : e.deltaMode === 1 ? 40 : 360;
-  sendInput({ k: 'wh', dx: Math.round(e.deltaX * k), dy: Math.round(-e.deltaY * k) });
-}, { passive: false });
-canvas.addEventListener('keydown', (e) => {
-  if (!canControl()) return;
-  e.preventDefault();
-  sendInput({ k: 'kd', code: e.code });
-});
-canvas.addEventListener('keyup', (e) => {
-  if (!canControl()) return;
-  e.preventDefault();
-  sendInput({ k: 'ku', code: e.code });
-});
-$('#btn-lang').addEventListener('click', () => { sendInput({ k: 'lang' }); canvas.focus(); toast(t('lang_sent')); });
-canvas.addEventListener('blur', () => { if (S.role === 'viewer') send({ t: 'ctrl', to: S.peer, op: 'release' }); });
-$('#viewonly').addEventListener('change', () => { send({ t: 'ctrl', to: S.peer, op: 'release' }); });
 
 /* ------------------------------------------------------------------ chat */
-let unread = 0;
-function addChat(text, mine) {
-  if (!text) return;
+// viewer: one conversation per session. host: one room shared with every viewer
+// (the host relays what one viewer writes to the others).
+const chatOwner = () => (S.role === 'host' ? S.room : activeViewer());
+function chatItem(c) {
   const li = document.createElement('li');
-  li.textContent = text;
-  if (mine) li.className = 'me';
+  li.textContent = c.who ? `${c.who}: ${c.text}` : c.text;
+  if (c.mine) li.className = 'me';
+  return li;
+}
+function renderChat() {
+  const o = chatOwner();
   const log = $('#chat-log');
-  log.append(li);
-  while (log.children.length > 300) log.firstElementChild.remove(); // bounded history
+  log.replaceChildren(...(o?.chat ?? []).map(chatItem));
   log.scrollTop = log.scrollHeight;
-  if (!mine && ($('#side').hidden || $('#pane-chat').hidden)) { unread++; renderUnread(); }
+  if (o && chatVisible()) o.unread = 0;
+  renderUnread();
+}
+const chatVisible = () => !$('#side').hidden && !$('#pane-chat').hidden && S.view === 'session';
+function addChatTo(owner, text, mine, who) {
+  if (!text || !owner) return;
+  const c = { text, mine, who };
+  owner.chat.push(c);
+  if (owner.chat.length > 300) owner.chat.shift();   // bounded history
+  if (owner === chatOwner()) {
+    const log = $('#chat-log');
+    log.append(chatItem(c));
+    while (log.children.length > 300) log.firstElementChild.remove();
+    log.scrollTop = log.scrollHeight;
+  }
+  if (!mine && !(owner === chatOwner() && chatVisible())) owner.unread++;
+  renderUnread();
 }
 function renderUnread() {
   const u = $('#unread');
-  u.hidden = unread === 0; u.textContent = unread > 9 ? '9+' : String(unread);
+  const n = chatOwner()?.unread ?? 0;
+  u.hidden = n === 0; u.textContent = n > 9 ? '9+' : String(n);
+}
+function onChat(m) {
+  const s = S.sessions.get(m.from);
+  if (!s) return;
+  const text = String(m.text ?? '').slice(0, 2000);
+  if (S.role === 'viewer') return addChatTo(s, text, false, m.who ? String(m.who).slice(0, 40) : '');
+  const who = s.name || fmtId(s.id);
+  addChatTo(S.room, text, false, who);
+  for (const o of S.sessions.values()) if (o.id !== s.id) send({ t: 'chat', to: o.id, text, who });
 }
 $('#chat-form').addEventListener('submit', (e) => {
   e.preventDefault();
   const input = $('#chat-input');
   const text = input.value.trim();
-  if (!text || S.peer === null) return;
-  send({ t: 'chat', to: S.peer, text });
-  addChat(text, true);
+  if (!text || !S.role) return;
+  if (S.role === 'viewer') {
+    const a = activeViewer(); if (!a) return;
+    send({ t: 'chat', to: a.id, text });
+    addChatTo(a, text, true);
+  } else {
+    for (const s of S.sessions.values()) send({ t: 'chat', to: s.id, text, who: S.deviceName });
+    addChatTo(S.room, text, true);
+  }
   input.value = '';
 });
 function showSide(on) {
   $('#side').hidden = !on;
   $('#btn-side').setAttribute('aria-pressed', String(on));
-  if (on) { unread = 0; renderUnread(); }
+  if (on) { const o = chatOwner(); if (o) o.unread = 0; renderUnread(); }
 }
 $('#btn-side').addEventListener('click', () => { showSide($('#side').hidden); if (!$('#side').hidden) selectTab('chat'); });
 function selectTab(which) {
@@ -636,24 +973,31 @@ function selectTab(which) {
     $('#tab-' + n).setAttribute('aria-selected', String(n === which));
     $('#pane-' + n).hidden = n !== which;
   }
-  if (which === 'chat') { unread = 0; renderUnread(); }
+  if (which === 'chat') { const o = chatOwner(); if (o) o.unread = 0; renderUnread(); }
 }
 $('#tab-chat').addEventListener('click', () => selectTab('chat'));
 $('#tab-files').addEventListener('click', () => selectTab('files'));
 
 /* ------------------------------------------------------------------ file transfer */
-// transfers: tid -> { tid, dir:'in'|'out', name, size, done, state, li, file?, savedPath?, queue? }
+// transfers: tid -> { tid, peer, dir:'in'|'out', name, size, done, state, li, file?, savedPath?, queue? }
 const transfers = new Map();
 const newTid = () => new DataView(rand(4).buffer).getUint32(0) >>> 0;
 
 function transferItem(tr) {
   const li = document.createElement('li');
+  li.dataset.peer = String(tr.peer);
   li.innerHTML = '<div class="name"></div><progress max="100" value="0"></progress><div class="row"><span class="st"></span><span class="act"></span></div>';
-  li.querySelector('.name').textContent = `${tr.name} (${fmtSize(tr.size)})`;
+  const s = S.sessions.get(tr.peer);
+  const who = S.role === 'host' && s ? ` · ${s.name || fmtId(s.id)}` : '';
+  li.querySelector('.name').textContent = `${tr.name} (${fmtSize(tr.size)})${who}`;
   const list = $('#transfers');
   list.prepend(li);
   while (list.children.length > 40) list.lastElementChild.remove(); // bounded history
   tr.li = li;
+  applyTransferFilter();
+}
+function applyTransferFilter() { // a viewer only sees the transfers of the tab it is looking at
+  for (const li of $('#transfers').children) li.hidden = S.role === 'viewer' && li.dataset.peer !== String(S.active);
 }
 function setTransferState(tr, stateKey, extra) {
   tr.state = stateKey;
@@ -674,20 +1018,22 @@ function setTransferState(tr, stateKey, extra) {
 }
 function updateProgress(tr) { tr.li.querySelector('progress').value = tr.size ? (tr.done / tr.size) * 100 : 100; }
 
-function filesAllowed() {
-  if (!S.perms.files) { toast(t('files_disabled'), true); return false; }
-  return true;
-}
 function offerFiles(fileList) {
-  if (S.peer === null || !filesAllowed()) return;
+  if (!S.role) return;
+  // viewer: to the tab on screen; host: to every viewer that may receive files
+  const targets = S.role === 'viewer' ? [activeViewer()].filter(Boolean) : [...S.sessions.values()];
+  const allowed = targets.filter((s) => s.perms.files);
+  if (!allowed.length) { toast(t('files_disabled'), true); return; }
   showSide(true); selectTab('files');
   for (const file of fileList) {
     if (file.size > MAX_FILE) { toast(`${file.name}: ${t('file_too_big')}`, true); continue; }
-    const tr = { tid: newTid(), dir: 'out', name: file.name, size: file.size, done: 0, file, cancelled: false };
-    transfers.set(tr.tid, tr);
-    transferItem(tr);
-    setTransferState(tr, 'file_waiting');
-    send({ t: 'file', to: S.peer, op: 'offer', tid: tr.tid, name: file.name, size: file.size });
+    for (const s of allowed) {
+      const tr = { tid: newTid(), peer: s.id, dir: 'out', name: file.name, size: file.size, done: 0, file, cancelled: false };
+      transfers.set(tr.tid, tr);
+      transferItem(tr);
+      setTransferState(tr, 'file_waiting');
+      send({ t: 'file', to: s.id, op: 'offer', tid: tr.tid, name: file.name, size: file.size });
+    }
   }
 }
 $('#btn-sendfile').addEventListener('click', () => $('#file-input').click());
@@ -695,32 +1041,35 @@ $('#file-input').addEventListener('change', (e) => { offerFiles([...e.target.fil
 
 // drag & drop onto the session view
 let dragDepth = 0;
-const stage = $('#stage');
-window.addEventListener('dragenter', (e) => { if (S.role && e.dataTransfer?.types?.includes('Files')) { dragDepth++; $('#drop').hidden = false; e.preventDefault(); } });
-window.addEventListener('dragover', (e) => { if (S.role) e.preventDefault(); });
-window.addEventListener('dragleave', () => { if (S.role && --dragDepth <= 0) { dragDepth = 0; $('#drop').hidden = true; } });
+const inSession = () => S.role && S.view === 'session';
+window.addEventListener('dragenter', (e) => { if (inSession() && e.dataTransfer?.types?.includes('Files')) { dragDepth++; $('#drop').hidden = false; e.preventDefault(); } });
+window.addEventListener('dragover', (e) => { if (inSession()) e.preventDefault(); });
+window.addEventListener('dragleave', () => { if (inSession() && --dragDepth <= 0) { dragDepth = 0; $('#drop').hidden = true; } });
 window.addEventListener('drop', (e) => {
   e.preventDefault(); dragDepth = 0; $('#drop').hidden = true;
-  if (S.role && e.dataTransfer?.files?.length) offerFiles([...e.dataTransfer.files]);
+  if (inSession() && e.dataTransfer?.files?.length) offerFiles([...e.dataTransfer.files]);
 });
 
 function onFileMsg(m) {
+  const peer = m.from;
+  const s = S.sessions.get(peer);
+  if (!s) return;
   const tid = Number(m.tid) >>> 0;
   if (m.op === 'offer') {
-    if (!S.perms.files) return send({ t: 'file', to: S.peer, op: 'cancel', tid });
+    if (!s.perms.files) return send({ t: 'file', to: peer, op: 'cancel', tid });
     const size = Number(m.size);
     const name = String(m.name ?? '').slice(0, 255);
-    if (!name || !Number.isInteger(size) || size < 0 || size > MAX_FILE || transfers.has(tid)) return send({ t: 'file', to: S.peer, op: 'cancel', tid });
-    const tr = { tid, dir: 'in', name, size, done: 0, queue: Promise.resolve() };
+    if (!name || !Number.isInteger(size) || size < 0 || size > MAX_FILE || transfers.has(tid)) return send({ t: 'file', to: peer, op: 'cancel', tid });
+    const tr = { tid, peer, dir: 'in', name, size, done: 0, queue: Promise.resolve() };
     transfers.set(tid, tr);
     transferItem(tr);
     setTransferState(tr, 'file_waiting', { offer: true });
-    toast(`${fmtId(S.peer)} ${t('file_offer')}: ${name}`);
+    toast(`${s.name || fmtId(peer)} ${t('file_offer')}: ${name}`);
     if ($('#side').hidden || $('#pane-files').hidden) { showSide(true); selectTab('files'); }
     return;
   }
   const tr = transfers.get(tid);
-  if (!tr) return;
+  if (!tr || tr.peer !== peer) return;   // one peer must never steer another peer's transfer
   if (m.op === 'accept' && tr.dir === 'out') return streamFile(tr);
   if (m.op === 'ack' && tr.dir === 'out') { tr.acked = Math.max(tr.acked ?? 0, Number(m.done) || 0); return; }
   if (m.op === 'cancel') return cancelTransfer(tr, false);
@@ -730,26 +1079,25 @@ function onFileMsg(m) {
 async function acceptFile(tr) {
   try {
     tr.savedPath = await invoke('file_open_write', { id: tr.tid, name: tr.name, size: tr.size });
-  } catch (e) { setTransferState(tr, 'file_failed'); return send({ t: 'file', to: S.peer, op: 'cancel', tid: tr.tid }); }
+  } catch (e) { setTransferState(tr, 'file_failed'); return send({ t: 'file', to: tr.peer, op: 'cancel', tid: tr.tid }); }
   tr.accepted = true;
   setTransferState(tr, 'file_receiving');
-  send({ t: 'file', to: S.peer, op: 'accept', tid: tr.tid });
-  if (tr.size === 0) { /* sender will send 'done' right away */ }
+  send({ t: 'file', to: tr.peer, op: 'accept', tid: tr.tid });
 }
-function onFileChunk(buf) {
+function onFileChunk(buf, from) {
   if (buf.byteLength < 9) return;
   const tid = new DataView(buf).getUint32(5) >>> 0;
   const tr = transfers.get(tid);
-  if (!tr || tr.dir !== 'in' || !tr.accepted || tr.finished) return;
+  if (!tr || tr.peer !== from || tr.dir !== 'in' || !tr.accepted || tr.finished) return;
   const chunk = new Uint8Array(buf, 9);
   tr.queue = tr.queue.then(() => invoke('file_write_chunk', chunk, { headers: { 'x-id': String(tid) } }))
     .then(() => {
       tr.done += chunk.byteLength; updateProgress(tr);
       // acknowledge every ~512 KB: the sender keeps at most WINDOW bytes in flight,
       // so neither the relay nor this machine ever buffers a whole file in RAM
-      if (!tr.finished && tr.done - (tr.ackedSent ?? 0) >= 512 * 1024) { tr.ackedSent = tr.done; send({ t: 'file', to: S.peer, op: 'ack', tid, done: tr.done }); }
+      if (!tr.finished && tr.done - (tr.ackedSent ?? 0) >= 512 * 1024) { tr.ackedSent = tr.done; send({ t: 'file', to: tr.peer, op: 'ack', tid, done: tr.done }); }
     })
-    .catch(() => { if (!tr.finished) { tr.finished = true; transfers.delete(tid); setTransferState(tr, 'file_failed'); send({ t: 'file', to: S.peer, op: 'cancel', tid }); } });
+    .catch(() => { if (!tr.finished) { tr.finished = true; transfers.delete(tid); setTransferState(tr, 'file_failed'); send({ t: 'file', to: tr.peer, op: 'cancel', tid }); } });
 }
 async function finishIncoming(tr) {
   if (!tr.accepted || tr.finished) return;
@@ -770,18 +1118,18 @@ async function streamFile(tr) {
   try {
     for (let off = 0; off < tr.size && !tr.cancelled; off += CHUNK) {
       while ((S.ws?.bufferedAmount > 1_000_000 || off - tr.acked > WINDOW) && !tr.cancelled) { await sleep(8); }
-      if (tr.cancelled || S.peer === null) return;
+      if (tr.cancelled || !S.sessions.has(tr.peer)) return;
       const data = new Uint8Array(await tr.file.slice(off, Math.min(off + CHUNK, tr.size)).arrayBuffer());
       const payload = new Uint8Array(4 + data.length);
       new DataView(payload.buffer).setUint32(0, tr.tid);
       payload.set(data, 4);
-      if (tr.cancelled || S.peer === null) return;
-      sendBin(2, payload);
+      if (tr.cancelled || !S.sessions.has(tr.peer)) return;
+      sendBin(2, payload, tr.peer);
       tr.done = off + data.length;
       updateProgress(tr);
     }
     if (tr.cancelled) return;
-    send({ t: 'file', to: S.peer, op: 'done', tid: tr.tid });
+    send({ t: 'file', to: tr.peer, op: 'done', tid: tr.tid });
     tr.done = tr.size; tr.finished = true;
     setTransferState(tr, 'file_done');
   } catch { setTransferState(tr, 'file_failed'); }
@@ -792,24 +1140,25 @@ async function streamFile(tr) {
 function cancelTransfer(tr, notify) {
   if (tr.finished && tr.state !== 'file_waiting') return;
   tr.cancelled = true; tr.finished = true;
-  if (notify && S.peer !== null) send({ t: 'file', to: S.peer, op: 'cancel', tid: tr.tid });
+  if (notify && S.sessions.has(tr.peer)) send({ t: 'file', to: tr.peer, op: 'cancel', tid: tr.tid });
   if (tr.dir === 'in' && tr.accepted) invoke('file_close', { id: tr.tid, complete: false }).catch(() => {});
   setTransferState(tr, 'file_canceled');
   transfers.delete(tr.tid);
   tr.file = null; tr.queue = null;
 }
 // A dropped link may have lost chunks: unfinished transfers are failed (and partial files removed).
-function failLiveTransfers() {
+// With a peer id only that peer's transfers are failed (its session ended or its link dropped).
+function failLiveTransfers(peer) {
   for (const tr of [...transfers.values()]) {
+    if (peer !== undefined && tr.peer !== peer) continue;
+    transfers.delete(tr.tid);
     if (tr.finished) continue;
     tr.cancelled = true; tr.finished = true;
     if (tr.dir === 'in' && tr.accepted) invoke('file_close', { id: tr.tid, complete: false }).catch(() => {});
     if (tr.li?.isConnected) setTransferState(tr, 'file_failed');
     tr.file = null; tr.queue = null;
   }
-  transfers.clear();
 }
-const abortAllTransfers = failLiveTransfers;
 
 /* ------------------------------------------------------------------ recent list */
 function rememberRecent(id, name) {
@@ -878,7 +1227,11 @@ for (const b of document.querySelectorAll('[data-copy]')) {
     try { await navigator.clipboard.writeText(v); toast(t('copied')); } catch { /* ignore */ }
   });
 }
-$('#btn-end').addEventListener('click', () => endSession(t('ended')));
+// viewer: closes the tab on screen; host: ends the sharing for everybody
+$('#btn-end').addEventListener('click', () => {
+  if (S.role === 'host') endAll(t('ended'));
+  else if (S.active !== null) endSession(S.active, t('ended'));
+});
 let full = false;
 $('#btn-full').addEventListener('click', async () => { full = !full; try { await appWindow.setFullscreen(full); } catch { full = !full; } $('#btn-full').setAttribute('aria-pressed', String(full)); });
 
@@ -900,20 +1253,20 @@ $('#dlg-settings').addEventListener('close', () => {
   S.rotate = $('#set-rotate').checked; store.set('rotate', S.rotate);
   S.unattended = $('#set-unattended').checked; store.set('unattended', S.unattended);
   if (changed) {
-    if (S.role) endSession(t('ended'));
+    if (S.sessions.size) endAll(t('ended'));
     S.reconnectDelay = 1000; connectWs();
   }
   const lowMem = $('#set-lowmem').checked;
   if (lowMem !== lowMemInitial) {
     invoke('set_low_memory', { on: lowMem }).then(() => {
-      if (S.role) return toast(t('restart_later'));      // never restart in the middle of a session
+      if (S.sessions.size) return toast(t('restart_later'));      // never restart in the middle of a session
       toast(t('restarting'));
       setTimeout(() => invoke('restart_app'), 900);
     }).catch(() => {});
   }
 });
 
-window.addEventListener('beforeunload', () => { if (S.peer !== null) send({ t: 'bye', to: S.peer, reason: 'closed' }); });
+window.addEventListener('beforeunload', () => { for (const id of S.sessions.keys()) send({ t: 'bye', to: id, reason: 'closed' }); });
 
 (async function init() {
   applyI18n();

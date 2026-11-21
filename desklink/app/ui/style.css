@@ -125,8 +125,37 @@ svg { width: 20px; height: 20px; flex: none; }
 .unread { position: absolute; inset-block-start: -4px; inset-inline-end: -4px; min-inline-size: 18px; block-size: 18px; border-radius: 9px; background: var(--danger); color: var(--on-danger); font-size: 11px; font-weight: 700; display: grid; place-items: center; padding-inline: 4px; }
 .body { flex: 1; display: flex; min-block-size: 0; }
 .stage { flex: 1; position: relative; display: grid; place-items: center; background: #05070f; overflow: hidden; min-inline-size: 0; }
-#screen { max-inline-size: 100%; max-block-size: 100%; inline-size: auto; block-size: auto; background: #000; outline-offset: -3px; cursor: default; touch-action: none; }
-#screen:focus { outline: 2px solid var(--brand); }
+/* The canvas fills the stage and the picture is letterboxed inside it (object-fit). Sizing the
+   canvas by its content inside the grid let it grow taller than the stage, which cut off the
+   bottom of the remote screen (taskbar included). */
+.screen { position: absolute; inset: 0; inline-size: 100%; block-size: 100%; object-fit: contain; background: #000; outline-offset: -3px; cursor: default; touch-action: none; }
+.screen:focus { outline: 2px solid var(--brand); }
+
+/* other viewers' pointers (a host can have several viewers; Windows has one real pointer) */
+.cursors { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
+.ghost { position: absolute; display: flex; align-items: flex-start; gap: 2px; transform: translate(-1px, -1px); filter: drop-shadow(0 1px 2px rgb(0 0 0 / .6)); transition: left .09s linear, top .09s linear; }
+.ghost { --c: #888; }
+.ghost svg { color: var(--c); flex: none; }
+.ghost span { margin-block-start: 14px; padding: 1px 7px; border-radius: 9px; background: var(--c); color: #fff; font-size: 11px; font-weight: 700; white-space: nowrap; }
+
+/* open sessions: one tab per remote machine */
+.sessbar { display: flex; gap: 6px; align-items: center; padding: 5px 10px; background: var(--surface2); border-block-end: 1px solid var(--line); overflow-x: auto; scrollbar-width: thin; }
+.stab { display: inline-flex; align-items: stretch; border: 1px solid var(--line); border-radius: 9px; background: var(--surface); flex: none; }
+.stab.on { border-color: var(--brand); box-shadow: inset 0 -3px 0 var(--brand); }
+.stab button { border: 0; background: transparent; color: var(--text); font: inherit; font-size: 13px; padding: 5px 12px; cursor: pointer; border-radius: 9px; }
+.stab button:hover { background: var(--surface2); }
+.stab .stab-x { padding-inline: 8px; color: var(--muted); }
+.stab .stab-x:hover { color: var(--danger); }
+
+/* host: who is connected right now */
+.host-box { max-inline-size: 440px; inline-size: 92%; max-block-size: 100%; overflow: auto; padding: 8px; }
+.host-peers { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 6px; text-align: start; }
+.host-peers li { display: flex; align-items: center; gap: 10px; padding: 7px 10px; border-radius: 10px; background: rgb(255 255 255 / .09); color: #e9f3f7; }
+.host-peers .dot { inline-size: 12px; block-size: 12px; border-radius: 50%; flex: none; }
+.host-peers .who { flex: 1; min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.host-peers .chip2 { font-size: 12px; opacity: .8; }
+.host-peers .chip2.on { opacity: 1; color: #7be0a0; font-weight: 700; }
+.btn.small { padding: 3px 10px; font-size: 12px; }
 .overlay { position: absolute; inset: 0; display: grid; place-items: center; text-align: center; color: #cfd6f5; font-size: 16px; pointer-events: none; }
 .overlay.host { background: linear-gradient(160deg, #0a1f2b, #0e4c66); pointer-events: auto; }
 .overlay.drop { background: rgb(26 99 130 / .45); border: 3px dashed var(--brand); font-size: 22px; font-weight: 700; color: #fff; }

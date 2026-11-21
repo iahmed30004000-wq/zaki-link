@@ -36,6 +36,8 @@
     </div>
   </header>
 
+  <nav id="sessbar" class="sessbar" role="tablist" hidden></nav>
+
   <!-- ============ الصفحة الرئيسية ============ -->
   <main id="home" class="home">
     <section class="card" aria-labelledby="t-my">
@@ -106,13 +108,15 @@
 
     <div class="body">
       <div class="stage" id="stage">
-        <canvas id="screen" tabindex="0" data-i18n-label="remote_screen"></canvas>
+        <!-- one <canvas class="screen"> + cursor layer per open session is created by app.js -->
         <div id="waiting" class="overlay" role="status"></div>
         <div id="host-view" class="overlay host" hidden>
-          <div>
-            <img src="logo.svg" alt="" width="84" height="84" class="host-logo">
+          <div class="host-box">
+            <img src="logo.svg" alt="" width="72" height="72" class="host-logo">
             <div class="pulse" aria-hidden="true"></div>
             <p id="host-msg"></p>
+            <h3 id="host-title" class="sub"></h3>
+            <ul id="host-peers" class="host-peers"></ul>
           </div>
         </div>
         <div id="drop" class="overlay drop" hidden><p data-i18n="drop_files"></p></div>
