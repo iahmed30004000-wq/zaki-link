@@ -3,6 +3,7 @@
 mod audio;
 mod capture;
 mod clipboard;
+mod fileset;
 mod files;
 mod input;
 mod power;
@@ -10,6 +11,7 @@ mod secret;
 
 use audio::Audio;
 use capture::{CaptureCfg, CaptureState, MonitorInfo};
+use fileset::{FileSets, Finished, Item, Snapshot};
 use files::Transfers;
 use input::{HeldState, InputEvent};
 use power::Power;
@@ -21,6 +23,7 @@ struct AppState {
     capture: Arc<CaptureState>,
     held: HeldState,
     transfers: Transfers,
+    sets: FileSets,
     power: Arc<Power>,
     audio: Arc<Audio>,
 }
@@ -53,6 +56,12 @@ fn secret_unprotect(data: String) -> Option<String> {
 #[tauri::command]
 fn clip_poll(last: u32) -> clipboard::ClipPoll {
     clipboard::poll(last)
+}
+
+/// The current clipboard sequence number (cheap; used to detect that the user copied something meanwhile).
+#[tauri::command]
+fn clip_seq() -> u32 {
+    clipboard::current_seq()
 }
 
 #[tauri::command]
@@ -118,6 +127,7 @@ fn file_open_write(
     state: State<AppState>,
 ) -> Result<String, String> {
     let base = app.path().download_dir().map_err(|e| e.to_string())?;
+    fileset::check_space(&base, size)?;   // Err("space"): not enough free disk
     state.transfers.open(&base, id, &name, size)
 }
 
@@ -138,6 +148,80 @@ fn file_write_chunk(request: Request<'_>, state: State<AppState>) -> Result<(), 
 #[tauri::command]
 fn file_close(id: u32, complete: bool, state: State<AppState>) -> Option<String> {
     state.transfers.close(id, complete)
+}
+
+/* ---- files copied in Explorer (CF_HDROP): no command takes a path from the webview ---- */
+
+/// Sender: reads the copied paths from the clipboard, walks them and registers them under `id`.
+/// Errors: "none", "many", "big", "long", "busy".
+#[tauri::command]
+async fn fileset_snapshot(app: tauri::AppHandle, id: u32) -> Result<Snapshot, String> {
+    tauri::async_runtime::spawn_blocking(move || app.state::<AppState>().sets.snapshot(id))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// Sender: the next `len` bytes of the registered set's byte stream.
+#[tauri::command]
+async fn fileset_read(app: tauri::AppHandle, id: u32, len: usize) -> Result<tauri::ipc::Response, String> {
+    if len == 0 || len > 1024 * 1024 {
+        return Err("bad length".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || app.state::<AppState>().sets.read(id, len))
+        .await
+        .map_err(|e| e.to_string())?
+        .map(tauri::ipc::Response::new)
+}
+
+#[tauri::command]
+fn fileset_release(id: u32, state: State<AppState>) {
+    state.sets.release(id);
+}
+
+/// The commands below do real file-system work (creating up to 2000 folders, appending chunks, deleting up
+/// to 4 GB), so they run on the blocking pool and never on the thread that drives the window.
+
+/// Receiver: validates the manifest and creates `Downloads\ZakiLink\Clipboard`; returns that folder.
+/// Errors include "space" (the disk is too full) and "busy".
+#[tauri::command]
+async fn fileset_open(app: tauri::AppHandle, id: u32, items: Vec<Item>) -> Result<String, String> {
+    let base = app.path().download_dir().map_err(|e| e.to_string())?;
+    tauri::async_runtime::spawn_blocking(move || app.state::<AppState>().sets.open(&base, id, &items))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn fileset_write(app: tauri::AppHandle, request: Request<'_>) -> Result<(), String> {
+    let InvokeBody::Raw(data) = request.body() else {
+        return Err("expected a raw body".into());
+    };
+    let id: u32 = request
+        .headers()
+        .get("x-id")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.parse().ok())
+        .ok_or("missing transfer id")?;
+    let data = data.clone();   // one chunk (64 KB): the blocking task needs to own it
+    tauri::async_runtime::spawn_blocking(move || app.state::<AppState>().sets.write(id, &data))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// Receiver: all bytes arrived. `expect_seq` (clipboard sequence number noted at accept time) asks for the
+/// received top-level entries to be put on the clipboard (CF_HDROP) - only if nothing was copied since.
+#[tauri::command]
+async fn fileset_finish(app: tauri::AppHandle, id: u32, expect_seq: Option<u32>) -> Result<Finished, String> {
+    tauri::async_runtime::spawn_blocking(move || app.state::<AppState>().sets.finish(id, expect_seq))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn fileset_cancel(app: tauri::AppHandle, id: u32) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || app.state::<AppState>().sets.cancel(id))
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -223,6 +307,12 @@ fn main() {
             };
             let win_w = 1000f64.min(sw * 0.94);
             let win_h = 680f64.min(sh * 0.82);
+            // old received `Clipboard*` folders (7+ days) are cleaned up in the background
+            if let Ok(dl) = app.path().download_dir() {
+                let _ = std::thread::Builder::new().name("zl-sweep".into()).spawn(move || {
+                    fileset::sweep_old(&dl.join("ZakiLink"), fileset::STALE_AFTER);
+                });
+            }
             tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::App("index.html".into()))
                 .title("Zaki Link")
                 .inner_size(win_w, win_h)
@@ -236,6 +326,7 @@ fn main() {
             capture: Arc::new(CaptureState::default()),
             held: HeldState::default(),
             transfers: Transfers::default(),
+            sets: FileSets::default(),
             power: Arc::new(Power::default()),
             audio: Arc::new(Audio::default()),
         })
@@ -245,6 +336,7 @@ fn main() {
             secret_protect,
             secret_unprotect,
             clip_poll,
+            clip_seq,
             clip_set,
             clip_get_image,
             clip_set_image,
@@ -258,6 +350,13 @@ fn main() {
             file_open_write,
             file_write_chunk,
             file_close,
+            fileset_snapshot,
+            fileset_read,
+            fileset_release,
+            fileset_open,
+            fileset_write,
+            fileset_finish,
+            fileset_cancel,
             reveal_download,
             device_name,
             keep_awake,
