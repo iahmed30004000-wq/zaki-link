@@ -69,6 +69,7 @@ const QUALITY = {
 };
 const MAX_FILE = 4 * 1024 * 1024 * 1024;
 const CHUNK = 64 * 1024;
+const SET_MAX_ENTRIES = 2000;          // files + folders in one copied-files set (Rust enforces the same cap)
 const MAX_VIEWERS = 8;                 // viewers one host serves at once
 const MAX_VIEW_SESSIONS = 6;           // hosts one viewer keeps open at once
 const BACKGROUND_FPS = 2;              // a tab you are not looking at only needs a trickle
@@ -81,6 +82,7 @@ const S = {
   id: store.get('id'), key: store.get('key'), pw: store.get('pw'),
   server: store.get('server', DEFAULT_SERVER),
   rotate: store.get('rotate', true), unattended: store.get('unattended', false), clipSync: store.get('clipsync', true),
+  clipFiles: store.get('clipfiles', true),
   deviceName: 'PC',
   role: null,            // null | 'host' | 'viewer' (all sessions of a device have the same role)
   sessions: new Map(),   // peer id -> session (see addSession)
@@ -1090,6 +1092,7 @@ function onFileMsg(m) {
     const size = Number(m.size);
     const name = String(m.name ?? '').slice(0, 255);
     if (!name || !Number.isInteger(size) || size < 0 || size > MAX_FILE || transfers.has(tid)) return send({ t: 'file', to: peer, op: 'cancel', tid });
+    if (m.set !== undefined) return onSetOffer(s, tid, size, m);
     const tr = { tid, peer, dir: 'in', name, size, done: 0, queue: Promise.resolve() };
     transfers.set(tid, tr);
     transferItem(tr);
@@ -1100,19 +1103,64 @@ function onFileMsg(m) {
   }
   const tr = transfers.get(tid);
   if (!tr || tr.peer !== peer) return;   // one peer must never steer another peer's transfer
-  if (m.op === 'accept' && tr.dir === 'out') return streamFile(tr);
+  if (m.op === 'accept' && tr.dir === 'out') {
+    if (tr.set && Number(m.set) !== 2) {   // an old client would write the whole stream into one file
+      cancelTransfer(tr, true);   // also releases the native snapshot
+      return toast(t('cf_peer_old'), true);
+    }
+    return streamFile(tr);
+  }
   if (m.op === 'ack' && tr.dir === 'out') { tr.acked = Math.max(tr.acked ?? 0, Number(m.done) || 0); return; }
   if (m.op === 'cancel') return cancelTransfer(tr, false);
   if (m.op === 'done' && tr.dir === 'in') return finishIncoming(tr);
 }
 
+// A set of files copied in Explorer arrives as one transfer with a manifest (items: [{p, s, d}]).
+// The receiver's Rust code validates every path again; this only checks the shape and the sizes.
+function cleanSetItems(items, size) {
+  if (!Array.isArray(items) || !items.length || items.length > SET_MAX_ENTRIES) return null;
+  let sum = 0;
+  const out = [];
+  for (const it of items) {
+    if (!it || typeof it.p !== 'string' || !it.p || it.p.length > 400 || !Number.isInteger(it.s) || it.s < 0 || it.s > MAX_FILE) return null;
+    sum += it.s;
+    out.push({ p: it.p, s: it.s, d: it.d === true });
+  }
+  return sum === size && sum <= MAX_FILE ? out : null;
+}
+function onSetOffer(s, tid, size, m) {
+  const peer = s.id;
+  const refuse = () => send({ t: 'file', to: peer, op: 'cancel', tid });
+  const items = m.set === 2 ? cleanSetItems(m.items, size) : null;
+  // same gates as the clipboard text/image sync: switched on here and the peer is the one I share the clipboard with
+  if (!items || !S.clipSync || !S.clipFiles || clipPeer()?.id !== peer) return refuse();
+  const name = t('cf_name', { n: items.length });
+  const tr = { tid, peer, dir: 'in', name, size, done: 0, queue: Promise.resolve(), set: true, items };
+  transfers.set(tid, tr);
+  transferItem(tr);
+  setTransferState(tr, 'file_waiting', { offer: true });
+  toast(`${s.name || fmtId(peer)} ${t('file_offer')}: ${name}`);
+}
+
+// closes a half-received incoming transfer and removes what it wrote
+function discardIncoming(tr) {
+  if (tr.dir !== 'in' || !tr.accepted) return;
+  const job = tr.set ? invoke('fileset_cancel', { id: tr.tid }) : invoke('file_close', { id: tr.tid, complete: false });
+  job.catch(() => {});
+}
+
 async function acceptFile(tr) {
   try {
-    tr.savedPath = await invoke('file_open_write', { id: tr.tid, name: tr.name, size: tr.size });
+    if (tr.set) {
+      tr.savedPath = await invoke('fileset_open', { id: tr.tid, items: tr.items });
+      tr.clipSeq = clip.seq;      // if the clipboard changes meanwhile, it is not overwritten at the end
+    } else {
+      tr.savedPath = await invoke('file_open_write', { id: tr.tid, name: tr.name, size: tr.size });
+    }
   } catch (e) { setTransferState(tr, 'file_failed'); return send({ t: 'file', to: tr.peer, op: 'cancel', tid: tr.tid }); }
   tr.accepted = true;
   setTransferState(tr, 'file_receiving');
-  send({ t: 'file', to: tr.peer, op: 'accept', tid: tr.tid });
+  send(tr.set ? { t: 'file', to: tr.peer, op: 'accept', tid: tr.tid, set: 2 } : { t: 'file', to: tr.peer, op: 'accept', tid: tr.tid });
 }
 function onFileChunk(buf, from) {
   if (buf.byteLength < 9) return;
@@ -1120,14 +1168,30 @@ function onFileChunk(buf, from) {
   const tr = transfers.get(tid);
   if (!tr || tr.peer !== from || tr.dir !== 'in' || !tr.accepted || tr.finished) return;
   const chunk = new Uint8Array(buf, 9);
-  tr.queue = tr.queue.then(() => invoke('file_write_chunk', chunk, { headers: { 'x-id': String(tid) } }))
+  tr.queue = tr.queue.then(() => invoke(tr.set ? 'fileset_write' : 'file_write_chunk', chunk, { headers: { 'x-id': String(tid) } }))
     .then(() => {
       tr.done += chunk.byteLength; updateProgress(tr);
       // acknowledge every ~512 KB: the sender keeps at most WINDOW bytes in flight,
       // so neither the relay nor this machine ever buffers a whole file in RAM
       if (!tr.finished && tr.done - (tr.ackedSent ?? 0) >= 512 * 1024) { tr.ackedSent = tr.done; send({ t: 'file', to: tr.peer, op: 'ack', tid, done: tr.done }); }
     })
-    .catch(() => { if (!tr.finished) { tr.finished = true; transfers.delete(tid); setTransferState(tr, 'file_failed'); send({ t: 'file', to: tr.peer, op: 'cancel', tid }); } });
+    .catch(() => { if (!tr.finished) { tr.finished = true; transfers.delete(tid); discardIncoming(tr); setTransferState(tr, 'file_failed'); send({ t: 'file', to: tr.peer, op: 'cancel', tid }); } });
+}
+// All files of a copied set arrived: put them on the clipboard (CF_HDROP) so Explorer's paste works.
+async function finishSet(tr) {
+  try {
+    if (tr.done !== tr.size) throw new Error('incomplete');
+    // never overwrite what the user copied meanwhile, nor hand the clipboard to a peer I no longer share it with
+    const setClip = S.clipSync && S.clipFiles && clipPeer()?.id === tr.peer && clip.seq === tr.clipSeq;
+    const r = await invoke('fileset_finish', { id: tr.tid, setClip });
+    tr.done = tr.size;
+    if (r.seq) { clip.seq = r.seq; clip.last = ''; setTransferState(tr, 'cf_clip_ready', { path: r.path }); toast(t('cf_clip_ready')); }
+    else { setTransferState(tr, 'cf_saved_noclip', { path: r.path }); toast(t('cf_saved_noclip')); }
+  } catch {
+    invoke('fileset_cancel', { id: tr.tid }).catch(() => {});
+    setTransferState(tr, 'file_failed');
+    toast(t('cf_failed'), true);
+  }
 }
 async function finishIncoming(tr) {
   if (!tr.accepted || tr.finished) return;
@@ -1135,6 +1199,7 @@ async function finishIncoming(tr) {
   if (tr.finished) return;
   tr.finished = true;
   transfers.delete(tr.tid);
+  if (tr.set) { await finishSet(tr); tr.queue = null; return; }
   const path = await invoke('file_close', { id: tr.tid, complete: tr.done === tr.size });
   if (path) { tr.done = tr.size; setTransferState(tr, 'file_saved', { path }); toast(`${tr.name}: ${t('file_saved')}`); }
   else setTransferState(tr, 'file_failed');
@@ -1149,7 +1214,14 @@ async function streamFile(tr) {
     for (let off = 0; off < tr.size && !tr.cancelled; off += CHUNK) {
       while ((S.ws?.bufferedAmount > 1_000_000 || off - tr.acked > WINDOW) && !tr.cancelled) { await sleep(8); }
       if (tr.cancelled || !S.sessions.has(tr.peer)) return;
-      const data = new Uint8Array(await tr.file.slice(off, Math.min(off + CHUNK, tr.size)).arrayBuffer());
+      let data;
+      if (tr.set) {   // the native side streams the copied files back-to-back
+        const want = Math.min(CHUNK, tr.size - off);
+        data = new Uint8Array(await invoke('fileset_read', { id: tr.tid, len: want }));
+        if (data.length !== want) throw new Error('short read');
+      } else {
+        data = new Uint8Array(await tr.file.slice(off, Math.min(off + CHUNK, tr.size)).arrayBuffer());
+      }
       const payload = new Uint8Array(4 + data.length);
       new DataView(payload.buffer).setUint32(0, tr.tid);
       payload.set(data, 4);
@@ -1162,7 +1234,12 @@ async function streamFile(tr) {
     send({ t: 'file', to: tr.peer, op: 'done', tid: tr.tid });
     tr.done = tr.size; tr.finished = true;
     setTransferState(tr, 'file_done');
-  } catch { setTransferState(tr, 'file_failed'); }
+  } catch {
+    if (tr.set && !tr.cancelled && S.sessions.has(tr.peer)) send({ t: 'file', to: tr.peer, op: 'cancel', tid: tr.tid });
+    if (!tr.cancelled) setTransferState(tr, 'file_failed');
+  } finally {
+    if (tr.set) invoke('fileset_release', { id: tr.tid }).catch(() => {});
+  }
   transfers.delete(tr.tid);
   tr.file = null; // release the File reference
 }
@@ -1171,7 +1248,8 @@ function cancelTransfer(tr, notify) {
   if (tr.finished && tr.state !== 'file_waiting') return;
   tr.cancelled = true; tr.finished = true;
   if (notify && S.sessions.has(tr.peer)) send({ t: 'file', to: tr.peer, op: 'cancel', tid: tr.tid });
-  if (tr.dir === 'in' && tr.accepted) invoke('file_close', { id: tr.tid, complete: false }).catch(() => {});
+  discardIncoming(tr);
+  if (tr.dir === 'out' && tr.set) invoke('fileset_release', { id: tr.tid }).catch(() => {});
   setTransferState(tr, 'file_canceled');
   transfers.delete(tr.tid);
   tr.file = null; tr.queue = null;
@@ -1184,7 +1262,8 @@ function failLiveTransfers(peer) {
     transfers.delete(tr.tid);
     if (tr.finished) continue;
     tr.cancelled = true; tr.finished = true;
-    if (tr.dir === 'in' && tr.accepted) invoke('file_close', { id: tr.tid, complete: false }).catch(() => {});
+    discardIncoming(tr);
+    if (tr.dir === 'out' && tr.set) invoke('fileset_release', { id: tr.tid }).catch(() => {});
     if (tr.li?.isConnected) setTransferState(tr, 'file_failed');
     tr.file = null; tr.queue = null;
   }
@@ -1288,6 +1367,7 @@ $('#btn-settings').addEventListener('click', async () => {
   $('#set-server').value = S.server;
   try { $('#app-version').textContent = 'Zaki Link v' + await window.__TAURI__.app.getVersion(); } catch { /* ignore */ }
   $('#set-rotate').checked = S.rotate; $('#set-unattended').checked = S.unattended; $('#set-clip').checked = S.clipSync;
+  $('#set-clipfiles').checked = S.clipFiles;
   $('#dlg-settings').showModal();
 });
 $('#dlg-settings').addEventListener('close', () => {
@@ -1300,6 +1380,7 @@ $('#dlg-settings').addEventListener('close', () => {
   S.rotate = $('#set-rotate').checked; store.set('rotate', S.rotate);
   S.unattended = $('#set-unattended').checked; store.set('unattended', S.unattended);
   S.clipSync = $('#set-clip').checked; store.set('clipsync', S.clipSync);
+  S.clipFiles = $('#set-clipfiles').checked; store.set('clipfiles', S.clipFiles);
   if (changed) {
     if (S.sessions.size) endAll(t('ended'));
     S.reconnectDelay = 1000; connectWs();
@@ -1341,6 +1422,10 @@ async function clipTick() {
     if (r.seq === clip.seq) return;
     clip.seq = r.seq;
     if (first) { clip.last = typeof r.text === 'string' ? r.text : ''; return; }   // what was already copied before the session stays private
+    if (r.files) {   // files copied in Explorer: offered to the peer (it still has to accept); never blocks the text sync
+      if (S.clipFiles && clipTargets().length) { clip.last = ''; clipSendFiles(); }
+      return;
+    }
     if (typeof r.text !== 'string' || !r.text) {
       if (r.image && clipTargets().length) { clip.last = ''; await clipSendImage(); }
       return;
@@ -1352,6 +1437,40 @@ async function clipTick() {
   finally { clip.busy = false; }
 }
 setInterval(clipTick, 700);
+// ---- files copied in Explorer: one offer (with a manifest) -> the peer accepts -> bytes stream through the file-transfer code ----
+let clipFilesBusy = false, clipFilesAgain = false;
+const CF_ERRORS = { big: 'cf_too_big', many: 'cf_too_many', long: 'cf_path_long', busy: 'cf_busy' };   // 'none' = nothing usable: silent
+async function clipSendFiles() {
+  if (clipFilesBusy) { clipFilesAgain = true; return; }   // a second copy while the first is being read: handled right after
+  clipFilesBusy = true;
+  let tid = 0, snap = null, offered = false;
+  try {
+    const peer = clipPeer();
+    if (!peer || !peer.perms.files || S.linkDown || S.ws?.readyState !== WebSocket.OPEN) return;
+    // a newer copy replaces this peer's older offer that nobody has answered yet
+    for (const old of [...transfers.values()]) {
+      if (old.set && old.dir === 'out' && old.peer === peer.id && old.state === 'file_waiting') cancelTransfer(old, true);
+    }
+    tid = newTid();
+    try { snap = await invoke('fileset_snapshot', { id: tid }); }
+    catch (e) { const k = CF_ERRORS[String(e)]; if (k) toast(t(k), true); return; }
+    if (snap.skipped > 0) toast(t('cf_skipped', { n: snap.skipped }));
+    const live = clipPeer();
+    if (!live || live.id !== peer.id || S.linkDown || S.ws?.readyState !== WebSocket.OPEN) return;
+    if (new TextEncoder().encode(JSON.stringify(snap.items)).length > 1_500_000) { toast(t('cf_too_many'), true); return; }
+    const tr = { tid, peer: peer.id, dir: 'out', set: true, name: t('cf_name', { n: snap.items.length }), size: snap.total, done: 0, cancelled: false };
+    transfers.set(tid, tr);
+    transferItem(tr);
+    setTransferState(tr, 'file_waiting');
+    offered = true;
+    send({ t: 'file', to: peer.id, op: 'offer', tid, name: tr.name, size: snap.total, set: 2, items: snap.items });
+  } catch { /* clipboard busy or unavailable */ }
+  finally {
+    if (snap && !offered) invoke('fileset_release', { id: tid }).catch(() => {});
+    clipFilesBusy = false;
+    if (clipFilesAgain) { clipFilesAgain = false; clipSendFiles(); }
+  }
+}
 async function onClip(m) {
   const s = S.sessions.get(m.from);
   if (!s || !S.clipSync || !s.perms.control || typeof m.text !== 'string' || !m.text || m.text.length > CLIP_MAX) return;
