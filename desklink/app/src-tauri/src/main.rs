@@ -4,6 +4,11 @@ mod audio;
 mod capture;
 mod clipboard;
 mod files;
+// The secure-desktop helper's wire protocol, input event type and pipe client: shared sources of the
+// helper crate (the app has no workspace, so they are included by path, not as a dependency).
+#[path = "../../helper/src/shared/mod.rs"]
+mod helper_shared;
+mod helper_client;
 mod input;
 mod power;
 mod secret;
@@ -11,6 +16,7 @@ mod secret;
 use audio::Audio;
 use capture::{CaptureCfg, CaptureState, MonitorInfo};
 use files::Transfers;
+use helper_client::SecureCtl;
 use input::{HeldState, InputEvent};
 use power::Power;
 use std::sync::Arc;
@@ -23,6 +29,26 @@ struct AppState {
     transfers: Transfers,
     power: Arc<Power>,
     audio: Arc<Audio>,
+    secure: Arc<SecureCtl>,
+}
+
+/// Is the (opt-in) secure-desktop helper installed and compatible? Cheap probe (<= ~600 ms), closes at once.
+#[tauri::command]
+async fn secure_status(state: State<'_, AppState>) -> Result<helper_client::SecureStatus, String> {
+    let ctl = state.secure.clone();
+    tauri::async_runtime::spawn_blocking(move || ctl.probe()).await.map_err(|e| e.to_string())
+}
+
+/// Start/stop talking to the helper. Armed only while some session was granted the `secure` permission.
+#[tauri::command]
+fn secure_arm(on: bool, on_state: Channel<serde_json::Value>, state: State<AppState>) {
+    state.secure.arm(on, &state.capture, if on { Some(on_state) } else { None });
+}
+
+/// Ctrl+Alt+Del on the host (the helper service calls SendSAS). Rate-limited, no-op unless armed.
+#[tauri::command]
+fn secure_sas(state: State<AppState>) {
+    state.secure.sas();
 }
 
 #[tauri::command]
@@ -80,33 +106,44 @@ fn list_monitors() -> Result<Vec<MonitorInfo>, String> {
 
 #[tauri::command]
 fn start_capture(cfg: CaptureCfg, on_frame: Channel<InvokeResponseBody>, state: State<AppState>) {
+    state.secure.set_cfg(cfg.fps, cfg.quality, cfg.scale);
     capture::start(state.capture.clone(), cfg, on_frame);
 }
 
 #[tauri::command]
 fn set_capture(cfg: CaptureCfg, state: State<AppState>) {
+    state.secure.set_cfg(cfg.fps, cfg.quality, cfg.scale);
     capture::reconfigure(&state.capture, cfg);
 }
 
 #[tauri::command]
 fn request_frame(state: State<AppState>) {
     capture::request_frame(&state.capture);
+    state.secure.refresh(); // while the helper provides the picture, it needs the nudge too
 }
 
 #[tauri::command]
 fn stop_capture(state: State<AppState>) {
     capture::stop(&state.capture);
     input::release_all(&state.held);
+    state.secure.arm(false, &state.capture, None);
 }
 
 #[tauri::command]
 fn inject_input(ev: InputEvent, state: State<AppState>) {
+    // while the helper reports the secure desktop (lock screen / UAC), input goes to the helper:
+    // our own SendInput cannot reach that desktop. NextLayout stays local.
+    if state.capture.secure.load(std::sync::atomic::Ordering::Relaxed) && !matches!(ev, InputEvent::NextLayout) {
+        state.secure.send_input(ev);
+        return;
+    }
     input::apply(&state.held, state.capture.geometry(), ev);
 }
 
 #[tauri::command]
 fn release_all_input(state: State<AppState>) {
     input::release_all(&state.held);
+    state.secure.release();
 }
 
 #[tauri::command]
@@ -238,6 +275,7 @@ fn main() {
             transfers: Transfers::default(),
             power: Arc::new(Power::default()),
             audio: Arc::new(Audio::default()),
+            secure: Arc::new(SecureCtl::default()),
         })
         .invoke_handler(tauri::generate_handler![
             audio_start,
@@ -264,6 +302,9 @@ fn main() {
             get_low_memory,
             set_low_memory,
             restart_app,
+            secure_status,
+            secure_arm,
+            secure_sas,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Zaki Link");

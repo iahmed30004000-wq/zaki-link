@@ -1,0 +1,50 @@
+[package]
+name = "zakilink-helper"
+version = "0.4.0"
+description = "Zaki Link secure-desktop helper (opt-in Windows service + session agent)"
+edition = "2021"
+
+# Not part of any workspace: the Tauri crate only `#[path]`-includes src/shared/*.rs.
+[workspace]
+
+[lib]
+name = "zakilink_helper"
+path = "src/lib.rs"
+
+[[bin]]
+name = "zakilink-helper"
+path = "src/main.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+jpeg-encoder = "0.7"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.61", features = [
+  "Win32_Foundation",
+  "Win32_Security",
+  "Win32_Security_Authorization",
+  "Win32_System_Pipes",
+  "Win32_System_IO",
+  "Win32_Storage_FileSystem",
+  "Win32_System_Threading",
+  "Win32_System_RemoteDesktop",
+  "Win32_System_Services",
+  "Win32_System_StationsAndDesktops",
+  "Win32_System_Environment",
+  "Win32_System_LibraryLoader",
+  "Win32_System_Registry",
+  "Win32_Graphics_Gdi",
+  "Win32_UI_HiDpi",
+  "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_UI_WindowsAndMessaging",
+  "Win32_System_ProcessStatus",
+] }
+
+# NOTE: no `panic = "abort"`: the agent wants catch_unwind to restart its loops.
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true

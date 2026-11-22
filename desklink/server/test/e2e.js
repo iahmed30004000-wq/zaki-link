@@ -107,6 +107,17 @@ viewer.ws.send(chunk);
 assert.equal((await host.next((m) => m.bin)).bin[4], 2);
 console.log('ok  relay text + binary');
 
+// secure-desktop messages: the relay is payload-agnostic, so an accepted pair exchanges them unchanged
+viewer.send({ t: 'ctrl', to: host.id, op: 'sas' });
+const sasReq = await host.next((m) => m.t === 'ctrl' && m.op === 'sas');
+assert.equal(sasReq.from, viewer.id);
+host.send({ t: 'desk', to: viewer.id, state: 'secure' });
+const deskMsg = await viewer.next((m) => m.t === 'desk');
+assert.deepEqual([deskMsg.from, deskMsg.state], [host.id, 'secure']);
+host.send({ t: 'desk', to: viewer.id, state: 'sas_unavailable' });
+assert.equal((await viewer.next((m) => m.t === 'desk')).state, 'sas_unavailable');
+console.log('ok  ctrl sas + desk forwarded between accepted peers');
+
 // a third party cannot inject into the session
 const third = client(111111111);
 await third.open();
@@ -129,6 +140,14 @@ assert.equal((await viewer.next((m) => m.t === 'error')).code, 'no_session');
 // reject path + disconnect cleanup
 viewer.send({ t: 'connect', to: host.id });
 await host.next((m) => m.t === 'incoming');
+// a pending (not yet accepted) peer cannot send secure-desktop messages in either direction
+viewer.send({ t: 'ctrl', to: host.id, op: 'sas' });
+assert.equal((await viewer.next((m) => m.t === 'error')).code, 'not_authorized');
+host.send({ t: 'desk', to: viewer.id, state: 'secure' });
+assert.equal((await host.next((m) => m.t === 'error')).code, 'not_authorized');
+assert.ok(await host.quiet((m) => m.t === 'ctrl' || m.t === 'desk'));
+assert.ok(await viewer.quiet((m) => m.t === 'ctrl' || m.t === 'desk'));
+console.log('ok  ctrl sas + desk dropped while pending');
 host.send({ t: 'reject', to: viewer.id, reason: 'denied' });
 assert.equal((await viewer.next((m) => m.t === 'reject')).reason, 'denied');
 viewer.send({ t: 'connect', to: host.id });

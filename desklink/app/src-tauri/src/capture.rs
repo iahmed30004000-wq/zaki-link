@@ -13,7 +13,7 @@
 use jpeg_encoder::{ColorType, Encoder, SamplingFactor};
 use serde::{Deserialize, Serialize};
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::ipc::{Channel, InvokeResponseBody};
@@ -56,11 +56,35 @@ pub struct CaptureState {
     cfg: Mutex<Option<CaptureCfg>>,
     force_frame: Mutex<bool>,
     geometry: Mutex<Geometry>,
+    /// true while the secure-desktop helper (lock screen / UAC) provides the picture: xcap then
+    /// idles (it cannot see that desktop) and the helper's frames are forwarded to `sink`.
+    pub secure: AtomicBool,
+    /// the channel of the running capture, so helper frames reach the same place as xcap's
+    sink: Mutex<Option<Channel<InvokeResponseBody>>>,
 }
 
 impl CaptureState {
     pub fn geometry(&self) -> Geometry {
         *self.geometry.lock().unwrap()
+    }
+
+    /// The helper reports the secure desktop going up / down. When it goes away xcap must send a
+    /// fresh frame at once.
+    pub fn set_secure(&self, on: bool) {
+        let was = self.secure.swap(on, Ordering::SeqCst);
+        if was && !on {
+            *self.force_frame.lock().unwrap() = true;
+        }
+    }
+
+    /// A JPEG frame from the helper, already in the `[5 reserved][JPEG]` layout.
+    pub fn forward_helper_frame(&self, frame: Vec<u8>) {
+        if !self.secure.load(Ordering::Relaxed) {
+            return;
+        }
+        if let Some(ch) = self.sink.lock().unwrap().as_ref() {
+            let _ = ch.send(InvokeResponseBody::Raw(frame));
+        }
     }
 }
 
@@ -95,6 +119,7 @@ pub fn start(state: Arc<CaptureState>, cfg: CaptureCfg, channel: Channel<InvokeR
     *state.cfg.lock().unwrap() = Some(cfg);
     *state.force_frame.lock().unwrap() = true;
     update_geometry(&state, cfg.monitor);
+    *state.sink.lock().unwrap() = Some(channel.clone());
 
     std::thread::Builder::new()
         .name("zakilink-capture".into())
@@ -105,6 +130,8 @@ pub fn start(state: Arc<CaptureState>, cfg: CaptureCfg, channel: Channel<InvokeR
 pub fn stop(state: &CaptureState) {
     state.generation.fetch_add(1, Ordering::SeqCst);
     *state.cfg.lock().unwrap() = None;
+    *state.sink.lock().unwrap() = None;
+    state.secure.store(false, Ordering::SeqCst);
 }
 
 pub fn reconfigure(state: &CaptureState, cfg: CaptureCfg) {
@@ -154,6 +181,11 @@ fn run(state: Arc<CaptureState>, gen: u64, channel: Channel<InvokeResponseBody>)
 }
 
 fn step(state: &CaptureState, channel: &Channel<InvokeResponseBody>, lp: &mut Loop) -> Flow {
+    // the secure-desktop helper is providing the picture (xcap cannot see that desktop)
+    if state.secure.load(Ordering::Relaxed) {
+        std::thread::sleep(Duration::from_millis(40));
+        return Flow::Next;
+    }
     let started = Instant::now();
     let Some(cfg) = *state.cfg.lock().unwrap() else { return Flow::Stop };
 

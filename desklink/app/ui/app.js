@@ -93,6 +93,7 @@ const S = {
   fails: 0, lockUntil: 0,
   reconnectDelay: 1000, reconnectTimer: null, pingTimer: null, lastPong: 0,
   linkDown: false, downTimer: null,
+  secureArmed: false, secureDesk: false, sasFrom: null,   // host: secure-desktop helper (lock screen / UAC)
 };
 
 if (!S.id || !S.key) { S.id = randomId(); S.key = hex(rand(16)); store.set('id', S.id); store.set('key', S.key); }
@@ -177,7 +178,7 @@ function onLinkRestored() {
   refreshStream();
 }
 function refreshStream() {
-  if (S.role === 'host') { invoke('release_all_input').catch(() => {}); invoke('request_frame').catch(() => {}); broadcastRoster(); }
+  if (S.role === 'host') { invoke('release_all_input').catch(() => {}); invoke('request_frame').catch(() => {}); broadcastRoster(); for (const s of S.sessions.values()) sendDeskTo(s.id); }
   else if (S.role === 'viewer') {
     applyCfgAll();
     for (const s of S.sessions.values()) send({ t: 'ctrl', to: s.id, op: 'refresh' });
@@ -196,7 +197,7 @@ function onPeerState(m) {
   }
   renderLink(); renderHostPeers();
   if (!down) {
-    if (S.role === 'host') { invoke('request_frame').catch(() => {}); broadcastRoster(); }
+    if (S.role === 'host') { invoke('request_frame').catch(() => {}); broadcastRoster(); sendDeskTo(s.id); }
     else { sendCfg(s, s.id === S.active && S.view === 'session' ? undefined : BACKGROUND_FPS); send({ t: 'ctrl', to: s.id, op: 'refresh' }); }
   }
 }
@@ -239,6 +240,7 @@ function onText(m) {
     case 'cursors': onCursors(m); break;
     case 'input': { const s = S.sessions.get(m.from); if (S.role === 'host' && s) onRemoteInput(m, s); break; }
     case 'ctrl': { const s = S.sessions.get(m.from); if (S.role === 'host' && s) onCtrl(m, s); break; }
+    case 'desk': onDesk(m); break;
     case 'chat': onChat(m); break;
     case 'clip': onClip(m); break;
     case 'audio': onAudioMsg(m); break;
@@ -351,7 +353,7 @@ function onAccepted(m) {
   S.pending = null; setConnecting(false);
   const screens = Array.isArray(m.screens) ? m.screens : [];
   const name = String(m.name ?? '').slice(0, 60);
-  const s = addSession(m.from, 'viewer', { perms: { control: !!m.perms?.control, files: !!m.perms?.files }, screens, name });
+  const s = addSession(m.from, 'viewer', { perms: { control: !!m.perms?.control, files: !!m.perms?.files, secure: !!(m.perms?.control && m.perms?.secure) }, screens, name });
   rememberRecent(m.from, name);
   const saved = contacts().find((c) => c.id === m.from);
   if (pend.save) {
@@ -419,26 +421,53 @@ async function onAuth(m) {
   }
   S.fails = 0;
   p.authed = true;
-  if (S.unattended) return acceptIncoming(m.from, { control: true, files: true });
+  if (S.unattended) return acceptIncoming(m.from, { control: true, files: true, secure: false });   // never auto-granted
   // ask the user
   if ($('#dlg-incoming').open) return send({ t: 'reject', to: m.from, reason: 'busy' });
   incomingFrom = m.from;
   $('#incoming-body').textContent = t('incoming_body', { id: fmtId(m.from) });
   $('#perm-control').checked = true; $('#perm-files').checked = true;
+  $('#perm-secure').checked = false; $('#perm-secure').disabled = false;   // default OFF, every time
+  $('#perm-secure-wrap').hidden = true; $('#perm-secure-hint').hidden = true;
   try { await appWindow.unminimize(); await appWindow.show(); await appWindow.setFocus(); await appWindow.requestUserAttention(2); } catch { /* ignore */ }
   $('#dlg-incoming').showModal();
+  probeSecure(m.from);   // after the dialog is up: it must never be delayed by the helper probe
 }
+// the "lock screen / UAC" permission is only offered when the opt-in helper is installed and answering
+function probeSecure(from) {
+  invoke('secure_status').then((r) => {
+    if (incomingFrom !== from || !$('#dlg-incoming').open || !r) return;
+    const hint = $('#perm-secure-hint');
+    if (r.ok) {
+      $('#perm-secure-wrap').hidden = false;
+      hint.textContent = t('allow_secure_hint') + (r.sas_ready ? '' : ' ' + t('secure_sas_not_ready'));
+      hint.hidden = false;
+    } else if (r.update_needed) {
+      hint.textContent = t('helper_update_needed');
+      hint.hidden = false;
+    }
+  }).catch(() => {});
+}
+$('#perm-control').addEventListener('change', () => {
+  const on = $('#perm-control').checked;
+  $('#perm-secure').disabled = !on;
+  if (!on) $('#perm-secure').checked = false;   // the secure desktop needs control
+});
 $('#dlg-incoming').addEventListener('close', () => {
   const dlg = $('#dlg-incoming');
   const rv = dlg.returnValue; dlg.returnValue = '';
   const from = incomingFrom; incomingFrom = null;
   if (from === null || rv === 'cancel-silent') return;
   if (!S.hostPending.has(from)) return;
-  if (rv === 'accept') acceptIncoming(from, { control: $('#perm-control').checked, files: $('#perm-files').checked });
+  if (rv === 'accept') {
+    const control = $('#perm-control').checked;
+    acceptIncoming(from, { control, files: $('#perm-files').checked, secure: control && !$('#perm-secure-wrap').hidden && $('#perm-secure').checked });
+  }
   else { dropHostPending(from, false); send({ t: 'reject', to: from, reason: 'denied' }); }
 });
 
 async function acceptIncoming(from, perms) {
+  perms = { control: !!perms.control, files: !!perms.files, secure: !!(perms.control && perms.secure) };
   dropHostPending(from, false);
   if (S.role === 'viewer' || S.sessions.size >= MAX_VIEWERS) return send({ t: 'reject', to: from, reason: 'busy' });
   let screens = [];
@@ -447,6 +476,8 @@ async function acceptIncoming(from, perms) {
   const first = S.sessions.size === 0;   // decided after the await: two quick accepts must not start capture twice
   addSession(from, 'host', { perms, screens, name: '' });
   send({ t: 'accept', to: from, perms, screens, name: S.deviceName });
+  syncSecureArm();
+  sendDeskTo(from);   // a viewer joining while the lock screen / UAC is up must know
   if (first) {
     const ch = new Channel();
     ch.onmessage = onHostFrame;
@@ -506,6 +537,7 @@ function arbitrate(s) {
 }
 function onRemoteInput(m, s) {
   if (!s.perms.control) return;
+  if (S.secureDesk && !s.perms.secure) return;   // the lock screen / UAC only listens to viewers granted `secure`
   let ev;
   switch (m.k) {
     case 'mm': ev = { k: 'mm', x: num(m.x, 0, 1), y: num(m.y, 0, 1) }; break;
@@ -530,6 +562,69 @@ function onCtrl(m, s) {
   } else if (m.op === 'audio') { s.audio = !!m.on; hostAudioSync(); }
   else if (m.op === 'refresh') invoke('request_frame');
   else if (m.op === 'release') { if (S.controller === null || S.controller === s.id) invoke('release_all_input'); }
+  else if (m.op === 'sas') {
+    // Ctrl+Alt+Del: needs control AND the explicit secure grant, an armed helper, and the input turn
+    if (!s.perms.control || !s.perms.secure || !S.secureArmed) return;
+    if (!arbitrate(s)) return;
+    S.sasFrom = s.id;
+    invoke('secure_sas').catch(() => {});
+  }
+}
+
+/* host: secure-desktop helper (lock screen / UAC / Ctrl+Alt+Del). Armed ONLY while a connected
+ * session was granted control + secure; the Rust side drops everything when it is disarmed. */
+function wantsSecure() {
+  for (const s of S.sessions.values()) if (s.role === 'host' && s.perms.control && s.perms.secure) return true;
+  return false;
+}
+function syncSecureArm() {
+  const want = wantsSecure();
+  if (want !== S.secureArmed) {
+    S.secureArmed = want;
+    if (want) {
+      const ch = new Channel();
+      ch.onmessage = onSecureMsg;
+      invoke('secure_arm', { on: true, onState: ch }).catch(() => { S.secureArmed = false; renderSecureBanner(); });
+    } else {
+      invoke('secure_arm', { on: false, onState: new Channel() }).catch(() => {});
+      setSecureDesk(false);
+    }
+  }
+  renderSecureBanner();
+}
+function onSecureMsg(m) {
+  if (!m || !S.secureArmed) return;
+  if (m.desk) setSecureDesk(m.desk === 'secure');
+  else if (m.err === 'sas_unavailable') { if (S.sasFrom !== null && S.sessions.has(S.sasFrom)) send({ t: 'desk', to: S.sasFrom, state: 'sas_unavailable' }); }
+  else if (m.err === 'update_needed') toast(t('helper_update_needed'), true);
+  else if (m.err === 'lost') toast(t('secure_lost'), true);
+}
+function setSecureDesk(on) {
+  if (S.secureDesk === on) return;
+  S.secureDesk = on;
+  for (const s of S.sessions.values()) if (s.role === 'host') sendDeskTo(s.id, true);
+  renderSecureBanner();
+}
+// tell a viewer which desktop the host is on (`announceUser`: also say "back to the normal desktop")
+function sendDeskTo(id, announceUser = false) {
+  const s = S.sessions.get(id);
+  if (!s || s.role !== 'host' || s.peerDown) return;
+  if (S.secureDesk) send({ t: 'desk', to: id, state: 'secure' });
+  else if (announceUser) send({ t: 'desk', to: id, state: 'user' });
+}
+function renderSecureBanner() {
+  const el = $('#secure-host-banner');
+  el.hidden = !S.secureArmed;
+  if (S.secureArmed) el.textContent = t('secure_banner_host') + (S.secureDesk ? ' — ' + t('desk_secure') : '');
+}
+// viewer: the host's input desktop changed (or a Ctrl+Alt+Del request failed)
+function onDesk(m) {
+  const a = S.sessions.get(m.from);
+  if (!a || a.role !== 'viewer') return;
+  if (m.state === 'sas_unavailable') return toast(t('sas_unavailable'), true);
+  a.deskSecure = m.state === 'secure';
+  if (a.id === S.active) renderActive();
+  send({ t: 'ctrl', to: a.id, op: 'refresh' });   // a fresh picture of the new desktop
 }
 // one capture serves everybody: use the best settings any viewer asked for
 function applyHostCfg() {
@@ -675,7 +770,7 @@ function endSession(id, msg, { notify = true, error = false } = {}) {
   failLiveTransfers(id);
   disposeSession(s);
   S.sessions.delete(id);
-  if (s.role === 'host') hostAudioSync();
+  if (s.role === 'host') { hostAudioSync(); syncSecureArm(); }
   if (S.controller === id) { S.controller = null; if (S.role === 'host') invoke('release_all_input').catch(() => {}); }
   if (S.sessions.size === 0) {
     const wasHost = s.role === 'host';
@@ -766,6 +861,11 @@ function renderActive() {
   $('#viewonly-wrap').hidden = !a || !a.perms.control;
   $('#btn-full').hidden = !viewer;
   $('#btn-lang').hidden = !a || !a.perms.control;
+  $('#btn-sas').hidden = !a || !a.perms.control || !a.perms.secure;
+  const badge = $('#desk-badge');
+  badge.hidden = !(viewer && a && a.deskSecure);
+  badge.textContent = t('desk_secure');
+  renderSecureBanner();
   $('#btn-sound').hidden = !a || !audioSupported();
   $('#btn-sound').setAttribute('aria-pressed', String(!!a?.audioOn));
   $('#btn-sendfile').disabled = viewer ? !a?.perms.files : ![...S.sessions.values()].some((s) => s.perms.files);
@@ -924,6 +1024,15 @@ $('#btn-sound').addEventListener('click', () => {
   toast(t(a.audioOn ? 'audio_on' : 'audio_off'));
 });
 $('#btn-lang').addEventListener('click', () => { const a = activeViewer(); if (!a) return; a.sendIn({ k: 'lang' }); a.canvas.focus(); toast(t('lang_sent')); });
+// Ctrl+Alt+Del is a dedicated request: the viewer's own OS would swallow the key combination, and the
+// host only honours it for a viewer that was granted control AND the secure-desktop permission.
+$('#btn-sas').addEventListener('click', () => {
+  const a = activeViewer();
+  if (!a || !a.perms.control || !a.perms.secure) return;
+  send({ t: 'ctrl', to: a.id, op: 'sas' });
+  a.canvas.focus();
+  toast(t('sas_sent'));
+});
 $('#viewonly').addEventListener('change', () => {
   const a = activeViewer(); if (!a) return;
   a.viewonly = $('#viewonly').checked;
