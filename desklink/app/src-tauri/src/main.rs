@@ -3,17 +3,25 @@
 mod audio;
 mod capture;
 mod clipboard;
+mod elevate;
 mod fileset;
 mod files;
+// The secure-desktop helper's wire protocol, input event type and pipe client: shared sources of the
+// helper crate (the app has no workspace, so they are included by path, not as a dependency).
+#[path = "../../helper/src/shared/mod.rs"]
+mod helper_shared;
+mod helper_client;
 mod h264;
 mod input;
 mod power;
+mod route;
 mod secret;
 
 use audio::Audio;
 use capture::{CaptureCfg, CaptureState, MonitorInfo};
 use fileset::{FileSets, Finished, Item, Snapshot};
 use files::Transfers;
+use helper_client::SecureCtl;
 use input::{HeldState, InputEvent};
 use power::Power;
 use std::sync::Arc;
@@ -22,11 +30,74 @@ use tauri::{Manager, State};
 
 struct AppState {
     capture: Arc<CaptureState>,
-    held: HeldState,
+    held: Arc<HeldState>,
     transfers: Transfers,
     sets: FileSets,
     power: Arc<Power>,
     audio: Arc<Audio>,
+    secure: Arc<SecureCtl>,
+}
+
+/// The helper that ships with the app (next to the exe, put there by the installer from the build's
+/// `resources`). Only a SOURCE for the elevated installer: the app never runs it unelevated.
+fn bundled_helper(app: &tauri::AppHandle) -> Option<std::path::PathBuf> {
+    use tauri::path::BaseDirectory;
+    app.path().resolve("zakilink-helper.exe", BaseDirectory::Resource).ok().filter(|p| p.exists())
+}
+
+/// State of the (opt-in) secure-desktop helper: installed / running / trusted / armed / unattended /
+/// Ctrl+Alt+Del ready. One short-lived read-only process (<= ~4 s), never elevated.
+#[tauri::command]
+async fn secure_status(app: tauri::AppHandle) -> Result<helper_client::SecureStatus, String> {
+    let bundled = bundled_helper(&app).is_some();
+    tauri::async_runtime::spawn_blocking(move || helper_client::status(bundled)).await.map_err(|e| e.to_string())
+}
+
+/// Ask for the arming: the PC's user sees a UAC prompt (the consent). Resolves when answered:
+/// "armed" | "declined" | "unavailable" | "refused" | "failed". `minutes` is capped at 8 hours.
+#[tauri::command]
+async fn secure_request_arm(minutes: u32) -> Result<helper_client::ArmOutcome, String> {
+    tauri::async_runtime::spawn_blocking(move || helper_client::request_arm(minutes)).await.map_err(|e| e.to_string())
+}
+
+/// Path + SHA-256 of the bundled helper, shown to the person before they confirm the installation.
+#[tauri::command]
+async fn secure_helper_info(app: tauri::AppHandle) -> Result<Option<helper_client::HelperInfo>, String> {
+    let src = bundled_helper(&app);
+    tauri::async_runtime::spawn_blocking(move || helper_client::helper_info(src)).await.map_err(|e| e.to_string())
+}
+
+/// Install the helper service (copy into Program Files + create the service) through a UAC prompt.
+/// `expect_sha256` is the digest the person confirmed; a changed file is refused ("changed").
+#[tauri::command]
+async fn secure_install(unattended: bool, sas_policy: bool, expect_sha256: String, app: tauri::AppHandle) -> Result<helper_client::InstallOutcome, String> {
+    let src = bundled_helper(&app);
+    tauri::async_runtime::spawn_blocking(move || helper_client::install(src, unattended, sas_policy, &expect_sha256)).await.map_err(|e| e.to_string())
+}
+
+/// Remove the helper service through a UAC prompt (runs the installed, admin-only copy).
+#[tauri::command]
+async fn secure_uninstall() -> Result<helper_client::InstallOutcome, String> {
+    tauri::async_runtime::spawn_blocking(helper_client::uninstall).await.map_err(|e| e.to_string())
+}
+
+/// Start/stop talking to the (already armed) helper. `on_state` gets {ready|desk|sas|err}; `on_frame`
+/// gets the secure desktop's JPEG frames, which the UI forwards only to viewers granted `secure`.
+#[tauri::command]
+fn secure_arm(
+    on: bool,
+    on_state: Channel<serde_json::Value>,
+    on_frame: Channel<InvokeResponseBody>,
+    state: State<AppState>,
+) {
+    state.secure.arm(on, &state.capture, &state.held, if on { Some(on_state) } else { None }, if on { Some(on_frame) } else { None });
+}
+
+/// Ctrl+Alt+Del on the host. Err = NOT sent ("unavailable": no connected helper, "rate"); Ok = queued,
+/// the real result arrives on the state channel as {sas:{ok,code}}.
+#[tauri::command]
+fn secure_sas(state: State<AppState>) -> Result<(), String> {
+    state.secure.sas().map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -97,33 +168,41 @@ fn list_monitors() -> Result<Vec<MonitorInfo>, String> {
 
 #[tauri::command]
 fn start_capture(cfg: CaptureCfg, on_frame: Channel<InvokeResponseBody>, state: State<AppState>) {
+    state.secure.set_cfg(cfg.fps, cfg.quality, cfg.scale);
     capture::start(state.capture.clone(), cfg, on_frame);
 }
 
 #[tauri::command]
 fn set_capture(cfg: CaptureCfg, state: State<AppState>) {
+    state.secure.set_cfg(cfg.fps, cfg.quality, cfg.scale);
     capture::reconfigure(&state.capture, cfg);
 }
 
 #[tauri::command]
 fn request_frame(state: State<AppState>) {
     capture::request_frame(&state.capture);
+    state.secure.refresh(); // while the helper provides the picture, it needs the nudge too
 }
 
 #[tauri::command]
 fn stop_capture(state: State<AppState>) {
     capture::stop(&state.capture);
     input::release_all(&state.held);
+    state.secure.arm(false, &state.capture, &state.held, None, None);
 }
 
+/// The one gate for remote input (see route.rs). `secure_ok`: the viewer driving right now holds the
+/// `secure` grant; it only matters while the lock screen / UAC is up (then input goes to the helper,
+/// or is dropped when the driver has no grant). NextLayout always stays local.
 #[tauri::command]
-fn inject_input(ev: InputEvent, state: State<AppState>) {
-    input::apply(&state.held, state.capture.geometry(), ev);
+fn inject_input(ev: InputEvent, secure_ok: Option<bool>, state: State<AppState>) {
+    state.secure.inject(ev, secure_ok.unwrap_or(false), &state.capture, &state.held);
 }
 
 #[tauri::command]
 fn release_all_input(state: State<AppState>) {
     input::release_all(&state.held);
+    state.secure.release();
 }
 
 #[tauri::command]
@@ -335,11 +414,12 @@ fn main() {
         })
         .manage(AppState {
             capture: Arc::new(CaptureState::default()),
-            held: HeldState::default(),
+            held: Arc::new(HeldState::default()),
             transfers: Transfers::default(),
             sets: FileSets::default(),
             power: Arc::new(Power::default()),
             audio: Arc::new(Audio::default()),
+            secure: Arc::new(SecureCtl::default()),
         })
         .invoke_handler(tauri::generate_handler![
             audio_start,
@@ -375,6 +455,13 @@ fn main() {
             get_low_memory,
             set_low_memory,
             restart_app,
+            secure_status,
+            secure_request_arm,
+            secure_helper_info,
+            secure_install,
+            secure_uninstall,
+            secure_arm,
+            secure_sas,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Zaki Link");

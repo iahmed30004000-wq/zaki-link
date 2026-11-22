@@ -10,6 +10,7 @@
   <script src="i18n.js" defer></script>
   <script src="vdec.js" defer></script>
   <script src="p2p.js" defer></script>
+  <script src="secure-gate.js" defer></script>
   <script src="app.js" defer></script>
 </head>
 <body>
@@ -23,6 +24,7 @@
     <symbol id="i-sound" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5z"/><path d="M15.5 9a4 4 0 0 1 0 6M18 6.5a8 8 0 0 1 0 11"/></g></symbol>
     <symbol id="i-full" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></symbol>
     <symbol id="i-power" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M12 3v9M6.3 6.8a8 8 0 1 0 11.4 0"/></symbol>
+    <symbol id="i-sas" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 10h.01M11 10h.01M15 10h.01M7 14h10"/></g></symbol>
   </svg>
 
   <header class="top">
@@ -110,6 +112,7 @@
         <button type="button" class="icon-btn" id="btn-side" data-i18n-label="chat" data-i18n-title="chat" aria-pressed="false"><svg><use href="#i-chat"/></svg><span id="unread" class="unread" hidden></span></button>
         <button type="button" class="icon-btn" id="btn-sound" aria-pressed="false" data-i18n-label="audio_toggle" data-i18n-title="audio_toggle" hidden><svg><use href="#i-sound"/></svg></button>
         <button type="button" class="icon-btn" id="btn-lang" data-i18n-label="kbd_lang" data-i18n-title="kbd_lang" hidden><svg><use href="#i-lang"/></svg></button>
+        <button type="button" class="icon-btn" id="btn-sas" data-i18n-label="sas_btn" data-i18n-title="sas_btn" hidden><svg><use href="#i-sas"/></svg></button>
         <button type="button" class="icon-btn" id="btn-full" data-i18n-label="fullscreen" data-i18n-title="fullscreen"><svg><use href="#i-full"/></svg></button>
         <button type="button" class="btn danger" id="btn-end"><svg><use href="#i-power"/></svg><span data-i18n="disconnect"></span></button>
       </div>
@@ -119,10 +122,13 @@
       <div class="stage" id="stage">
         <!-- one <canvas class="screen"> + cursor layer per open session is created by app.js -->
         <div id="waiting" class="overlay" role="status"></div>
+        <div id="desk-badge" class="desk-badge" role="status" hidden></div>
         <div id="host-view" class="overlay host" hidden>
           <div class="host-box">
             <img src="logo.svg" alt="" width="72" height="72" class="host-logo">
             <div class="pulse" aria-hidden="true"></div>
+            <p id="secure-host-banner" class="warn" role="status" hidden></p>
+            <button type="button" class="btn small" id="secure-renew" data-i18n="secure_renew" hidden></button>
             <p id="host-msg"></p>
             <h3 id="host-title" class="sub"></h3>
             <ul id="host-peers" class="host-peers"></ul>
@@ -163,6 +169,15 @@
       <p id="incoming-body"></p>
       <label class="check"><input type="checkbox" id="perm-control" checked><span data-i18n="allow_control"></span></label>
       <label class="check"><input type="checkbox" id="perm-files" checked><span data-i18n="allow_files"></span></label>
+      <label class="check" id="perm-secure-wrap" hidden><input type="checkbox" id="perm-secure"><span data-i18n="allow_secure"></span></label>
+      <label class="inline" id="perm-secure-minutes-wrap" hidden><span data-i18n="secure_minutes"></span>
+        <select id="perm-secure-minutes">
+          <option value="15" data-i18n="secure_m15"></option>
+          <option value="60" data-i18n="secure_m60" selected></option>
+          <option value="240" data-i18n="secure_m240"></option>
+          <option value="480" data-i18n="secure_m480"></option>
+        </select></label>
+      <p class="hint" id="perm-secure-hint" hidden></p>
       <div class="actions">
         <button value="reject" class="btn" autofocus data-i18n="reject"></button>
         <button value="accept" class="btn primary" data-i18n="accept"></button>
@@ -204,6 +219,19 @@
       <p class="hint" id="h264-note" hidden></p>
       <label class="check"><input type="checkbox" id="set-lowmem"><span data-i18n="low_mem"></span></label>
       <p class="hint" data-i18n="low_mem_hint"></p>
+      <h3 class="sub" data-i18n="sec_title"></h3>
+      <p class="hint" data-i18n="sec_intro"></p>
+      <p class="hint" id="sec-status" role="status"></p>
+      <p class="hint" id="sec-nobundle" hidden data-i18n="sec_no_bundle"></p>
+      <label class="check"><input type="checkbox" id="sec-unattended"><span data-i18n="sec_unattended"></span></label>
+      <p class="hint danger-hint" data-i18n="sec_unattended_hint"></p>
+      <label class="check"><input type="checkbox" id="sec-sas"><span data-i18n="sec_sas_policy"></span></label>
+      <p class="hint" data-i18n="sec_sas_hint"></p>
+      <div class="sec-actions">
+        <button type="button" class="btn" id="sec-install" disabled></button>
+        <button type="button" class="btn" id="sec-uninstall" disabled data-i18n="sec_uninstall"></button>
+        <button type="button" class="btn" id="sec-refresh" data-i18n="sec_refresh"></button>
+      </div>
       <p class="hint" dir="ltr" id="app-version"></p>
       <div class="actions">
         <button value="cancel" class="btn" formnovalidate data-i18n="cancel"></button>

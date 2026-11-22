@@ -136,6 +136,10 @@ console.log('ok  health / update / 404 unchanged');
   assert.ok(/sstore\.get\('id'\)/.test(src) && !/[^s]store\.get\('id'\)/.test(src), 'identity comes from sessionStorage (per tab)');
   assert.match(i18n, /arabic_hint:\s*'[^']*مزامنة الحافظة/, 'one-time hint about clipboard sync is in the i18n');
   for (const [, k] of src.matchAll(/\bt\('([a-z0-9_]+)'/g)) assert.ok(new RegExp('\\b' + k + ':').test(i18n), 'missing i18n key: ' + k);
+  // the host's lock screen / UAC: a viewer without the grant gets a notice, not a frozen picture
+  assert.match(src, /case 'desk': onDesk\(m\)/, 'the phone handles desk messages');
+  assert.match(src, /protectedDesk/, 'protected-desktop state');
+  assert.ok(/#cv\.protected/.test(fs.readFileSync(new URL('../mobile/mobile.css', import.meta.url), 'utf8')), 'blur style for the protected desktop');
   console.log('ok  phone client guarantees');
 }
 

@@ -160,6 +160,7 @@ svg { width: 20px; height: 20px; flex: none; }
 .host-peers .chip2.on { opacity: 1; color: #7be0a0; font-weight: 700; }
 .btn.small { padding: 3px 10px; font-size: 12px; }
 .overlay { position: absolute; inset: 0; display: grid; place-items: center; text-align: center; color: #cfd6f5; font-size: 16px; pointer-events: none; }
+.desk-badge { position: absolute; inset-block-start: 10px; inset-inline: 0; margin-inline: auto; inline-size: max-content; max-inline-size: 92%; text-align: center; padding: 4px 14px; border-radius: 99px; background: #c92a2a; color: #fff; font-size: 13px; font-weight: 700; pointer-events: none; z-index: 2; }
 .overlay.host { background: linear-gradient(160deg, #0a1f2b, #0e4c66); pointer-events: auto; }
 .overlay.drop { background: rgb(26 99 130 / .45); border: 3px dashed var(--brand); font-size: 22px; font-weight: 700; color: #fff; }
 /* static on purpose: an animation would change the host's screen every frame and keep
@@ -203,3 +204,7 @@ dialog .input { margin-block-end: 12px; }
 }
 .cf-names { font-size: 13px; opacity: .85; overflow-wrap: anywhere; margin-top: 2px; }
 .cf-warn { margin-top: 4px; padding: 5px 8px; border-radius: 6px; border: 1px solid var(--danger); color: var(--danger); font-size: 13px; font-weight: 700; }
+/* lock screen / UAC is up on the host but this viewer is not allowed to see it: never show the stale picture */
+.screen.protected { filter: blur(14px) brightness(.45); }
+.sec-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-block: 8px 12px; }
+.danger-hint { color: var(--danger); }
