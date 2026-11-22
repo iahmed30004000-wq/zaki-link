@@ -3,6 +3,7 @@
 mod audio;
 mod capture;
 mod clipboard;
+mod elevate;
 mod fileset;
 mod files;
 // The secure-desktop helper's wire protocol, input event type and pipe client: shared sources of the
@@ -13,6 +14,7 @@ mod helper_client;
 mod h264;
 mod input;
 mod power;
+mod route;
 mod secret;
 
 use audio::Audio;
@@ -28,7 +30,7 @@ use tauri::{Manager, State};
 
 struct AppState {
     capture: Arc<CaptureState>,
-    held: HeldState,
+    held: Arc<HeldState>,
     transfers: Transfers,
     sets: FileSets,
     power: Arc<Power>,
@@ -36,23 +38,59 @@ struct AppState {
     secure: Arc<SecureCtl>,
 }
 
-/// Is the (opt-in) secure-desktop helper installed and compatible? Cheap probe (<= ~600 ms), closes at once.
-#[tauri::command]
-async fn secure_status(state: State<'_, AppState>) -> Result<helper_client::SecureStatus, String> {
-    let ctl = state.secure.clone();
-    tauri::async_runtime::spawn_blocking(move || ctl.probe()).await.map_err(|e| e.to_string())
+/// The helper that ships with the app (next to the exe, put there by the installer from the build's
+/// `resources`). Only a SOURCE for the elevated installer: the app never runs it unelevated.
+fn bundled_helper(app: &tauri::AppHandle) -> Option<std::path::PathBuf> {
+    use tauri::path::BaseDirectory;
+    app.path().resolve("zakilink-helper.exe", BaseDirectory::Resource).ok().filter(|p| p.exists())
 }
 
-/// Start/stop talking to the helper. Armed only while some session was granted the `secure` permission.
+/// State of the (opt-in) secure-desktop helper: installed / running / trusted / armed / unattended /
+/// Ctrl+Alt+Del ready. One short-lived read-only process (<= ~4 s), never elevated.
 #[tauri::command]
-fn secure_arm(on: bool, on_state: Channel<serde_json::Value>, state: State<AppState>) {
-    state.secure.arm(on, &state.capture, if on { Some(on_state) } else { None });
+async fn secure_status(app: tauri::AppHandle) -> Result<helper_client::SecureStatus, String> {
+    let bundled = bundled_helper(&app).is_some();
+    tauri::async_runtime::spawn_blocking(move || helper_client::status(bundled)).await.map_err(|e| e.to_string())
 }
 
-/// Ctrl+Alt+Del on the host (the helper service calls SendSAS). Rate-limited, no-op unless armed.
+/// Ask for the arming: the PC's user sees a UAC prompt (the consent). Resolves when answered:
+/// "armed" | "declined" | "unavailable" | "refused" | "failed". `minutes` is capped at 8 hours.
 #[tauri::command]
-fn secure_sas(state: State<AppState>) {
-    state.secure.sas();
+async fn secure_request_arm(minutes: u32) -> Result<helper_client::ArmOutcome, String> {
+    tauri::async_runtime::spawn_blocking(move || helper_client::request_arm(minutes)).await.map_err(|e| e.to_string())
+}
+
+/// Install the helper service (copy into Program Files + create the service) through a UAC prompt.
+#[tauri::command]
+async fn secure_install(unattended: bool, sas_policy: bool, app: tauri::AppHandle) -> Result<helper_client::InstallOutcome, String> {
+    let src = bundled_helper(&app);
+    tauri::async_runtime::spawn_blocking(move || helper_client::install(src, unattended, sas_policy)).await.map_err(|e| e.to_string())
+}
+
+/// Remove the helper service through a UAC prompt.
+#[tauri::command]
+async fn secure_uninstall(app: tauri::AppHandle) -> Result<helper_client::InstallOutcome, String> {
+    let src = bundled_helper(&app);
+    tauri::async_runtime::spawn_blocking(move || helper_client::uninstall(src)).await.map_err(|e| e.to_string())
+}
+
+/// Start/stop talking to the (already armed) helper. `on_state` gets {ready|desk|sas|err}; `on_frame`
+/// gets the secure desktop's JPEG frames, which the UI forwards only to viewers granted `secure`.
+#[tauri::command]
+fn secure_arm(
+    on: bool,
+    on_state: Channel<serde_json::Value>,
+    on_frame: Channel<InvokeResponseBody>,
+    state: State<AppState>,
+) {
+    state.secure.arm(on, &state.capture, &state.held, if on { Some(on_state) } else { None }, if on { Some(on_frame) } else { None });
+}
+
+/// Ctrl+Alt+Del on the host. Err = NOT sent ("unavailable": no connected helper, "rate"); Ok = queued,
+/// the real result arrives on the state channel as {sas:{ok,code}}.
+#[tauri::command]
+fn secure_sas(state: State<AppState>) -> Result<(), String> {
+    state.secure.sas().map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -143,18 +181,15 @@ fn request_frame(state: State<AppState>) {
 fn stop_capture(state: State<AppState>) {
     capture::stop(&state.capture);
     input::release_all(&state.held);
-    state.secure.arm(false, &state.capture, None);
+    state.secure.arm(false, &state.capture, &state.held, None, None);
 }
 
+/// The one gate for remote input (see route.rs). `secure_ok`: the viewer driving right now holds the
+/// `secure` grant; it only matters while the lock screen / UAC is up (then input goes to the helper,
+/// or is dropped when the driver has no grant). NextLayout always stays local.
 #[tauri::command]
-fn inject_input(ev: InputEvent, state: State<AppState>) {
-    // while the helper reports the secure desktop (lock screen / UAC), input goes to the helper:
-    // our own SendInput cannot reach that desktop. NextLayout stays local.
-    if state.capture.secure.load(std::sync::atomic::Ordering::Relaxed) && !matches!(ev, InputEvent::NextLayout) {
-        state.secure.send_input(ev);
-        return;
-    }
-    input::apply(&state.held, state.capture.geometry(), ev);
+fn inject_input(ev: InputEvent, secure_ok: Option<bool>, state: State<AppState>) {
+    state.secure.inject(ev, secure_ok.unwrap_or(false), &state.capture, &state.held);
 }
 
 #[tauri::command]
@@ -372,7 +407,7 @@ fn main() {
         })
         .manage(AppState {
             capture: Arc::new(CaptureState::default()),
-            held: HeldState::default(),
+            held: Arc::new(HeldState::default()),
             transfers: Transfers::default(),
             sets: FileSets::default(),
             power: Arc::new(Power::default()),
@@ -414,6 +449,9 @@ fn main() {
             set_low_memory,
             restart_app,
             secure_status,
+            secure_request_arm,
+            secure_install,
+            secure_uninstall,
             secure_arm,
             secure_sas,
         ])

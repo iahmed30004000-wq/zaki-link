@@ -8,15 +8,23 @@ use crate::capture::Geometry;
 pub use crate::helper_shared::input_event::InputEvent;
 #[cfg(windows)]
 use crate::helper_shared::input_event::scancode;
-use std::collections::HashSet;
+use crate::helper_shared::input_event::HeldSet;
 use std::sync::Mutex;
 
-/// What is currently held down, so we can release everything when a session
-/// ends (otherwise a dropped connection leaves Shift/Ctrl/mouse stuck).
+/// What is currently held down (bounded and validated: only keys in the scancode table, at most 32),
+/// so we can release everything when a session ends or the injecting side changes (otherwise a
+/// dropped connection or a switch to the lock screen leaves Shift/Ctrl/mouse stuck).
 #[derive(Default)]
 pub struct HeldState {
-    keys: Mutex<HashSet<String>>,
-    buttons: Mutex<HashSet<u8>>,
+    held: Mutex<HeldSet>,
+}
+
+impl HeldState {
+    /// (keys, buttons) currently held.
+    #[cfg(test)]
+    pub fn counts(&self) -> (usize, usize) {
+        self.held.lock().unwrap().len()
+    }
 }
 
 #[cfg(windows)]
@@ -128,20 +136,23 @@ pub fn apply(held: &HeldState, geo: Geometry, ev: InputEvent) {
     match ev {
         InputEvent::MouseMove { x, y } => win::move_to(geo, x, y),
         InputEvent::MouseDown { b } => {
-            held.buttons.lock().unwrap().insert(b);
-            win::button(b, true);
+            if held.held.lock().unwrap().button_down(b) {
+                win::button(b, true);
+            }
         }
         InputEvent::MouseUp { b } => {
-            held.buttons.lock().unwrap().remove(&b);
+            held.held.lock().unwrap().button_up(b);
             win::button(b, false);
         }
         InputEvent::Wheel { dx, dy } => win::wheel(dx, dy),
         InputEvent::KeyDown { code } => {
-            held.keys.lock().unwrap().insert(code.clone());
-            win::key(&code, true);
+            // unknown codes and a full set are refused: nothing unreleasable is ever injected
+            if held.held.lock().unwrap().key_down(&code) {
+                win::key(&code, true);
+            }
         }
         InputEvent::KeyUp { code } => {
-            held.keys.lock().unwrap().remove(&code);
+            held.held.lock().unwrap().key_up(&code);
             win::key(&code, false);
         }
         InputEvent::NextLayout => win::next_layout(),
@@ -155,10 +166,11 @@ pub fn apply(held: &HeldState, geo: Geometry, ev: InputEvent) {
 pub fn release_all(held: &HeldState) {
     #[cfg(windows)]
     {
-        for code in held.keys.lock().unwrap().drain() {
+        let (keys, buttons) = held.held.lock().unwrap().take_all();
+        for code in keys {
             win::key(&code, false);
         }
-        for b in held.buttons.lock().unwrap().drain() {
+        for b in buttons {
             win::button(b, false);
         }
     }

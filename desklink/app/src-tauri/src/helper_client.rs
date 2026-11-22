@@ -1,44 +1,117 @@
 //! Secure-desktop helper (lock screen / UAC / Ctrl+Alt+Del): the app side.
 //!
-//! The helper is an OPT-IN Windows service (`zakilink-helper.exe --install-service`) whose session
-//! agent talks to us over a locked-down named pipe. This module only ever runs while a host
-//! session has the `secure` permission ("armed"): it connects, keeps a heartbeat lease alive,
-//! forwards the helper's frames to the same channel the normal capture uses, and routes input to
-//! the helper while the helper reports that the secure desktop is up. When the pipe breaks the
-//! `secure` flag is cleared and the normal capture resumes: a helper crash can never freeze the
-//! local capture.
+//! The helper is an OPT-IN Windows service (installed from Settings, behind a UAC prompt) that is
+//! DISARMED by default: it captures nothing, injects nothing and offers this app no pipe. It is armed
+//! only by an administrator's consent (`request_arm`: the app launches the helper elevated, Windows
+//! shows UAC on the secure desktop; or, if an administrator installed it in unattended mode, without
+//! a prompt). The app itself never writes system state.
+//!
+//! Once armed, this module connects to the session agent over a locked-down named pipe, keeps a
+//! heartbeat lease alive, routes the secure desktop's frames to a SEPARATE channel (the UI hands them
+//! only to viewers granted `secure`) and routes input through the single gate in `route.rs`. All
+//! I/O is event driven (overlapped read event + a wake event): no polling loop, ~0 CPU when idle.
+//! If the helper goes quiet for 5 s while the secure desktop is shown, the app falls back to the
+//! normal capture and says so.
 //!
 //! The wire protocol, the input event type and the pipe client are the helper crate's own shared
 //! sources (`../../helper/src/shared`), so there is exactly one definition of each.
 
 use crate::capture::CaptureState;
-use crate::helper_shared::client::{self, Conn, Incoming};
+use crate::elevate::{self, Elevated};
+use crate::helper_shared::client::{self, ctl_request, Conn, Incoming};
+use crate::helper_shared::ctl::CtlReq;
 use crate::helper_shared::input_event::InputEvent;
+use crate::helper_shared::paths;
 use crate::helper_shared::proto::{Cfg, HelperMsg, BEAT_MS, PROTO};
-use serde::Serialize;
+use crate::input::{self, HeldState};
+use crate::route::{InputRouter, Route, Side};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use tauri::ipc::Channel;
+use tauri::ipc::{Channel, InvokeResponseBody};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
+use windows::Win32::System::Threading::{CreateEventW, SetEvent, WaitForMultipleObjects};
 
 const PIPE_NAME: &str = "zakilink-helper";
-/// Oldest helper build this app is happy with (the helper reports its version in HelloAck).
+const SERVICE_NAME: &str = "ZakiLinkHelper";
+/// Oldest helper build this app is happy with (`--status` reports the installed version).
 const MIN_HELPER_VERSION: (u32, u32, u32) = (0, 4, 0);
-const RECONNECT_GAP: Duration = Duration::from_secs(10);
+/// After arming, the agent needs a moment to start: try to connect for this long.
+const CONNECT_WINDOW: Duration = Duration::from_secs(12);
+const CONNECT_STEP: Duration = Duration::from_millis(500);
+/// No message from the helper (frames, desk reports, heartbeats) for this long while the secure
+/// desktop is shown = the helper is stuck: fall back to the normal capture.
+pub const STALE_AFTER: Duration = Duration::from_secs(5);
 const SAS_MIN_GAP: Duration = Duration::from_secs(3);
+/// `--status` must answer quickly or it is treated as "not available".
+const STATUS_TIMEOUT: Duration = Duration::from_secs(4);
 
 #[derive(Serialize, Clone, Default, Debug)]
 pub struct SecureStatus {
-    /// a helper of a compatible protocol answered
+    /// installed, running, in a trusted location and of a compatible version: it can be armed
     pub ok: bool,
-    pub ver: String,
-    pub proto: u16,
+    pub installed: bool,
+    pub running: bool,
+    pub trusted: bool,
+    /// armed right now (an administrator consented / unattended mode) and for how long
+    pub armed: bool,
+    pub remaining_s: u64,
+    /// installed in unattended mode (arming needs no UAC prompt: a documented trade-off)
+    pub unattended: bool,
+    /// Windows lets the service send Ctrl+Alt+Del (SoftwareSASGeneration = 1 or 3)
     pub sas_ready: bool,
-    /// a helper exists but is too old / speaks another protocol: show "update the helper"
+    pub ver: String,
+    /// installed but too old for this app
     pub update_needed: bool,
+    /// the installer ships a helper next to the app (so "install" can work)
+    pub bundled: bool,
+}
+
+#[derive(Deserialize, Default)]
+struct RawStatus {
+    #[serde(default)]
+    ver: String,
+    #[serde(default)]
+    installed: bool,
+    #[serde(default)]
+    running: bool,
+    #[serde(default)]
+    trusted: bool,
+    #[serde(default)]
+    armed: bool,
+    #[serde(default)]
+    remaining_s: u64,
+    #[serde(default)]
+    unattended: bool,
+    #[serde(default)]
+    sas_ready: bool,
+}
+
+#[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ArmOutcome {
+    Armed,
+    /// the person at the PC declined the UAC prompt
+    Declined,
+    /// not installed / not running / not trusted / too old
+    Unavailable,
+    /// the service said no (for example: not the console session)
+    Refused,
+    Failed,
+}
+
+#[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum InstallOutcome {
+    Done,
+    Declined,
+    Failed,
+    /// the installer did not ship the helper
+    Missing,
 }
 
 enum Out {
@@ -49,45 +122,68 @@ enum Out {
     Sas,
 }
 
+/// Auto-reset event that wakes the manager thread.
+struct WakeEvent(HANDLE);
+unsafe impl Send for WakeEvent {}
+unsafe impl Sync for WakeEvent {}
+impl WakeEvent {
+    fn new() -> Option<WakeEvent> {
+        unsafe { CreateEventW(None, false, false, windows::core::PCWSTR::null()).ok().map(WakeEvent) }
+    }
+    fn signal(&self) {
+        unsafe {
+            let _ = SetEvent(self.0);
+        }
+    }
+}
+impl Drop for WakeEvent {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = CloseHandle(self.0);
+        }
+    }
+}
+
 #[derive(Default)]
 struct Inner {
+    /// a manager thread is (or should be) connected
     armed: bool,
+    connected: bool,
     tx: Option<Sender<Out>>,
+    wake: Option<Arc<WakeEvent>>,
 }
 
 #[derive(Default)]
 pub struct SecureCtl {
     inner: Mutex<Inner>,
     gen: AtomicU64,
-    status: Mutex<Option<SecureStatus>>,
     last_sas: Mutex<Option<Instant>>,
     cfg: Mutex<Cfg>,
+    router: Mutex<InputRouter>,
 }
 
-fn pipe_name() -> String {
+fn dev_pipe() -> Option<String> {
     #[cfg(debug_assertions)]
     if let Ok(n) = std::env::var("ZAKILINK_HELPER_PIPE") {
         if !n.is_empty() {
-            return n;
+            return Some(n);
         }
     }
-    PIPE_NAME.to_string()
+    None
 }
 
-/// The pipe server must be exactly `%ProgramFiles%\ZakiLink\zakilink-helper.exe` (writable by
-/// administrators only), otherwise another local user could squat the pipe name and read the
-/// viewer's keystrokes. Debug builds with ZAKILINK_HELPER_PIPE set skip the check (dev agent).
+fn pipe_name() -> String {
+    dev_pipe().unwrap_or_else(|| PIPE_NAME.to_string())
+}
+
+/// The pipe server must be exactly the installed helper (`<known Program Files>\Zaki Link Helper\...`,
+/// admin-writable only), otherwise another local user could squat the pipe name and read the viewer's
+/// keystrokes. Debug builds with ZAKILINK_HELPER_PIPE set skip the check (dev agent).
 fn expected_server() -> Option<PathBuf> {
-    #[cfg(debug_assertions)]
-    if std::env::var("ZAKILINK_HELPER_PIPE").map(|n| !n.is_empty()).unwrap_or(false) {
+    if dev_pipe().is_some() {
         return None;
     }
-    let pf = std::env::var_os("ProgramFiles").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Program Files"));
-    Some(pf.join("ZakiLink").join("zakilink-helper.exe"))
-}
-
-fn open() -> std::io::Result<Conn> {
-    client::connect(&pipe_name(), expected_server().as_deref())
+    paths::installed_exe()
 }
 
 fn parse_ver(v: &str) -> (u32, u32, u32) {
@@ -95,10 +191,117 @@ fn parse_ver(v: &str) -> (u32, u32, u32) {
     (it.next().unwrap_or(0), it.next().unwrap_or(0), it.next().unwrap_or(0))
 }
 
-fn status_from_ack(proto: u16, ver: String, sas_ready: bool) -> SecureStatus {
-    let compatible = proto == PROTO;
-    let too_old = parse_ver(&ver) < MIN_HELPER_VERSION;
-    SecureStatus { ok: compatible && !too_old, ver, proto, sas_ready, update_needed: !compatible || too_old }
+fn status_from_raw(r: RawStatus) -> SecureStatus {
+    let too_old = parse_ver(&r.ver) < MIN_HELPER_VERSION;
+    SecureStatus {
+        ok: r.installed && r.running && r.trusted && !too_old,
+        installed: r.installed,
+        running: r.running,
+        trusted: r.trusted,
+        armed: r.armed,
+        remaining_s: r.remaining_s,
+        unattended: r.unattended,
+        sas_ready: r.sas_ready,
+        update_needed: r.installed && too_old,
+        ver: r.ver,
+        bundled: false,
+    }
+}
+
+/// Run the installed helper's `--status` (read-only, no elevation) and parse its one JSON line.
+fn run_status(exe: &Path) -> Option<RawStatus> {
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let mut child = Command::new(exe).arg("--status").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).creation_flags(CREATE_NO_WINDOW).spawn().ok()?;
+    let mut out = child.stdout.take()?;
+    let (tx, rx) = channel();
+    std::thread::spawn(move || {
+        use std::io::Read;
+        let mut buf = Vec::new();
+        let _ = (&mut out).take(8192).read_to_end(&mut buf);
+        let _ = tx.send(buf);
+    });
+    let got = rx.recv_timeout(STATUS_TIMEOUT).ok();
+    let _ = child.kill(); // our own child (a no-op when it already exited)
+    let _ = child.wait();
+    serde_json::from_slice(&got?).ok()
+}
+
+/// Status of the (opt-in) helper. Cheap: one short-lived process.
+pub fn status(bundled: bool) -> SecureStatus {
+    if dev_pipe().is_some() {
+        // dev agent (debug builds only): behaves like an installed, armed helper
+        return SecureStatus { ok: true, installed: true, running: true, trusted: true, armed: true, ver: env!("CARGO_PKG_VERSION").into(), bundled, ..Default::default() };
+    }
+    let mut st = match paths::installed_exe().filter(|p| p.exists()).and_then(|p| run_status(&p)) {
+        Some(r) => status_from_raw(r),
+        None => SecureStatus::default(),
+    };
+    st.bundled = bundled;
+    st
+}
+
+/// Ask for the arming. Without unattended mode this shows the UAC prompt (the consent); with it the
+/// service is asked directly. Blocks until the answer (up to the UAC timeout): call it off the UI thread.
+pub fn request_arm(minutes: u32) -> ArmOutcome {
+    if dev_pipe().is_some() {
+        return ArmOutcome::Armed;
+    }
+    let st = status(false);
+    if !st.ok {
+        return ArmOutcome::Unavailable;
+    }
+    let (Some(exe), Ok(me)) = (paths::installed_exe(), std::env::current_exe()) else { return ArmOutcome::Failed };
+    let minutes = minutes.clamp(1, 480);
+    let image = me.to_string_lossy().into_owned();
+    if st.unattended {
+        // the administrator chose this at install time: no UAC prompt
+        let req = CtlReq::Arm { minutes, image: Some(image.clone()) };
+        match ctl_request(&format!("{SERVICE_NAME}-usr"), &req, Duration::from_secs(5), Some(&exe)) {
+            Ok(r) if r.ok => return ArmOutcome::Armed,
+            Ok(_) => return ArmOutcome::Refused,
+            Err(_) => {} // not reachable: fall back to the consent prompt
+        }
+    }
+    let Some(q) = elevate::quote_arg(&image) else { return ArmOutcome::Failed };
+    match elevate::run_elevated(&exe, &format!("--arm {minutes} --client-image {q}"), 120_000) {
+        Elevated::Exited(0) => ArmOutcome::Armed,
+        Elevated::Exited(4) => ArmOutcome::Refused,
+        Elevated::Exited(3) => ArmOutcome::Unavailable,
+        Elevated::Exited(_) => ArmOutcome::Failed,
+        Elevated::Declined => ArmOutcome::Declined,
+        Elevated::Failed(_) => ArmOutcome::Failed,
+    }
+}
+
+/// Install (copy into Program Files, create the service) through a UAC prompt. `source` is the
+/// helper that ships with the app; the elevated process copies itself into the admin-only location.
+pub fn install(source: Option<PathBuf>, unattended: bool, sas_policy: bool) -> InstallOutcome {
+    let Some(src) = source.filter(|p| p.exists()) else { return InstallOutcome::Missing };
+    let mut args = String::from("--install-service");
+    if unattended {
+        args.push_str(" --unattended");
+    }
+    if sas_policy {
+        args.push_str(" --enable-sas-policy");
+    }
+    match elevate::run_elevated(&src, &args, 180_000) {
+        Elevated::Exited(0) => InstallOutcome::Done,
+        Elevated::Declined => InstallOutcome::Declined,
+        _ => InstallOutcome::Failed,
+    }
+}
+
+/// Uninstall through a UAC prompt. Runs the bundled helper when there is one (the installed exe is
+/// running as the service and would be deleting itself), else the installed one.
+pub fn uninstall(source: Option<PathBuf>) -> InstallOutcome {
+    let Some(exe) = source.filter(|p| p.exists()).or_else(|| paths::installed_exe().filter(|p| p.exists())) else { return InstallOutcome::Missing };
+    match elevate::run_elevated(&exe, "--uninstall-service", 180_000) {
+        Elevated::Exited(0) => InstallOutcome::Done,
+        Elevated::Declined => InstallOutcome::Declined,
+        _ => InstallOutcome::Failed,
+    }
 }
 
 impl SecureCtl {
@@ -106,64 +309,71 @@ impl SecureCtl {
         self.gen.load(Ordering::SeqCst) == gen && self.inner.lock().unwrap().armed
     }
 
-    pub fn is_armed(&self) -> bool {
-        self.inner.lock().unwrap().armed
+    /// Connected to an agent right now (the only state in which Ctrl+Alt+Del can work).
+    pub fn is_connected(&self) -> bool {
+        let g = self.inner.lock().unwrap();
+        g.armed && g.connected
     }
 
-    /// Is a helper installed and answering? Closes the connection again right away. If we are
-    /// already armed the pipe is busy (our own connection) so the cached answer is used.
-    pub fn probe(&self) -> SecureStatus {
-        if self.is_armed() {
-            return self.status.lock().unwrap().clone().unwrap_or(SecureStatus { ok: true, ..Default::default() });
-        }
-        let Ok(mut c) = open() else { return SecureStatus::default() };
-        if c.hello().is_err() {
-            return SecureStatus::default();
-        }
-        match c.recv(Duration::from_millis(600)) {
-            Ok(Some(Incoming::Ctrl(HelperMsg::HelloAck { proto, ver, sas_ready }))) => {
-                let st = status_from_ack(proto, ver, sas_ready);
-                *self.status.lock().unwrap() = Some(st.clone());
-                st
-            }
-            _ => SecureStatus::default(),
-        }
-    }
-
-    /// Start (or stop) talking to the helper. Only ever armed while some session has `secure`.
-    pub fn arm(self: &Arc<Self>, on: bool, capture: &Arc<CaptureState>, on_state: Option<Channel<Value>>) {
+    /// Start (or stop) talking to the helper. Call it only after `request_arm` succeeded; it stops by
+    /// itself when the connection ends (the helper then disarms itself too).
+    pub fn arm(
+        self: &Arc<Self>,
+        on: bool,
+        capture: &Arc<CaptureState>,
+        held: &Arc<HeldState>,
+        on_state: Option<Channel<Value>>,
+        on_frame: Option<Channel<InvokeResponseBody>>,
+    ) {
         let mut g = self.inner.lock().unwrap();
         if on {
             if g.armed {
                 return;
             }
+            let Some(wake) = WakeEvent::new().map(Arc::new) else { return };
             let (tx, rx) = channel();
             g.armed = true;
+            g.connected = false;
             g.tx = Some(tx);
+            g.wake = Some(wake.clone());
             let gen = self.gen.fetch_add(1, Ordering::SeqCst) + 1;
             drop(g);
-            let (ctl, cap) = (self.clone(), capture.clone());
+            let (ctl, cap, held) = (self.clone(), capture.clone(), held.clone());
             let spawned = std::thread::Builder::new()
                 .name("zakilink-secure".into())
-                .spawn(move || manager(ctl, gen, rx, cap, on_state));
+                .spawn(move || manager(ctl, gen, rx, wake, cap, held, on_state, on_frame));
             if spawned.is_err() {
                 let mut g = self.inner.lock().unwrap();
                 g.armed = false;
                 g.tx = None;
+                g.wake = None;
             }
         } else {
             g.armed = false;
+            g.connected = false;
             g.tx = None; // the manager sees the channel close, sends Disable and exits
+            let wake = g.wake.take();
             drop(g);
             self.gen.fetch_add(1, Ordering::SeqCst);
+            if let Some(w) = wake {
+                w.signal();
+            }
             capture.set_secure(false);
+            // the injecting side is back to the user desktop: lift whatever the helper side held (it
+            // releases its own on exit) and whatever we hold locally
+            self.router.lock().unwrap().on_desktop(false);
         }
     }
 
     fn send(&self, o: Out) -> bool {
-        match &self.inner.lock().unwrap().tx {
-            Some(tx) => tx.send(o).is_ok(),
-            None => false,
+        let g = self.inner.lock().unwrap();
+        match (&g.tx, &g.wake) {
+            (Some(tx), Some(w)) => {
+                let ok = tx.send(o).is_ok();
+                w.signal();
+                ok
+            }
+            _ => false,
         }
     }
 
@@ -174,9 +384,6 @@ impl SecureCtl {
         self.send(Out::Cfg(cfg));
     }
 
-    pub fn send_input(&self, ev: InputEvent) {
-        self.send(Out::Input(ev));
-    }
     pub fn release(&self) {
         self.send(Out::Release);
     }
@@ -184,153 +391,301 @@ impl SecureCtl {
         self.send(Out::Refresh);
     }
 
-    /// Ctrl+Alt+Del. At most one per 3 s, and only while armed.
-    pub fn sas(&self) {
-        if !self.is_armed() {
+    /// The ONE gate for remote input. `secure_ok` = the viewer that drives right now holds
+    /// `perms.secure` (the UI computes it from that viewer's own session, per event).
+    pub fn inject(&self, ev: InputEvent, secure_ok: bool, capture: &CaptureState, held: &HeldState) {
+        if matches!(ev, InputEvent::NextLayout) {
+            input::apply(held, capture.geometry(), ev); // layout switching is local only
             return;
+        }
+        let secure_desktop = capture.secure.load(Ordering::Relaxed);
+        let (release, route) = self.router.lock().unwrap().step(secure_desktop, secure_ok);
+        match release {
+            Some(Side::Local) => input::release_all(held),
+            Some(Side::Helper) => {
+                self.release();
+            }
+            None => {}
+        }
+        match route {
+            Route::Local => input::apply(held, capture.geometry(), ev),
+            Route::Helper => {
+                self.send(Out::Input(ev));
+            }
+            Route::Drop => {}
+        }
+    }
+
+    /// The helper reported a desktop change: lift what the side that just lost the input still holds.
+    fn on_desktop(&self, secure: bool, held: &HeldState) {
+        if let Some(Side::Local) = self.router.lock().unwrap().on_desktop(secure) {
+            input::release_all(held);
+        }
+    }
+
+    /// Ctrl+Alt+Del. Err = it was NOT sent (not armed / not connected / rate limited); Ok means queued:
+    /// the real outcome arrives later as `{sas:{ok,code}}` on the state channel.
+    pub fn sas(&self) -> Result<(), &'static str> {
+        if !self.is_connected() {
+            return Err("unavailable");
         }
         let mut last = self.last_sas.lock().unwrap();
         if last.map(|t| t.elapsed() < SAS_MIN_GAP).unwrap_or(false) {
-            return;
+            return Err("rate");
         }
         *last = Some(Instant::now());
         drop(last);
-        self.send(Out::Sas);
+        if self.send(Out::Sas) { Ok(()) } else { Err("unavailable") }
+    }
+
+    fn set_connected(&self, gen: u64, on: bool) {
+        if self.gen.load(Ordering::SeqCst) == gen {
+            self.inner.lock().unwrap().connected = on;
+        }
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
 enum End {
     Disarmed,
     Lost,
+    Stale,
+    Rejected,
 }
 
-fn manager(ctl: Arc<SecureCtl>, gen: u64, rx: Receiver<Out>, capture: Arc<CaptureState>, on_state: Option<Channel<Value>>) {
+fn wait_two(a: HANDLE, b: HANDLE, timeout: Duration) {
+    let ms = timeout.as_millis().clamp(1, u32::MAX as u128 - 1) as u32;
+    unsafe {
+        let r = WaitForMultipleObjects(&[a, b], false, ms);
+        let _ = r == WAIT_OBJECT_0;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn manager(
+    ctl: Arc<SecureCtl>,
+    gen: u64,
+    rx: Receiver<Out>,
+    wake: Arc<WakeEvent>,
+    capture: Arc<CaptureState>,
+    held: Arc<HeldState>,
+    on_state: Option<Channel<Value>>,
+    on_frame: Option<Channel<InvokeResponseBody>>,
+) {
     let report = |v: Value| {
         if let Some(ch) = &on_state {
             let _ = ch.send(v);
         }
     };
-    let mut last_attempt: Option<Instant> = None;
-    let mut last_err: Option<&'static str> = None;
-    loop {
-        if !ctl.is_current(gen) {
-            break;
-        }
-        // reconnect at most once per RECONNECT_GAP, and never when not armed
-        if let Some(t) = last_attempt {
-            let left = RECONNECT_GAP.saturating_sub(t.elapsed());
-            if !left.is_zero() {
-                match rx.recv_timeout(left.min(Duration::from_millis(250))) {
-                    Err(RecvTimeoutError::Disconnected) => break,
-                    _ => continue, // Timeout, or a queued request that has nowhere to go
+
+    // 1. connect (the agent needs a moment to start after arming)
+    let t0 = Instant::now();
+    let mut conn: Option<Conn> = None;
+    let mut fail: &str = "unavailable";
+    while ctl.is_current(gen) && t0.elapsed() < CONNECT_WINDOW {
+        match client::connect(&pipe_name(), expected_server().as_deref()) {
+            Ok(mut c) => {
+                let ack = c.hello().ok().and_then(|_| c.recv(Duration::from_secs(2)).ok().flatten());
+                match ack {
+                    Some(Incoming::Ctrl(HelperMsg::HelloAck { proto, ver, .. })) => {
+                        if proto == PROTO && parse_ver(&ver) >= MIN_HELPER_VERSION {
+                            conn = Some(c);
+                            break;
+                        }
+                        fail = "update_needed";
+                        break;
+                    }
+                    Some(Incoming::Ctrl(HelperMsg::Err { code })) if code == "client_rejected" => {
+                        fail = "rejected";
+                        break;
+                    }
+                    _ => {}
                 }
             }
-        }
-        last_attempt = Some(Instant::now());
-
-        let mut conn = match open() {
-            Ok(c) => c,
-            Err(_) => {
-                if last_err != Some("unavailable") {
-                    last_err = Some("unavailable");
-                    report(json!({ "err": "unavailable" }));
-                }
-                continue;
-            }
-        };
-        let ack = conn.hello().ok().and_then(|_| conn.recv(Duration::from_secs(2)).ok().flatten());
-        let st = match ack {
-            Some(Incoming::Ctrl(HelperMsg::HelloAck { proto, ver, sas_ready })) => status_from_ack(proto, ver, sas_ready),
-            _ => {
-                if last_err != Some("handshake") {
-                    last_err = Some("handshake");
-                    report(json!({ "err": "unavailable" }));
-                }
-                continue;
-            }
-        };
-        *ctl.status.lock().unwrap() = Some(st.clone());
-        if !st.ok {
-            if last_err != Some("update") {
-                last_err = Some("update");
-                report(json!({ "err": "update_needed" }));
-            }
-            continue;
-        }
-        last_err = None;
-        let cfg = *ctl.cfg.lock().unwrap();
-        if conn.enable(cfg).is_err() {
-            continue;
-        }
-        report(json!({ "ready": true }));
-
-        let end = session(&ctl, gen, &mut conn, &rx, &capture, &report);
-
-        // whatever happened, the helper's picture is no longer ours to show
-        if capture.secure.load(Ordering::Relaxed) {
-            capture.set_secure(false);
-            report(json!({ "desk": "user" }));
-        }
-        match end {
-            End::Disarmed => {
-                let _ = conn.disable();
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                fail = "unavailable"; // the pipe is not served by the installed helper
                 break;
             }
-            End::Lost => report(json!({ "err": "lost" })),
+            Err(_) => {}
+        }
+        // sleep until the next attempt, but wake at once on disarm (the wake event)
+        unsafe {
+            let _ = windows::Win32::System::Threading::WaitForSingleObject(wake.0, CONNECT_STEP.as_millis() as u32);
         }
     }
-    if capture.secure.load(Ordering::Relaxed) && !ctl.is_current(gen) {
+    let Some(mut conn) = conn else {
+        if ctl.is_current(gen) {
+            report(json!({ "err": fail }));
+            let mut g = ctl.inner.lock().unwrap();
+            if ctl.gen.load(Ordering::SeqCst) == gen {
+                g.armed = false;
+                g.tx = None;
+                g.wake = None;
+            }
+        }
+        return;
+    };
+
+    // 2. enable capture and serve
+    let cfg = *ctl.cfg.lock().unwrap();
+    let end = if conn.enable(cfg).is_ok() {
+        ctl.set_connected(gen, true);
+        report(json!({ "ready": true }));
+        session(&ctl, gen, &mut conn, &rx, &wake, &capture, &held, &report, on_frame.as_ref())
+    } else {
+        End::Lost
+    };
+    ctl.set_connected(gen, false);
+
+    // whatever happened, the helper's picture and input are no longer ours to show / drive
+    if capture.secure.load(Ordering::Relaxed) {
         capture.set_secure(false);
+        report(json!({ "desk": "user" }));
+    }
+    ctl.on_desktop(false, &held);
+    match end {
+        End::Disarmed => {
+            let _ = conn.disable();
+        }
+        End::Lost | End::Stale | End::Rejected => {
+            // the helper disarms itself when the connection ends: the viewer-facing state resets
+            report(json!({ "err": if end == End::Stale { "stale" } else { "lost" } }));
+            let mut g = ctl.inner.lock().unwrap();
+            if ctl.gen.load(Ordering::SeqCst) == gen {
+                g.armed = false;
+                g.connected = false;
+                g.tx = None;
+                g.wake = None;
+            }
+        }
     }
 }
 
-fn session(ctl: &Arc<SecureCtl>, gen: u64, conn: &mut Conn, rx: &Receiver<Out>, capture: &Arc<CaptureState>, report: &dyn Fn(Value)) -> End {
-    let mut last_beat = Instant::now();
+#[allow(clippy::too_many_arguments)]
+fn session(
+    ctl: &Arc<SecureCtl>,
+    gen: u64,
+    conn: &mut Conn,
+    rx: &Receiver<Out>,
+    wake: &Arc<WakeEvent>,
+    capture: &Arc<CaptureState>,
+    held: &Arc<HeldState>,
+    report: &dyn Fn(Value),
+    on_frame: Option<&Channel<InvokeResponseBody>>,
+) -> End {
     let beat_every = Duration::from_millis(BEAT_MS);
+    let mut last_send = Instant::now();
+    let mut last_rx = Instant::now();
     loop {
-        // a request wakes us at once; otherwise poll the pipe a few times per frame
-        match rx.recv_timeout(Duration::from_millis(5)) {
-            Ok(first) => {
-                let mut next = Some(first);
-                while let Some(o) = next.take() {
-                    let r = match o {
-                        Out::Cfg(c) => conn.enable(c),
-                        Out::Input(ev) => conn.input(ev),
-                        Out::Refresh => conn.refresh(),
-                        Out::Release => conn.release(),
-                        Out::Sas => conn.sas(),
-                    };
-                    if r.is_err() {
-                        return End::Lost;
-                    }
-                    next = rx.try_recv().ok();
-                }
-                last_beat = Instant::now(); // any message renews the lease
-            }
-            Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => return End::Disarmed,
-        }
         if !ctl.is_current(gen) {
             return End::Disarmed;
         }
+        // outgoing requests
         loop {
-            match conn.try_recv() {
-                Ok(Some(Incoming::Frame(f))) => capture.forward_helper_frame(f),
-                Ok(Some(Incoming::Ctrl(HelperMsg::Desk { secure }))) => {
-                    capture.set_secure(secure);
-                    report(json!({ "desk": if secure { "secure" } else { "user" } }));
+            let o = match rx.try_recv() {
+                Ok(o) => o,
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => return End::Disarmed,
+            };
+            let r = match o {
+                Out::Cfg(c) => conn.enable(c),
+                Out::Input(ev) => conn.input(ev),
+                Out::Refresh => conn.refresh(),
+                Out::Release => conn.release(),
+                Out::Sas => conn.sas(),
+            };
+            if r.is_err() {
+                return End::Lost;
+            }
+            last_send = Instant::now(); // any message renews the lease
+        }
+        // incoming messages
+        loop {
+            match conn.pump() {
+                Ok(Some(msg)) => {
+                    last_rx = Instant::now();
+                    match msg {
+                        Incoming::Frame(mut f) => {
+                            // only while the helper says the secure desktop is up, and only to the
+                            // dedicated channel (the UI hands it to viewers granted `secure` only)
+                            if capture.secure.load(Ordering::Relaxed) {
+                                if let Some(ch) = on_frame {
+                                    f[4] = 1; // kind byte: JPEG
+                                    let _ = ch.send(InvokeResponseBody::Raw(f));
+                                }
+                            }
+                        }
+                        Incoming::Ctrl(HelperMsg::Desk { secure }) => {
+                            // lift what the old side holds BEFORE the route flips
+                            ctl.on_desktop(secure, held);
+                            capture.set_secure(secure);
+                            report(json!({ "desk": if secure { "secure" } else { "user" } }));
+                        }
+                        Incoming::Ctrl(HelperMsg::Sas { ok, code }) => report(json!({ "sas": { "ok": ok, "code": code } })),
+                        Incoming::Ctrl(HelperMsg::Err { code }) => {
+                            if code == "client_rejected" {
+                                return End::Rejected;
+                            }
+                            report(json!({ "err": code }));
+                        }
+                        Incoming::Ctrl(HelperMsg::Alive) | Incoming::Ctrl(HelperMsg::HelloAck { .. }) => {}
+                    }
                 }
-                Ok(Some(Incoming::Ctrl(HelperMsg::Err { code }))) => report(json!({ "err": code })),
-                Ok(Some(Incoming::Ctrl(HelperMsg::HelloAck { .. }))) => {}
                 Ok(None) => break,
                 Err(_) => return End::Lost,
             }
         }
-        if last_beat.elapsed() >= beat_every {
+        let now = Instant::now();
+        if now.duration_since(last_send) >= beat_every {
             if conn.beat().is_err() {
                 return End::Lost;
             }
-            last_beat = Instant::now();
+            last_send = now;
         }
+        let secure = capture.secure.load(Ordering::Relaxed);
+        if secure && now.duration_since(last_rx) >= STALE_AFTER {
+            return End::Stale;
+        }
+        // sleep until something happens: the helper wrote, a request was queued, or a timer is due
+        let mut t = beat_every.saturating_sub(now.duration_since(last_send));
+        if secure {
+            t = t.min(STALE_AFTER.saturating_sub(now.duration_since(last_rx)));
+        }
+        wait_two(conn.read_event(), wake.0, t);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn raw(installed: bool, running: bool, trusted: bool, ver: &str) -> RawStatus {
+        RawStatus { ver: ver.into(), installed, running, trusted, ..Default::default() }
+    }
+
+    #[test]
+    fn the_secure_grant_is_only_offered_for_an_installed_running_trusted_compatible_helper() {
+        assert!(status_from_raw(raw(true, true, true, "0.5.0")).ok);
+        assert!(!status_from_raw(raw(false, true, true, "0.5.0")).ok, "not installed");
+        assert!(!status_from_raw(raw(true, false, true, "0.5.0")).ok, "stopped");
+        assert!(!status_from_raw(raw(true, true, false, "0.5.0")).ok, "location not admin-only");
+        let old = status_from_raw(raw(true, true, true, "0.3.9"));
+        assert!(!old.ok && old.update_needed);
+        assert!(!status_from_raw(raw(false, false, false, "")).update_needed, "nothing installed: nothing to update");
+    }
+
+    #[test]
+    fn versions_parse_leniently() {
+        assert_eq!(parse_ver("0.5.0"), (0, 5, 0));
+        assert_eq!(parse_ver("1.2"), (1, 2, 0));
+        assert_eq!(parse_ver("garbage"), (0, 0, 0));
+        assert!(parse_ver("0.10.0") > parse_ver("0.9.9"));
+    }
+
+    #[test]
+    fn stale_threshold_is_five_seconds() {
+        assert_eq!(STALE_AFTER, Duration::from_secs(5));
+        // the helper heartbeats every 2 s and the lease is 6 s: a live helper is never "stale"
+        assert!(Duration::from_millis(BEAT_MS) < STALE_AFTER);
     }
 }

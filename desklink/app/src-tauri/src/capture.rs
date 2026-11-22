@@ -65,10 +65,9 @@ pub struct CaptureState {
     force_frame: Mutex<bool>,
     geometry: Mutex<Geometry>,
     /// true while the secure-desktop helper (lock screen / UAC) provides the picture: xcap then
-    /// idles (it cannot see that desktop) and the helper's frames are forwarded to `sink`.
+    /// idles (it cannot see that desktop). The helper's frames do NOT travel through this capture's
+    /// channel: they go to a dedicated channel that the UI only hands to viewers granted `secure`.
     pub secure: AtomicBool,
-    /// the channel of the running capture, so helper frames reach the same place as xcap's
-    sink: Mutex<Option<Channel<InvokeResponseBody>>>,
 }
 
 impl CaptureState {
@@ -82,16 +81,6 @@ impl CaptureState {
         let was = self.secure.swap(on, Ordering::SeqCst);
         if was && !on {
             *self.force_frame.lock().unwrap() = true;
-        }
-    }
-
-    /// A JPEG frame from the helper, already in the `[5 reserved][JPEG]` layout.
-    pub fn forward_helper_frame(&self, frame: Vec<u8>) {
-        if !self.secure.load(Ordering::Relaxed) {
-            return;
-        }
-        if let Some(ch) = self.sink.lock().unwrap().as_ref() {
-            let _ = ch.send(InvokeResponseBody::Raw(frame));
         }
     }
 }
@@ -127,7 +116,6 @@ pub fn start(state: Arc<CaptureState>, cfg: CaptureCfg, channel: Channel<InvokeR
     *state.cfg.lock().unwrap() = Some(cfg);
     *state.force_frame.lock().unwrap() = true;
     update_geometry(&state, cfg.monitor);
-    *state.sink.lock().unwrap() = Some(channel.clone());
 
     std::thread::Builder::new()
         .name("zakilink-capture".into())
@@ -138,7 +126,6 @@ pub fn start(state: Arc<CaptureState>, cfg: CaptureCfg, channel: Channel<InvokeR
 pub fn stop(state: &CaptureState) {
     state.generation.fetch_add(1, Ordering::SeqCst);
     *state.cfg.lock().unwrap() = None;
-    *state.sink.lock().unwrap() = None;
     state.secure.store(false, Ordering::SeqCst);
 }
 
