@@ -55,13 +55,16 @@ mod win {
     }
 
     /// The raw DROPFILES block. The clipboard is closed again before any caller touches the file system.
-    pub fn read_hdrop() -> Option<Vec<u8>> {
+    /// `skip_ours`: refuse a list that carries our own marker (we wrote it ourselves, it is not a user copy).
+    pub fn read_hdrop(skip_ours: bool) -> Option<Vec<u8>> {
         if !open() {
             return None;
         }
         let out = unsafe {
             let mut res = None;
-            if let Ok(h) = GetClipboardData(CF_HDROP) {
+            if skip_ours && has_marker() {
+                // fall through with None
+            } else if let Ok(h) = GetClipboardData(CF_HDROP) {
                 let g = HGLOBAL(h.0);
                 let size = GlobalSize(g);
                 let p = GlobalLock(g) as *const u8;
@@ -348,16 +351,24 @@ pub fn poll(last: u32) -> ClipPoll {
     ClipPoll { seq, text, image, files }
 }
 
-/// Priority text > files > image; returns (files, image). A file list we wrote ourselves (marker) is ignored.
+/// Priority text > image > files; returns (files, image). A bitmap always wins over a drop list (an app that
+/// offers both keeps behaving as an image copy, as before), and a file list we wrote ourselves (marker) is ignored.
 fn kinds(has_text: bool, hdrop: bool, marker: bool, bitmap: bool) -> (bool, bool) {
-    let files = !has_text && hdrop && !marker;
+    let files = !has_text && hdrop && !marker && !bitmap;
     (files, !has_text && !files && bitmap)
 }
 
-/// The file paths currently copied in Explorer (None when there is no readable CF_HDROP).
+/// The file paths currently copied in Explorer. None when there is no readable CF_HDROP, and also when the
+/// list is the one we wrote ourselves (marker): a received set is never sent back.
 #[cfg(windows)]
 pub fn get_files() -> Option<Vec<std::path::PathBuf>> {
-    parse_hdrop(&win::read_hdrop()?).ok()
+    parse_hdrop(&win::read_hdrop(true)?).ok()
+}
+
+/// The current Windows clipboard sequence number (it changes whenever anything writes to the clipboard).
+#[cfg(windows)]
+pub fn current_seq() -> u32 {
+    win::seq()
 }
 
 /// Puts a file list on the clipboard (copy semantics, marked as ours). Returns the sequence
@@ -402,6 +413,10 @@ pub fn poll(_last: u32) -> ClipPoll {
 #[cfg(not(windows))]
 pub fn get_files() -> Option<Vec<std::path::PathBuf>> {
     None
+}
+#[cfg(not(windows))]
+pub fn current_seq() -> u32 {
+    0
 }
 #[cfg(not(windows))]
 pub fn set_files(_paths: &[std::path::PathBuf]) -> u32 {
@@ -488,6 +503,8 @@ mod tests {
         assert_eq!(kinds(false, false, false, true), (false, true));
         // Explorer copy: files
         assert_eq!(kinds(false, true, false, false), (true, false));
+        // both a drop list and a bitmap: stays an image copy
+        assert_eq!(kinds(false, true, false, true), (false, true));
         // our own write is ignored, and does not turn into an image either
         assert_eq!(kinds(false, true, true, false), (false, false));
         assert_eq!(kinds(false, false, false, false), (false, false));
@@ -527,8 +544,9 @@ mod tests {
 
         let seq = set_files(&list);
         assert_ne!(seq, 0, "write failed");
-        // (a) our own reader
-        assert_eq!(get_files().unwrap(), list);
+        // (a) our own write is refused by get_files (marker); the raw reader still sees the list
+        assert!(get_files().is_none(), "own write must not be read back as a user copy");
+        assert_eq!(parse_hdrop(&win::read_hdrop(false).unwrap()).unwrap(), list);
         // (d) the marker makes our own write invisible to poll
         let p = poll(0);
         assert!(!p.files, "own write must not look like a new copy");

@@ -200,3 +200,5 @@ dialog .input { margin-block-end: 12px; }
 @media (forced-colors: active) {
   .btn, .icon-btn, .input, select { border: 1px solid ButtonText; }
 }
+.cf-names { font-size: 13px; opacity: .85; overflow-wrap: anywhere; margin-top: 2px; }
+.cf-warn { margin-top: 4px; padding: 5px 8px; border-radius: 6px; border: 1px solid var(--danger); color: var(--danger); font-size: 13px; font-weight: 700; }

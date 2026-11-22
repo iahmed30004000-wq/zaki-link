@@ -58,6 +58,12 @@ fn clip_poll(last: u32) -> clipboard::ClipPoll {
     clipboard::poll(last)
 }
 
+/// The current clipboard sequence number (cheap; used to detect that the user copied something meanwhile).
+#[tauri::command]
+fn clip_seq() -> u32 {
+    clipboard::current_seq()
+}
+
 #[tauri::command]
 fn clip_set(text: String) -> u32 {
     clipboard::set(&text)
@@ -121,6 +127,7 @@ fn file_open_write(
     state: State<AppState>,
 ) -> Result<String, String> {
     let base = app.path().download_dir().map_err(|e| e.to_string())?;
+    fileset::check_space(&base, size)?;   // Err("space"): not enough free disk
     state.transfers.open(&base, id, &name, size)
 }
 
@@ -171,15 +178,21 @@ fn fileset_release(id: u32, state: State<AppState>) {
     state.sets.release(id);
 }
 
+/// The commands below do real file-system work (creating up to 2000 folders, appending chunks, deleting up
+/// to 4 GB), so they run on the blocking pool and never on the thread that drives the window.
+
 /// Receiver: validates the manifest and creates `Downloads\ZakiLink\Clipboard`; returns that folder.
+/// Errors include "space" (the disk is too full) and "busy".
 #[tauri::command]
-fn fileset_open(app: tauri::AppHandle, id: u32, items: Vec<Item>, state: State<AppState>) -> Result<String, String> {
+async fn fileset_open(app: tauri::AppHandle, id: u32, items: Vec<Item>) -> Result<String, String> {
     let base = app.path().download_dir().map_err(|e| e.to_string())?;
-    state.sets.open(&base, id, &items)
+    tauri::async_runtime::spawn_blocking(move || app.state::<AppState>().sets.open(&base, id, &items))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-fn fileset_write(request: Request<'_>, state: State<AppState>) -> Result<(), String> {
+async fn fileset_write(app: tauri::AppHandle, request: Request<'_>) -> Result<(), String> {
     let InvokeBody::Raw(data) = request.body() else {
         return Err("expected a raw body".into());
     };
@@ -189,18 +202,26 @@ fn fileset_write(request: Request<'_>, state: State<AppState>) -> Result<(), Str
         .and_then(|v| v.to_str().ok())
         .and_then(|s| s.parse().ok())
         .ok_or("missing transfer id")?;
-    state.sets.write(id, data)
+    let data = data.clone();   // one chunk (64 KB): the blocking task needs to own it
+    tauri::async_runtime::spawn_blocking(move || app.state::<AppState>().sets.write(id, &data))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
-/// Receiver: all bytes arrived. `set_clip` puts the received top-level entries on the clipboard (CF_HDROP).
+/// Receiver: all bytes arrived. `expect_seq` (clipboard sequence number noted at accept time) asks for the
+/// received top-level entries to be put on the clipboard (CF_HDROP) - only if nothing was copied since.
 #[tauri::command]
-fn fileset_finish(id: u32, set_clip: bool, state: State<AppState>) -> Result<Finished, String> {
-    state.sets.finish(id, set_clip)
+async fn fileset_finish(app: tauri::AppHandle, id: u32, expect_seq: Option<u32>) -> Result<Finished, String> {
+    tauri::async_runtime::spawn_blocking(move || app.state::<AppState>().sets.finish(id, expect_seq))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-fn fileset_cancel(id: u32, state: State<AppState>) {
-    state.sets.cancel(id);
+async fn fileset_cancel(app: tauri::AppHandle, id: u32) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || app.state::<AppState>().sets.cancel(id))
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -286,6 +307,12 @@ fn main() {
             };
             let win_w = 1000f64.min(sw * 0.94);
             let win_h = 680f64.min(sh * 0.82);
+            // old received `Clipboard*` folders (7+ days) are cleaned up in the background
+            if let Ok(dl) = app.path().download_dir() {
+                let _ = std::thread::Builder::new().name("zl-sweep".into()).spawn(move || {
+                    fileset::sweep_old(&dl.join("ZakiLink"), fileset::STALE_AFTER);
+                });
+            }
             tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::App("index.html".into()))
                 .title("Zaki Link")
                 .inner_size(win_w, win_h)
@@ -309,6 +336,7 @@ fn main() {
             secret_protect,
             secret_unprotect,
             clip_poll,
+            clip_seq,
             clip_set,
             clip_get_image,
             clip_set_image,

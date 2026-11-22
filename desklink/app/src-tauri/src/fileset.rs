@@ -19,8 +19,8 @@ use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 pub const MAX_ENTRIES: usize = 2000;
@@ -35,6 +35,10 @@ const WALK_BUDGET: Duration = Duration::from_secs(3);
 /// Registered sets are RAM-light (paths only), but bounded so a stuck UI can't grow them.
 const MAX_OUT: usize = 4;
 const MAX_IN: usize = 2;
+/// The receiver refuses a transfer unless the disk keeps this much free beyond the transfer itself.
+pub const MIN_FREE_MARGIN: u64 = 500 * 1024 * 1024;
+/// `Clipboard*` folders we created are swept at startup once they are older than this.
+pub const STALE_AFTER: Duration = Duration::from_secs(7 * 24 * 3600);
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Item {
@@ -79,7 +83,6 @@ impl Default for Limits {
 }
 
 struct OutSet {
-    born: u64,
     files: Vec<(PathBuf, u64)>,
     idx: usize,
     off: u64,
@@ -100,7 +103,11 @@ struct InSet {
 
 #[derive(Default)]
 pub struct FileSets {
-    out: Mutex<HashMap<u32, OutSet>>,
+    /// Each set has its own lock, so a slow disk read never blocks the registry (or another set).
+    /// id -> (birth order, set)
+    out: Mutex<HashMap<u32, (u64, Arc<Mutex<OutSet>>)>>,
+    /// A snapshot is walking the disk (possibly stuck on a dead network share): only one at a time.
+    walking: AtomicBool,
     inc: Mutex<HashMap<u32, InSet>>,
     born: AtomicU64,
 }
@@ -227,6 +234,68 @@ pub fn resolve(items: &[Item], container_len: usize) -> Result<Plan, String> {
         entries.push(PlanEntry { rel: resolved, size: it.s, dir: it.d });
     }
     Ok(Plan { entries, total, top })
+}
+
+/// Is `name` one of the folder names we create for received sets (`Clipboard`, `Clipboard (2)`)?
+fn is_our_container_name(name: &str) -> bool {
+    match name.strip_prefix("Clipboard") {
+        Some("") => true,
+        Some(rest) => rest
+            .strip_prefix(" (")
+            .and_then(|r| r.strip_suffix(')'))
+            .map(|n| !n.is_empty() && n.len() <= 6 && n.bytes().all(|b| b.is_ascii_digit()))
+            .unwrap_or(false),
+        None => false,
+    }
+}
+
+/// Startup cleanup: deletes `Clipboard*` folders directly inside `Downloads\ZakiLink` that we created
+/// (exact naming) and nobody touched for `max_age`. Never follows links. Returns how many were removed.
+pub fn sweep_old(zl: &Path, max_age: Duration) -> usize {
+    let Ok(rd) = fs::read_dir(zl) else { return 0 };
+    let mut removed = 0;
+    for e in rd.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if !is_our_container_name(&name) {
+            continue;
+        }
+        let path = e.path();
+        let Ok(md) = fs::symlink_metadata(&path) else { continue };
+        const REPARSE_POINT: u32 = 0x400;
+        if !md.is_dir() || md.file_type().is_symlink() || attrs(&md) & REPARSE_POINT != 0 {
+            continue;
+        }
+        let stamp = [md.modified().ok(), md.created().ok()].into_iter().flatten().max();
+        let old = stamp.and_then(|t| t.elapsed().ok()).map(|age| age >= max_age).unwrap_or(false);
+        if old && fs::remove_dir_all(&path).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
+}
+
+/// Free bytes on the volume that holds `dir` (None when it cannot be asked).
+#[cfg(windows)]
+pub fn free_space(dir: &Path) -> Option<u64> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::core::PCWSTR;
+    use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    let wide: Vec<u16> = dir.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+    let mut avail = 0u64;
+    unsafe { GetDiskFreeSpaceExW(PCWSTR(wide.as_ptr()), Some(&mut avail), None, None).ok()? };
+    Some(avail)
+}
+#[cfg(not(windows))]
+pub fn free_space(_dir: &Path) -> Option<u64> {
+    None
+}
+
+/// Err("space") unless `dir`'s volume keeps `need` bytes plus the safety margin free.
+pub fn check_space(dir: &Path, need: u64) -> Result<(), String> {
+    match free_space(dir) {
+        Some(free) if free < need.saturating_add(MIN_FREE_MARGIN) => Err("space".into()),
+        _ => Ok(()),
+    }
 }
 
 /// Deletes a container we created. Refuses anything that is not a direct child of `Downloads\ZakiLink`.
@@ -395,27 +464,39 @@ impl FileSets {
         if roots.is_empty() {
             return Err("none".into());
         }
-        let w = walk(roots, lim)?;
+        if self.walking.swap(true, Ordering::AcqRel) {
+            return Err("busy".into());
+        }
+        struct Reset<'a>(&'a AtomicBool);
+        impl Drop for Reset<'_> {
+            fn drop(&mut self) {
+                self.0.store(false, Ordering::Release);
+            }
+        }
+        let walked = {
+            let _reset = Reset(&self.walking);
+            walk(roots, lim)
+        };
+        let w = walked?;
         let mut out = self.out.lock().unwrap();
         while out.len() >= MAX_OUT {
-            let Some(oldest) = out.iter().min_by_key(|(_, s)| s.born).map(|(k, _)| *k) else { break };
+            let Some(oldest) = out.iter().min_by_key(|(_, s)| s.0).map(|(k, _)| *k) else { break };
             out.remove(&oldest);
         }
         let n_files = w.files.len();
-        out.insert(id, OutSet { born: self.born.fetch_add(1, Ordering::Relaxed), files: w.files, idx: 0, off: 0, cur: None });
+        let born = self.born.fetch_add(1, Ordering::Relaxed);
+        out.insert(id, (born, Arc::new(Mutex::new(OutSet { files: w.files, idx: 0, off: 0, cur: None }))));
         Ok(Snapshot { items: w.items, total: w.total, top: w.top, files: n_files, skipped: w.skipped })
     }
 
     /// Sender: the next `len` bytes of the concatenated stream (filling across file boundaries).
     /// Any inconsistency (a file shrank, vanished, is locked) drops the set and returns Err.
     pub fn read(&self, id: u32, len: usize) -> Result<Vec<u8>, String> {
-        let mut map = self.out.lock().unwrap();
-        let res = {
-            let set = map.get_mut(&id).ok_or("unknown set")?;
-            Self::read_inner(set, len)
-        };
+        // the registry lock is only held to find the set; the disk reads happen under the set's own lock
+        let set = self.out.lock().unwrap().get(&id).map(|e| e.1.clone()).ok_or("unknown set")?;
+        let res = Self::read_inner(&mut set.lock().unwrap(), len);
         if res.is_err() {
-            map.remove(&id);
+            self.out.lock().unwrap().remove(&id);
         }
         res
     }
@@ -475,6 +556,7 @@ impl FileSets {
         fs::create_dir_all(&zl).map_err(|e| e.to_string())?;
         let container = unique_path(&zl, "Clipboard");
         let plan = resolve(items, container.to_string_lossy().chars().count())?;
+        check_space(&zl, plan.total)?;
         fs::create_dir(&container).map_err(|e| e.to_string())?;
         let built = Self::build_container(&container, &plan);
         let files = match built {
@@ -567,7 +649,9 @@ impl FileSets {
     }
 
     /// Receiver: all bytes arrived. Optionally puts the container's top-level entries on the clipboard.
-    pub fn finish(&self, id: u32, set_clip: bool) -> Result<Finished, String> {
+    /// `expect_seq` = the clipboard sequence number seen when the transfer was accepted: the clipboard is
+    /// only overwritten if it is still that (the user copied nothing since). None = never touch it.
+    pub fn finish(&self, id: u32, expect_seq: Option<u32>) -> Result<Finished, String> {
         let set = self.inc.lock().unwrap().remove(&id).ok_or("unknown set")?;
         if set.written != set.total {
             drop(set.cur);
@@ -575,7 +659,10 @@ impl FileSets {
             return Err("incomplete".into());
         }
         drop(set.cur);
-        let seq = if set_clip { Some(clipboard::set_files(&set.top)).filter(|s| *s != 0) } else { None };
+        let seq = match expect_seq {
+            Some(e) if clipboard::current_seq() == e => Some(clipboard::set_files(&set.top)).filter(|s| *s != 0),
+            _ => None,
+        };
         Ok(Finished { path: set.container.to_string_lossy().into_owned(), seq })
     }
 
@@ -830,7 +917,7 @@ mod tests {
         assert!(container.join("مجلد/empty").is_dir());
         assert_eq!(fs::metadata(container.join("مجلد/zero.dat")).unwrap().len(), 0);
         pump(&sets, 1, 2, snap.total).unwrap();
-        let fin = sets.finish(2, false).unwrap();
+        let fin = sets.finish(2, None).unwrap();
         assert_eq!(fin.seq, None);
         assert_eq!(PathBuf::from(&fin.path), container);
         // byte-for-byte, including structure
@@ -899,7 +986,7 @@ mod tests {
         // finish before everything arrived: incomplete
         let shown = sets.open(&dl, 2, &[it("a.bin", 10)]).unwrap();
         sets.write(2, &[1; 4]).unwrap();
-        assert_eq!(sets.finish(2, false).err().unwrap(), "incomplete");
+        assert_eq!(sets.finish(2, None).err().unwrap(), "incomplete");
         assert!(!Path::new(&shown).exists());
         // a hostile manifest creates nothing
         let before = fs::read_dir(&zl).map(|r| r.count()).unwrap_or(0);
@@ -916,7 +1003,7 @@ mod tests {
         sets.cancel(11);
         // empty-only manifest (folders and 0-byte files) finishes with no data
         let shown = sets.open(&dl, 13, &[dir("only"), it("only/z", 0)]).unwrap();
-        let fin = sets.finish(13, false).unwrap();
+        let fin = sets.finish(13, None).unwrap();
         assert_eq!(fin.path, shown);
         assert!(Path::new(&shown).join("only/z").exists());
         // remove_container refuses anything outside ZakiLink
@@ -924,6 +1011,48 @@ mod tests {
         fs::create_dir_all(&outside).unwrap();
         remove_container(&outside, &zl);
         assert!(outside.exists());
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn sweep_deletes_only_our_old_folders() {
+        let d = scratch("sweep");
+        for n in ["Clipboard", "Clipboard (2)", "Clipboard (12)", "Clipboard backup", "Clipboard (x)", "Clipboard ()", "Mine"] {
+            fs::create_dir_all(d.join(n).join("sub")).unwrap();
+            fs::write(d.join(n).join("sub/f.txt"), b"x").unwrap();
+        }
+        fs::write(d.join("Clipboard (3)"), b"a plain file with our name").unwrap();
+        // young folders survive
+        assert_eq!(sweep_old(&d, Duration::from_secs(3600)), 0);
+        // old ones: only exact `Clipboard` / `Clipboard (n)` directories go
+        assert_eq!(sweep_old(&d, Duration::ZERO), 3);
+        for gone in ["Clipboard", "Clipboard (2)", "Clipboard (12)"] {
+            assert!(!d.join(gone).exists(), "{gone} should be removed");
+        }
+        for kept in ["Clipboard backup", "Clipboard (x)", "Clipboard ()", "Mine", "Clipboard (3)"] {
+            assert!(d.join(kept).exists(), "{kept} must stay");
+        }
+        assert_eq!(sweep_old(&d.join("missing"), Duration::ZERO), 0);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn space_check_and_walk_guard() {
+        let d = scratch("space");
+        assert!(check_space(&d, 1).is_ok());
+        #[cfg(windows)]
+        {
+            assert!(free_space(&d).is_some());
+            assert_eq!(check_space(&d, u64::MAX / 2).err().unwrap(), "space");
+        }
+        // a second snapshot while one is walking is refused instead of piling up threads
+        fs::write(d.join("f.txt"), b"x").unwrap();
+        let sets = FileSets::default();
+        sets.walking.store(true, Ordering::SeqCst);
+        assert_eq!(sets.snapshot_paths(1, &[d.join("f.txt")], &Limits::default()).err().unwrap(), "busy");
+        sets.walking.store(false, Ordering::SeqCst);
+        sets.snapshot_paths(1, &[d.join("f.txt")], &Limits::default()).unwrap();
+        assert!(!sets.walking.load(Ordering::SeqCst), "the flag is released after a walk");
         let _ = fs::remove_dir_all(&d);
     }
 

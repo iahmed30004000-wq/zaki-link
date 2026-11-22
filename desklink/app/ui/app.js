@@ -82,7 +82,7 @@ const S = {
   id: store.get('id'), key: store.get('key'), pw: store.get('pw'),
   server: store.get('server', DEFAULT_SERVER),
   rotate: store.get('rotate', true), unattended: store.get('unattended', false), clipSync: store.get('clipsync', true),
-  clipFiles: store.get('clipfiles', true),
+  clipFiles: store.get('clipfiles', false),   // opt-in: every Explorer Ctrl+C would otherwise be offered to the peer
   deviceName: 'PC',
   role: null,            // null | 'host' | 'viewer' (all sessions of a device have the same role)
   sessions: new Map(),   // peer id -> session (see addSession)
@@ -1022,6 +1022,20 @@ function transferItem(tr) {
   const s = S.sessions.get(tr.peer);
   const who = S.role === 'host' && s ? ` · ${s.name || fmtId(s.id)}` : '';
   li.querySelector('.name').textContent = `${tr.name} (${fmtSize(tr.size)})${who}`;
+  if (tr.preview) {   // an incoming copied-files offer: what is in it, and a warning if it can run programs
+    const names = document.createElement('div');
+    names.className = 'cf-names';
+    names.dir = 'auto';
+    names.textContent = tr.preview.names.join(' ، ') + (tr.preview.more > 0 ? ' ' + t('cf_more', { n: tr.preview.more }) : '');
+    li.querySelector('.name').after(names);
+    if (tr.preview.danger) {
+      const warn = document.createElement('div');
+      warn.className = 'cf-warn';
+      warn.setAttribute('role', 'alert');
+      warn.textContent = t('cf_danger');
+      names.after(warn);
+    }
+  }
   const list = $('#transfers');
   list.prepend(li);
   while (list.children.length > 40) list.lastElementChild.remove(); // bounded history
@@ -1128,14 +1142,47 @@ function cleanSetItems(items, size) {
   }
   return sum === size && sum <= MAX_FILE ? out : null;
 }
+const DANGEROUS_EXT = new Set(['exe', 'scr', 'lnk', 'scf', 'library-ms', 'bat', 'cmd', 'ps1', 'vbs', 'js', 'msi', 'com', 'hta', 'reg', 'url',
+  'jse', 'vbe', 'wsf', 'wsh', 'jar', 'pif', 'cpl']);
+const BIDI_CTRL = /[‎‏؜‪-‮⁦-⁩]/g;   // direction overrides can disguise an extension
+function dangerousName(p) {
+  const base = p.split(/[\\/]/).pop().replace(/[. ]+$/, '').toLowerCase();   // Windows ignores trailing dots and spaces
+  const dot = base.lastIndexOf('.');
+  return dot >= 0 && DANGEROUS_EXT.has(base.slice(dot + 1));
+}
+// up to 5 top-level names for the accept card, and whether any entry (at any depth) can run programs
+function previewSet(items) {
+  const top = [];
+  let danger = false;
+  for (const it of items) {
+    if (!it.d && dangerousName(it.p)) danger = true;
+    if (!/[\\/]/.test(it.p)) top.push(it.p.replace(BIDI_CTRL, '').slice(0, 60));
+  }
+  return { names: top.slice(0, 5), more: top.length - 5, danger };
+}
+// Unanswered incoming set offers each hold a manifest (up to 2000 entries): few per peer, and a global cap
+const PENDING_SET_PER_PEER = 3, PENDING_SET_TOTAL = 6, PENDING_SET_ITEMS = 4000;
+function trimPendingSets(peer, incoming) {
+  const pending = () => [...transfers.values()].filter((x) => x.set && x.dir === 'in' && !x.accepting && !x.accepted && !x.finished);
+  for (;;) {
+    const all = pending();
+    const mine = all.filter((x) => x.peer === peer);
+    const items = all.reduce((n, x) => n + (x.items?.length ?? 0), incoming);
+    const victim = mine.length >= PENDING_SET_PER_PEER ? mine[0]
+      : (all.length >= PENDING_SET_TOTAL || items > PENDING_SET_ITEMS) ? all[0] : null;
+    if (!victim) return;
+    cancelTransfer(victim, true);   // the oldest unanswered offer is dropped (the sender is told)
+  }
+}
 function onSetOffer(s, tid, size, m) {
   const peer = s.id;
   const refuse = () => send({ t: 'file', to: peer, op: 'cancel', tid });
   const items = m.set === 2 ? cleanSetItems(m.items, size) : null;
   // same gates as the clipboard text/image sync: switched on here and the peer is the one I share the clipboard with
   if (!items || !S.clipSync || !S.clipFiles || clipPeer()?.id !== peer) return refuse();
+  trimPendingSets(peer, items.length);
   const name = t('cf_name', { n: items.length });
-  const tr = { tid, peer, dir: 'in', name, size, done: 0, queue: Promise.resolve(), set: true, items };
+  const tr = { tid, peer, dir: 'in', name, size, done: 0, queue: Promise.resolve(), set: true, items, preview: previewSet(items) };
   transfers.set(tid, tr);
   transferItem(tr);
   setTransferState(tr, 'file_waiting', { offer: true });
@@ -1150,17 +1197,42 @@ function discardIncoming(tr) {
 }
 
 async function acceptFile(tr) {
+  if (tr.accepting || tr.accepted || tr.finished) return;   // a double click must not open the same set twice
+  tr.accepting = true;
+  for (const b of tr.li?.querySelectorAll('.act .primary') ?? []) b.disabled = true;
+  let opened = false;
   try {
     if (tr.set) {
       tr.savedPath = await invoke('fileset_open', { id: tr.tid, items: tr.items });
-      tr.clipSeq = clip.seq;      // if the clipboard changes meanwhile, it is not overwritten at the end
+      opened = true;
+      // the clipboard is only overwritten at the end if the native sequence number is still this one
+      tr.clipSeq = await invoke('clip_seq');
     } else {
       tr.savedPath = await invoke('file_open_write', { id: tr.tid, name: tr.name, size: tr.size });
+      opened = true;
     }
-  } catch (e) { setTransferState(tr, 'file_failed'); return send({ t: 'file', to: tr.peer, op: 'cancel', tid: tr.tid }); }
+  } catch (e) {
+    if (opened) await closeOpened(tr);
+    if (!tr.finished) {
+      tr.finished = true; transfers.delete(tr.tid); tr.items = null; tr.queue = null;
+      setTransferState(tr, 'file_failed');
+      send({ t: 'file', to: tr.peer, op: 'cancel', tid: tr.tid });
+      toast(String(e) === 'space' ? t('cf_no_space') : t(tr.set ? 'cf_failed' : 'file_failed'), true);
+    }
+    return;
+  }
+  tr.items = null;   // the manifest is not needed any more
+  if (tr.finished || transfers.get(tr.tid) !== tr) {   // cancelled while the set was being opened: nothing stays behind
+    await closeOpened(tr);
+    return;
+  }
   tr.accepted = true;
   setTransferState(tr, 'file_receiving');
   send(tr.set ? { t: 'file', to: tr.peer, op: 'accept', tid: tr.tid, set: 2 } : { t: 'file', to: tr.peer, op: 'accept', tid: tr.tid });
+}
+// closes and deletes what acceptFile opened (the transfer ended before it could start)
+function closeOpened(tr) {
+  return (tr.set ? invoke('fileset_cancel', { id: tr.tid }) : invoke('file_close', { id: tr.tid, complete: false })).catch(() => {});
 }
 function onFileChunk(buf, from) {
   if (buf.byteLength < 9) return;
@@ -1181,12 +1253,16 @@ function onFileChunk(buf, from) {
 async function finishSet(tr) {
   try {
     if (tr.done !== tr.size) throw new Error('incomplete');
-    // never overwrite what the user copied meanwhile, nor hand the clipboard to a peer I no longer share it with
-    const setClip = S.clipSync && S.clipFiles && clipPeer()?.id === tr.peer && clip.seq === tr.clipSeq;
-    const r = await invoke('fileset_finish', { id: tr.tid, setClip });
+    // never overwrite what the user copied meanwhile (the native side compares the live clipboard sequence
+    // number with the one noted at accept time), nor hand the clipboard to a peer I no longer share it with
+    const setClip = S.clipSync && S.clipFiles && clipPeer()?.id === tr.peer && Number.isInteger(tr.clipSeq);
+    const r = await invoke('fileset_finish', { id: tr.tid, expectSeq: setClip ? tr.clipSeq : null });
     tr.done = tr.size;
     if (r.seq) { clip.seq = r.seq; clip.last = ''; setTransferState(tr, 'cf_clip_ready', { path: r.path }); toast(t('cf_clip_ready')); }
-    else { setTransferState(tr, 'cf_saved_noclip', { path: r.path }); toast(t('cf_saved_noclip')); }
+    else {
+      setTransferState(tr, 'cf_saved_noclip', { path: r.path });
+      toast(t(setClip ? 'cf_saved_clipchanged' : 'cf_saved_noclip'));   // setClip but no seq: the user copied something since
+    }
   } catch {
     invoke('fileset_cancel', { id: tr.tid }).catch(() => {});
     setTransferState(tr, 'file_failed');
@@ -1252,7 +1328,7 @@ function cancelTransfer(tr, notify) {
   if (tr.dir === 'out' && tr.set) invoke('fileset_release', { id: tr.tid }).catch(() => {});
   setTransferState(tr, 'file_canceled');
   transfers.delete(tr.tid);
-  tr.file = null; tr.queue = null;
+  tr.file = null; tr.queue = null; tr.items = null;
 }
 // A dropped link may have lost chunks: unfinished transfers are failed (and partial files removed).
 // With a peer id only that peer's transfers are failed (its session ended or its link dropped).
@@ -1265,7 +1341,7 @@ function failLiveTransfers(peer) {
     discardIncoming(tr);
     if (tr.dir === 'out' && tr.set) invoke('fileset_release', { id: tr.tid }).catch(() => {});
     if (tr.li?.isConnected) setTransferState(tr, 'file_failed');
-    tr.file = null; tr.queue = null;
+    tr.file = null; tr.queue = null; tr.items = null;
   }
 }
 
@@ -1439,6 +1515,14 @@ async function clipTick() {
 setInterval(clipTick, 700);
 // ---- files copied in Explorer: one offer (with a manifest) -> the peer accepts -> bytes stream through the file-transfer code ----
 let clipFilesBusy = false, clipFilesAgain = false;
+const CF_SNAPSHOT_TIMEOUT = 5000;
+const TIMED_OUT = Symbol('timeout');
+function withTimeout(promise, ms) {
+  return new Promise((resolve, reject) => {
+    const h = setTimeout(() => reject(TIMED_OUT), ms);
+    promise.then((v) => { clearTimeout(h); resolve(v); }, (e) => { clearTimeout(h); reject(e); });
+  });
+}
 const CF_ERRORS = { big: 'cf_too_big', many: 'cf_too_many', long: 'cf_path_long', busy: 'cf_busy' };   // 'none' = nothing usable: silent
 async function clipSendFiles() {
   if (clipFilesBusy) { clipFilesAgain = true; return; }   // a second copy while the first is being read: handled right after
@@ -1447,17 +1531,23 @@ async function clipSendFiles() {
   try {
     const peer = clipPeer();
     if (!peer || !peer.perms.files || S.linkDown || S.ws?.readyState !== WebSocket.OPEN) return;
-    // a newer copy replaces this peer's older offer that nobody has answered yet
-    for (const old of [...transfers.values()]) {
-      if (old.set && old.dir === 'out' && old.peer === peer.id && old.state === 'file_waiting') cancelTransfer(old, true);
-    }
     tid = newTid();
-    try { snap = await invoke('fileset_snapshot', { id: tid }); }
-    catch (e) { const k = CF_ERRORS[String(e)]; if (k) toast(t(k), true); return; }
+    // the native walk can hang on a dead network share: give up after a hard limit so this never stays busy forever
+    const job = invoke('fileset_snapshot', { id: tid });
+    try { snap = await withTimeout(job, CF_SNAPSHOT_TIMEOUT); }
+    catch (e) {
+      if (e === TIMED_OUT) { toast(t('cf_busy'), true); job.then(() => invoke('fileset_release', { id: tid })).catch(() => {}); }   // free the set if it finishes later
+      else { const k = CF_ERRORS[String(e)]; if (k) toast(t(k), true); }
+      return;
+    }
     if (snap.skipped > 0) toast(t('cf_skipped', { n: snap.skipped }));
     const live = clipPeer();
     if (!live || live.id !== peer.id || S.linkDown || S.ws?.readyState !== WebSocket.OPEN) return;
     if (new TextEncoder().encode(JSON.stringify(snap.items)).length > 1_500_000) { toast(t('cf_too_many'), true); return; }
+    // only now (the new copy was read successfully) the older offer nobody has answered yet is replaced
+    for (const old of [...transfers.values()]) {
+      if (old.set && old.dir === 'out' && old.peer === peer.id && old.state === 'file_waiting') cancelTransfer(old, true);
+    }
     const tr = { tid, peer: peer.id, dir: 'out', set: true, name: t('cf_name', { n: snap.items.length }), size: snap.total, done: 0, cancelled: false };
     transfers.set(tid, tr);
     transferItem(tr);
