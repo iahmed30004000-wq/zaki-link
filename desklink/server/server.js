@@ -18,7 +18,11 @@
 //   text frames   : JSON  { t: <type>, to: <id>, ... }   -> forwarded with `from`
 //   binary frames : [u32 BE peerId][u8 kind][payload]    -> peerId is rewritten
 //                   to the sender's id before forwarding
-//                   kind 1 = video frame, 2 = file chunk
+//                   kind 1 = video frame (JPEG), 2 = file chunk, 3 = audio (Opus),
+//                   4 = clipboard image, 5 = video frame (H.264, flags byte bit0 = key frame)
+//   rtc signaling : {t:'rtc', op:'offer'|'answer'|'ice'|'end', ...} is forwarded like any other
+//                   text message once the session is active (size + rate limited here). The
+//                   relay never looks inside: P2P (WebRTC data channels) is negotiated end to end.
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -38,6 +42,31 @@ const DRAINED_BUFFER = 128 * 1024;                              // ...and ask fo
 const MAX_AUDIO_BUFFER = 256 * 1024;
 const MAX_CLIENTS = Number(process.env.MAX_CLIENTS || 20_000);
 const MAX_PENDING_PER_VIEWER = 5;
+const MAX_RTC_BYTES = 16 * 1024;                                // an SDP/ICE signaling message is a few KB at most
+const RTC_RATE = 60;                                            // rtc messages per session and sender per 10 s
+const RTC_WINDOW_MS = 10_000;
+
+// Optional STUN/TURN list pushed to clients in `registered` (env ICE_SERVERS = JSON array of RTCIceServer).
+// Default: none, so nothing contacts a third party unless the operator configures it.
+function parseIceServers(raw) {
+  if (!raw) return [];
+  try {
+    const v = JSON.parse(raw);
+    if (!Array.isArray(v)) return [];
+    const out = [];
+    for (const e of v.slice(0, 8)) {
+      if (!e || typeof e !== 'object') continue;
+      const urls = (Array.isArray(e.urls) ? e.urls : [e.urls]).filter((u) => typeof u === 'string' && /^(stun|stuns|turn|turns):[^\s]{1,200}$/i.test(u)).slice(0, 4);
+      if (!urls.length) continue;
+      const item = { urls };
+      if (typeof e.username === 'string' && e.username.length <= 256) item.username = e.username;
+      if (typeof e.credential === 'string' && e.credential.length <= 256) item.credential = e.credential;
+      out.push(item);
+    }
+    return out;
+  } catch { return []; }
+}
+const ICE_SERVERS = parseIceServers(process.env.ICE_SERVERS);
 
 // Text message types a peer may send while a session is still pending.
 const PENDING_FROM_VIEWER = new Set(['auth']);
@@ -148,7 +177,20 @@ function handleText(ws, raw) {
       return endSession(s, 'rejected', false);
     }
   }
+  if (m.t === 'rtc' && !rtcAllowed(ws, s, raw)) return;
   forward(ws, to, m);
+}
+
+// P2P signaling is small and rare: drop oversized messages and anything beyond a modest rate.
+function rtcAllowed(ws, s, raw) {
+  if (raw.length > MAX_RTC_BYTES) return false;
+  const now = Date.now();
+  const bucket = (s.rtcTimes ||= new Map());
+  const list = (bucket.get(ws.id) || []).filter((x) => now - x < RTC_WINDOW_MS);
+  if (list.length >= RTC_RATE) { bucket.set(ws.id, list); return false; }
+  list.push(now);
+  bucket.set(ws.id, list);
+  return true;
 }
 
 function forward(ws, to, m) {
@@ -188,7 +230,7 @@ function register(ws, m) {
       if (s.down.size === 0) { clearTimeout(s.timer); s.timer = null; }
     }
   }
-  sendJson(ws, { t: 'registered', id, sessions: live });
+  sendJson(ws, ICE_SERVERS.length ? { t: 'registered', id, sessions: live, ice: ICE_SERVERS } : { t: 'registered', id, sessions: live });
 }
 
 function connect(ws, m) {
@@ -206,7 +248,7 @@ function connect(ws, m) {
   const pending = sessionsOf(ws.id).filter((s) => s.viewer === ws.id && !s.active);
   if (pending.length >= MAX_PENDING_PER_VIEWER) return sendJson(ws, { t: 'error', code: 'rate_limited' });
 
-  const s = { viewer: ws.id, host: to, active: false, down: new Set(), timer: null, stale: false };
+  const s = { viewer: ws.id, host: to, active: false, down: new Set(), timer: null, stale: false, waitKey: false, rtcTimes: null };
   s.timer = setTimeout(() => { if (!s.active) endSession(s, 'timeout'); }, PENDING_MS);
   sessions.set(sKey(ws.id, to), s);
   sendJson(host, { t: 'incoming', from: ws.id });
@@ -221,6 +263,16 @@ function handleBinary(ws, data) {
   if (!peer || peer.readyState !== peer.OPEN) return;
   // Video is lossy by design: if the viewer can't keep up, drop instead of queueing.
   if (data[4] === 1 && peer.bufferedAmount > MAX_VIDEO_BUFFER) { s.stale = true; return; }
+  // H.264 (kind 5) is lossy too, but a dropped P-frame corrupts the picture until the next key
+  // frame: after any drop, skip everything that is not a key frame (flags bit0) and ask for an IDR
+  // through the same stale -> ctrl refresh path JPEG uses.
+  if (data[4] === 5) {
+    if (data.length < 10) return;
+    const key = (data[5] & 1) === 1;
+    if (peer.bufferedAmount > MAX_VIDEO_BUFFER) { s.stale = true; s.waitKey = true; return; }
+    if (s.waitKey && !key) return;
+    if (key) s.waitKey = false;
+  }
   // Audio is real-time too: a backed-up viewer skips sound instead of hearing it seconds late.
   if (data[4] === 3 && peer.bufferedAmount > MAX_AUDIO_BUFFER) return;
   data.writeUInt32BE(ws.id, 0);

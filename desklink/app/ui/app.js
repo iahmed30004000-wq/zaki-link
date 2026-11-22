@@ -81,6 +81,10 @@ const S = {
   id: store.get('id'), key: store.get('key'), pw: store.get('pw'),
   server: store.get('server', DEFAULT_SERVER),
   rotate: store.get('rotate', true), unattended: store.get('unattended', false), clipSync: store.get('clipsync', true),
+  direct: store.get('direct', false),   // opt-in: peer-to-peer data channel next to the relay (default OFF)
+  h264: store.get('h264', false),       // opt-in: H.264 instead of per-frame JPEG when this PC is shared (default OFF)
+  ice: [],                              // STUN/TURN list pushed by the relay in `registered` (default none)
+  vdecOk: false, h264Sup: null, codecApplied: 0,
   deviceName: 'PC',
   role: null,            // null | 'host' | 'viewer' (all sessions of a device have the same role)
   sessions: new Map(),   // peer id -> session (see addSession)
@@ -110,6 +114,20 @@ function sendBin(kind, payload, peer) {
   out[4] = kind;
   out.set(payload, 5);
   S.ws.send(out);
+}
+
+/* ---- capabilities + direct (P2P) routing ----
+ * caps ride as extra fields in accept/hello/caps messages; a 0.4.0 peer ignores them, which is
+ * exactly "no h264, no direct". */
+const rtcSupported = () => typeof window.ZLDirect === 'function' && window.ZLDirect.supported();
+const myCaps = () => ({ v: 1, h264: S.vdecOk, rtc: rtcSupported() && S.direct });
+const normCaps = (c) => ({ h264: !!c && c.h264 === true, rtc: !!c && c.rtc === true });
+const CTL_TYPES = new Set(['input', 'ctrl', 'cursors']);
+// input / ctrl / cursors take the direct channel when it is open (never both paths); everything else,
+// and every fallback, goes over the relay.
+function sendTo(s, obj) {
+  if (CTL_TYPES.has(obj.t) && s.rtc?.sendCtl(obj)) return;
+  send({ ...obj, to: s.id });
 }
 
 function connectWs() {
@@ -163,6 +181,7 @@ function onLinkDown() {
   if (S.linkDown) return;
   S.linkDown = true;
   failLiveTransfers();
+  for (const x of S.sessions.values()) closeDirect(x, false);   // signaling is gone: the next restore starts a fresh attempt
   if (S.role === 'host') invoke('release_all_input').catch(() => {});
   renderLink();
   clearTimeout(S.downTimer);
@@ -180,7 +199,7 @@ function refreshStream() {
   if (S.role === 'host') { invoke('release_all_input').catch(() => {}); invoke('request_frame').catch(() => {}); broadcastRoster(); }
   else if (S.role === 'viewer') {
     applyCfgAll();
-    for (const s of S.sessions.values()) send({ t: 'ctrl', to: s.id, op: 'refresh' });
+    for (const s of S.sessions.values()) { sendTo(s, { t: 'ctrl', op: 'refresh' }); maybeStartDirect(s); }
   }
 }
 function onPeerState(m) {
@@ -189,7 +208,7 @@ function onPeerState(m) {
   const down = m.state === 'down';
   if (down === s.peerDown) return;
   s.peerDown = down;
-  if (S.role === 'host') hostAudioSync();
+  if (S.role === 'host') { hostAudioSync(); applyHostCfg(); }
   if (down) {
     failLiveTransfers(s.id);
     if (S.controller === s.id) { S.controller = null; invoke('release_all_input').catch(() => {}); }
@@ -197,11 +216,12 @@ function onPeerState(m) {
   renderLink(); renderHostPeers();
   if (!down) {
     if (S.role === 'host') { invoke('request_frame').catch(() => {}); broadcastRoster(); }
-    else { sendCfg(s, s.id === S.active && S.view === 'session' ? undefined : BACKGROUND_FPS); send({ t: 'ctrl', to: s.id, op: 'refresh' }); }
+    else { sendCfg(s, s.id === S.active && S.view === 'session' ? undefined : BACKGROUND_FPS); sendTo(s, { t: 'ctrl', op: 'refresh' }); }
   }
 }
 function onRegistered(m) {
   S.reconnectDelay = 1000; setWsState('on'); startPing();
+  S.ice = Array.isArray(m.ice) ? m.ice.filter((e) => e && typeof e === 'object' && e.urls).slice(0, 4) : [];
   if (S.sessions.size) {
     const live = new Set(Array.isArray(m.sessions) ? m.sessions : []);
     let first = true;
@@ -239,6 +259,8 @@ function onText(m) {
     case 'cursors': onCursors(m); break;
     case 'input': { const s = S.sessions.get(m.from); if (S.role === 'host' && s) onRemoteInput(m, s); break; }
     case 'ctrl': { const s = S.sessions.get(m.from); if (S.role === 'host' && s) onCtrl(m, s); break; }
+    case 'rtc': onRtc(m); break;
+    case 'caps': onCaps(m); break;
     case 'chat': onChat(m); break;
     case 'clip': onClip(m); break;
     case 'audio': onAudioMsg(m); break;
@@ -262,6 +284,7 @@ function onBinary(buf) {
   if (kind === 1 && s.role === 'viewer') onVideo(s, buf);
   else if (kind === 2) onFileChunk(buf, from);
   else if (kind === 3 && s.role === 'viewer') onAudioPacket(s, buf);
+  else if (kind === 5 && s.role === 'viewer') onH264(s, buf);
   else if (kind === 4) onClipImage(s, buf).catch(() => {});
 }
 
@@ -352,6 +375,7 @@ function onAccepted(m) {
   const screens = Array.isArray(m.screens) ? m.screens : [];
   const name = String(m.name ?? '').slice(0, 60);
   const s = addSession(m.from, 'viewer', { perms: { control: !!m.perms?.control, files: !!m.perms?.files }, screens, name });
+  s.caps = normCaps(m.caps);
   rememberRecent(m.from, name);
   const saved = contacts().find((c) => c.id === m.from);
   if (pend.save) {
@@ -360,9 +384,10 @@ function onAccepted(m) {
     (pend.savePw && pend.typedPw ? invoke('secret_protect', { text: pend.typedPw }).catch(() => null) : Promise.resolve(null))
       .then((pwe) => saveContact(m.from, nm, pwe));
   } else if (saved && pend.pwUsed) saveContact(m.from, saved.name || name, saved.pwe); // refresh order/name only
-  send({ t: 'hello', to: m.from, name: S.deviceName });
+  send({ t: 'hello', to: m.from, name: S.deviceName, caps: myCaps() });
   S.active = s.id;
   showView('session');
+  maybeStartDirect(s);
 }
 function onRejected(m) {
   const reasons = { bad_password: 'err_bad_password', busy: 'err_busy', locked: 'err_locked', denied: 'err_denied' };
@@ -446,7 +471,8 @@ async function acceptIncoming(from, perms) {
   if (S.role === 'viewer' || S.sessions.size >= MAX_VIEWERS) return send({ t: 'reject', to: from, reason: 'busy' }); // changed while we awaited
   const first = S.sessions.size === 0;   // decided after the await: two quick accepts must not start capture twice
   addSession(from, 'host', { perms, screens, name: '' });
-  send({ t: 'accept', to: from, perms, screens, name: S.deviceName });
+  send({ t: 'accept', to: from, perms, screens, name: S.deviceName, caps: myCaps() });
+  if (S.h264) probeH264().then(() => applyHostCfg());
   if (first) {
     const ch = new Channel();
     ch.onmessage = onHostFrame;
@@ -454,11 +480,13 @@ async function acceptIncoming(from, perms) {
     const primary = Math.max(0, screens.findIndex((s) => s.primary));
     S.hostMonitor = primary;
     try {
-      await invoke('start_capture', { cfg: { monitor: primary, fps: q.fps, quality: q.quality, scale: q.scale }, onFrame: ch });
+      S.codecApplied = hostCodec();
+      await invoke('start_capture', { cfg: { monitor: primary, fps: q.fps, quality: q.quality, scale: q.scale, codec: S.codecApplied }, onFrame: ch });
     } catch (e) { console.error(e); toast(t('err_capture'), true); }
     invoke('keep_awake', { on: true }).catch(() => {}); // the host PC must not sleep mid-session
     showView('session');
   } else {
+    applyHostCfg();                                      // a viewer we know nothing about yet: JPEG for everybody until its hello
     invoke('request_frame').catch(() => {});             // the newcomer needs a picture right away
     renderSessions(); renderActive();
   }
@@ -469,17 +497,26 @@ let dropped = false;
 function onHostFrame(ab) {
   // Frames are never queued: if the link is down or backed up the frame is dropped
   // (the stream catches up with the newest picture), so memory and lag stay bounded.
-  if (S.role !== 'host' || S.linkDown || S.ws?.readyState !== WebSocket.OPEN) { dropped = true; return; }
+  if (S.role !== 'host') { dropped = true; return; }
   if (!(ab instanceof ArrayBuffer)) ab = new Uint8Array(ab).buffer;
-  if (S.ws.bufferedAmount > 1_000_000 * Math.max(1, S.sessions.size)) { dropped = true; return; }
-  const targets = [...S.sessions.values()].filter((s) => !s.peerDown);
-  targets.forEach((s, i) => {
-    // every viewer needs its own copy: the peer id lives in the frame header
-    const buf = i === targets.length - 1 ? ab : ab.slice(0);
-    const dv = new DataView(buf);
-    dv.setUint32(0, s.id);
-    dv.setUint8(4, 1);
+  const head = new Uint8Array(ab, 0, Math.min(6, ab.byteLength));
+  const kind = head[4];                                  // Rust pre-fills it: 1 = JPEG, 5 = H.264
+  const key = kind !== 5 || (head[5] & 1) === 1;         // JPEG frames are all "key frames"
+  const relayOk = !S.linkDown && S.ws?.readyState === WebSocket.OPEN && S.ws.bufferedAmount <= 1_000_000 * Math.max(1, S.sessions.size);
+  const targets = [...S.sessions.values()].filter((s) => !s.peerDown && (kind !== 5 || s.caps?.h264));
+  const send1 = (s, buf) => {
+    new DataView(buf).setUint32(0, s.id);                // every viewer needs its own copy: the peer id lives in the frame header
+    if (s.rtc?.state === 'direct') return s.rtc.sendMedia(buf);   // whole frame or nothing (never also over the relay: the paths would reorder)
+    if (!relayOk) return false;
     S.ws.send(buf);
+    return true;
+  };
+  targets.forEach((s, i) => {
+    // after any drop an H.264 viewer cannot use P-frames until the next IDR: skip them (and ask for one)
+    if (s.needKey && !key) { dropped = true; return; }
+    const buf = i === targets.length - 1 ? ab : ab.slice(0);
+    if (send1(s, buf)) { if (key) s.needKey = false; }
+    else { dropped = true; if (kind === 5) s.needKey = true; }
   });
 }
 setInterval(() => {
@@ -532,7 +569,18 @@ function onCtrl(m, s) {
   else if (m.op === 'release') { if (S.controller === null || S.controller === s.id) invoke('release_all_input'); }
 }
 // one capture serves everybody: use the best settings any viewer asked for
+// H.264 only when the host turned it on, this PC can encode it, and EVERY live viewer can decode it.
+function hostCodec() {
+  if (!S.h264 || S.h264Sup !== true || S.role !== 'host') return 0;
+  const live = [...S.sessions.values()].filter((x) => !x.peerDown);
+  return live.length && live.every((x) => x.caps?.h264) ? 1 : 0;
+}
+async function probeH264() {
+  if (S.h264Sup === null) { try { S.h264Sup = !!(await invoke('h264_supported')); } catch { S.h264Sup = false; } }
+  return S.h264Sup;
+}
 function applyHostCfg() {
+  const codec = hostCodec();
   let fps = 1, quality = 10, scale = 0.25, any = false;
   for (const x of S.sessions.values()) {
     if (!x.cfg) continue;
@@ -541,13 +589,13 @@ function applyHostCfg() {
   }
   if (!any) {
     // nobody has asked for anything (yet, or any more): go back to the defaults only if a viewer had changed them
-    if (!S.cfgApplied) return;
-    S.cfgApplied = false;
+    if (!S.cfgApplied && codec === S.codecApplied) return;
+    S.cfgApplied = false; S.codecApplied = codec;
     const q = QUALITY.balanced;
-    return void invoke('set_capture', { cfg: { monitor: S.hostMonitor, fps: q.fps, quality: q.quality, scale: q.scale } }).catch(() => {});
+    return void invoke('set_capture', { cfg: { monitor: S.hostMonitor, fps: q.fps, quality: q.quality, scale: q.scale, codec } }).catch(() => {});
   }
-  S.cfgApplied = true;
-  invoke('set_capture', { cfg: { monitor: S.hostMonitor, fps, quality, scale } }).catch(() => {});
+  S.cfgApplied = true; S.codecApplied = codec;
+  invoke('set_capture', { cfg: { monitor: S.hostMonitor, fps, quality, scale, codec } }).catch(() => {});
 }
 
 /* host <-> viewers: who is here, where everybody points */
@@ -555,7 +603,9 @@ function onHello(m) {
   const s = S.sessions.get(m.from);
   if (!s || S.role !== 'host') return;
   s.name = String(m.name ?? '').slice(0, 60);
+  s.caps = normCaps(m.caps);
   renderHostPeers(); renderSessionBar(); broadcastRoster();
+  applyHostCfg();
 }
 function broadcastRoster() {
   if (S.role !== 'host') return;
@@ -578,7 +628,7 @@ function broadcastCursors() {
   const withCursor = [...S.sessions.values()].filter((x) => x.cursor && !x.peerDown);
   for (const s of S.sessions.values()) {
     const others = withCursor.filter((o) => o.id !== s.id).map((o) => ({ id: o.id, x: o.cursor.x, y: o.cursor.y }));
-    send({ t: 'cursors', to: s.id, ctl: S.controller, list: others });
+    sendTo(s, { t: 'cursors', ctl: S.controller, list: others });
   }
 }
 setInterval(() => { // the driver went idle: free the mouse
@@ -631,6 +681,79 @@ function renderGhosts(s) {
   for (const [id, el] of s.ghosts) if (!seen.has(id)) { el.remove(); s.ghosts.delete(id); }
 }
 
+/* ------------------------------------------------------------------ direct (P2P) */
+// One RTCPeerConnection per session, opt-in on BOTH sides (Settings), negotiated through the relay.
+// Anything that goes wrong silently leaves the session on the relay.
+function makeDirect(s, role) {
+  return new window.ZLDirect({
+    role,
+    iceServers: S.ice,
+    signal: (o) => send({ t: 'rtc', to: s.id, ...o }),
+    onCtlMessage: (m) => onPeerCtl(s, m),
+    onMediaMessage: (buf) => onPeerMedia(s, buf),
+    onState: (st, prev) => onRouteChange(s, st, prev),
+    canRetry: () => S.direct && S.sessions.get(s.id) === s && !S.linkDown && S.ws?.readyState === WebSocket.OPEN,
+  });
+}
+function maybeStartDirect(s) {
+  if (!s || s.role !== 'viewer' || s.rtc || !S.direct || !rtcSupported() || !s.caps?.rtc || S.linkDown || S.sessions.get(s.id) !== s) return;
+  s.rtc = makeDirect(s, 'viewer');
+  s.rtc.start();
+}
+function closeDirect(s, notify) {
+  const d = s.rtc;
+  if (!d) return;
+  s.rtc = null;
+  try { d.teardown({ notify }); } catch { /* already closed */ }
+}
+// relay: the peer's signaling
+function onRtc(m) {
+  const s = S.sessions.get(m.from);
+  if (!s || !S.direct || !rtcSupported() || !s.caps?.rtc) return;
+  if (!s.rtc) {
+    if (s.role !== 'host' || m.op !== 'offer') return;   // only the host answers, and only to an offer
+    s.rtc = makeDirect(s, 'host');
+  }
+  s.rtc.handleSignal(m);
+}
+// a peer changed its capabilities (a toggle in its settings)
+function onCaps(m) {
+  const s = S.sessions.get(m.from);
+  if (!s) return;
+  s.caps = normCaps(m.caps);
+  if (!s.caps.rtc) closeDirect(s, false);
+  else maybeStartDirect(s);
+  if (S.role === 'host') applyHostCfg();
+}
+function broadcastCaps() {
+  for (const s of S.sessions.values()) send({ t: 'caps', to: s.id, caps: myCaps() });
+}
+// JSON that came over the direct channel. `from` is OUR knowledge of who is on the other end, never a claim of the sender.
+function onPeerCtl(s, m) {
+  if (S.sessions.get(s.id) !== s || !m || typeof m.t !== 'string') return;
+  m.from = s.id;
+  if (m.t === 'input') { if (S.role === 'host') onRemoteInput(m, s); }
+  else if (m.t === 'ctrl') { if (S.role === 'host') onCtrl(m, s); }
+  else if (m.t === 'cursors') onCursors(m);
+}
+// a media frame that came over the direct channel: video/audio for a viewer only (files and clipboard stay on the relay)
+function onPeerMedia(s, buf) {
+  if (S.sessions.get(s.id) !== s || s.role !== 'viewer' || buf.byteLength < 6) return;
+  const kind = new Uint8Array(buf)[4];
+  if (kind !== 1 && kind !== 3 && kind !== 5) return;
+  new DataView(buf).setUint32(0, s.id);
+  onBinary(buf);
+}
+function onRouteChange(s, st, prev) {
+  if (S.sessions.get(s.id) !== s) return;
+  if ((st === 'direct') !== (prev === 'direct')) {
+    // the path changed under the stream: nothing may stay held, and everybody needs a clean picture
+    if (S.role === 'host') { s.needKey = true; invoke('release_all_input').catch(() => {}); invoke('request_frame').catch(() => {}); }
+    else { sendTo(s, { t: 'ctrl', op: 'release' }); sendTo(s, { t: 'ctrl', op: 'refresh' }); }
+  }
+  renderHostPeers(); renderRoute();
+}
+
 /* ------------------------------------------------------------------ sessions */
 function addSession(id, role, init) {
   const old = S.sessions.get(id);
@@ -638,6 +761,7 @@ function addSession(id, role, init) {
   const used = new Set([...S.sessions.values()].map((x) => x.color));
   const s = {
     id, role, perms: init.perms, screens: init.screens ?? [], name: init.name ?? '', peerDown: false,
+    caps: { h264: false, rtc: false }, rtc: null, needKey: false,
     chat: [], unread: 0,
     color: PALETTE.find((c) => !used.has(c)) ?? PALETTE[S.sessions.size % PALETTE.length],
   };
@@ -645,7 +769,7 @@ function addSession(id, role, init) {
     const prim = s.screens.findIndex((x) => x.primary);
     Object.assign(s, {
       quality: 'balanced', monitor: Math.max(0, prim), viewonly: false, waiting: true,
-      latest: null, decoding: false, frames: 0, bytes: 0, lastStat: performance.now(), statsText: '',
+      latest: null, decoding: false, frames: 0, bytes: 0, lastStat: performance.now(), statsText: '', vdec: null, lastKind: 1,
       roster: new Map(), ghosts: new Map(), lastCursors: [], ctl: null,
     });
     createViewerDom(s);
@@ -655,6 +779,8 @@ function addSession(id, role, init) {
   return s;
 }
 function disposeSession(s) {
+  closeDirect(s, true);
+  if (s.role === 'viewer') { try { s.vdec?.close(); } catch { /* closed */ } s.vdec = null; }
   if (s.role === 'viewer') { try { s.dec?.close(); } catch { /* closed */ } s.dec = null; s.latest = null; s.canvas?.remove(); s.layer?.remove(); s.canvas = null; s.layer = null; }
 }
 function createViewerDom(s) {
@@ -673,6 +799,7 @@ function endSession(id, msg, { notify = true, error = false } = {}) {
   if (!s) return;
   if (notify) send({ t: 'bye', to: id, reason: 'closed' });
   failLiveTransfers(id);
+  closeDirect(s, false);   // the peer learns the session is over from `bye`, no separate rtc end needed
   disposeSession(s);
   S.sessions.delete(id);
   if (s.role === 'host') hostAudioSync();
@@ -680,7 +807,7 @@ function endSession(id, msg, { notify = true, error = false } = {}) {
   if (S.sessions.size === 0) {
     const wasHost = s.role === 'host';
     clearTimeout(S.downTimer); S.linkDown = false;
-    S.role = null; S.active = null; S.controller = null; S.lastDriver = null; S.cfgApplied = false;
+    S.role = null; S.active = null; S.controller = null; S.lastDriver = null; S.cfgApplied = false; S.codecApplied = 0;
     S.room = { chat: [], unread: 0 };
     if (wasHost) { invoke('stop_capture').catch(() => {}); invoke('keep_awake', { on: false }).catch(() => {}); }
     appWindow.setFullscreen(false).catch(() => {});
@@ -777,6 +904,7 @@ function renderActive() {
     $('#viewonly').checked = a.viewonly;
   }
   $('#stats').textContent = a && !a.waiting ? a.statsText : '';
+  renderRoute();
   renderSessionBar(); renderChat(); applyTransferFilter(); renderHostPeers(); renderLink();
   if (a && S.view === 'session') renderGhosts(a);
 }
@@ -808,6 +936,7 @@ function renderHostPeers() {
     const chip = document.createElement('span'); chip.className = 'chip2';
     chip.textContent = S.controller === s.id ? t('controlling_now') : s.perms.control ? t('chip_control') : t('chip_view');
     if (S.controller === s.id) chip.classList.add('on');
+    if (s.rtc?.state === 'direct') chip.textContent += ` · ${t('route_direct')}`;
     if (s.peerDown) chip.textContent = t('peer_down');
     const kick = document.createElement('button');
     kick.type = 'button'; kick.className = 'btn danger small'; kick.textContent = t('kick');
@@ -822,6 +951,20 @@ function onVideo(s, buf) {
   s.latest = buf;
   if (!s.decoding) pump(s);
 }
+function onH264(s, buf) {
+  if (!window.ZLVideoDecoder || !s.ctx) return;
+  if (!s.vdec) {
+    s.vdec = new window.ZLVideoDecoder(s.ctx, {
+      onNeedKey: () => { if (S.sessions.has(s.id)) sendTo(s, { t: 'ctrl', op: 'refresh' }); },
+      onFrame: () => {
+        s.frames++; s.lastKind = 5;
+        if (s.waiting) { s.waiting = false; if (s.id === S.active) renderActive(); }
+      },
+    });
+  }
+  s.bytes += buf.byteLength;
+  s.vdec.push(buf);
+}
 async function pump(s) {
   s.decoding = true;
   while (s.latest) {
@@ -832,7 +975,7 @@ async function pump(s) {
       if (s.canvas.width !== bmp.width || s.canvas.height !== bmp.height) { s.canvas.width = bmp.width; s.canvas.height = bmp.height; }
       s.ctx.drawImage(bmp, 0, 0);
       bmp.close();
-      s.frames++; s.bytes += buf.byteLength;
+      s.frames++; s.bytes += buf.byteLength; s.lastKind = 1;
       if (s.waiting) { s.waiting = false; if (s.id === S.active) renderActive(); }
     } catch { /* corrupt frame: skip */ }
   }
@@ -843,16 +986,23 @@ setInterval(() => { // per-session throughput, shown for the tab you are looking
   for (const s of S.sessions.values()) {
     if (s.role !== 'viewer') continue;
     const dt = Math.max(0.5, (now - s.lastStat) / 1000); s.lastStat = now;
-    s.statsText = `${Math.round(s.frames / dt)} ${t('fps_unit')} · ${Math.round(s.bytes / 1024 / dt)} ${t('kbs_unit')}`;
+    s.statsText = `${Math.round(s.frames / dt)} ${t('fps_unit')} · ${Math.round(s.bytes / 1024 / dt)} ${t('kbs_unit')} · ${t(s.lastKind === 5 ? 'codec_h264' : 'codec_jpeg')}`;
     s.frames = 0; s.bytes = 0;
   }
   const a = activeViewer();
   $('#stats').textContent = a && !a.waiting ? a.statsText : '';
+  renderRoute();
 }, 1000);
+function renderRoute() {
+  const a = activeViewer();
+  const b = $('#route-badge');
+  b.hidden = !a || a.waiting;
+  if (!b.hidden) { b.textContent = t(a.rtc?.state === 'direct' ? 'route_direct' : 'route_relay'); b.classList.toggle('host', a.rtc?.state === 'direct'); }
+}
 
 function sendCfg(s, fps) {
   const q = QUALITY[s.quality] ?? QUALITY.balanced;
-  send({ t: 'ctrl', to: s.id, op: 'cfg', monitor: s.monitor, fps: fps ?? q.fps, quality: q.quality, scale: q.scale });
+  sendTo(s, { t: 'ctrl', op: 'cfg', monitor: s.monitor, fps: fps ?? q.fps, quality: q.quality, scale: q.scale });
 }
 // the tab you look at streams at full rate, the others only trickle (saves CPU, RAM and bandwidth)
 function applyCfgAll() {
@@ -861,7 +1011,7 @@ function applyCfgAll() {
     const on = s.id === S.active && S.view === 'session';
     sendCfg(s, on ? undefined : BACKGROUND_FPS);
     sendAudioFlag(s);
-    if (on) send({ t: 'ctrl', to: s.id, op: 'refresh' });
+    if (on) sendTo(s, { t: 'ctrl', op: 'refresh' });
   }
 }
 $('#quality').addEventListener('change', () => { const a = activeViewer(); if (!a) return; a.quality = $('#quality').value; sendCfg(a); });
@@ -870,7 +1020,7 @@ $('#monitor').addEventListener('change', () => { const a = activeViewer(); if (!
 function wireCanvas(s) {
   const cv = s.canvas;
   const can = () => S.role === 'viewer' && s.perms.control && !s.viewonly;
-  const sendIn = (o) => { if (can()) send({ t: 'input', to: s.id, ...o }); };
+  const sendIn = (o) => { if (can()) sendTo(s, { t: 'input', ...o }); };
   s.sendIn = sendIn;
   const norm = (e) => {
     const r = imageRect(cv);
@@ -913,7 +1063,7 @@ function wireCanvas(s) {
     e.preventDefault();
     sendIn({ k: 'ku', code: e.code });
   });
-  cv.addEventListener('blur', () => { if (S.sessions.has(s.id)) send({ t: 'ctrl', to: s.id, op: 'release' }); });
+  cv.addEventListener('blur', () => { if (S.sessions.has(s.id)) sendTo(s, { t: 'ctrl', op: 'release' }); });
 }
 $('#btn-sound').addEventListener('click', () => {
   const a = activeViewer(); if (!a) return;
@@ -927,7 +1077,7 @@ $('#btn-lang').addEventListener('click', () => { const a = activeViewer(); if (!
 $('#viewonly').addEventListener('change', () => {
   const a = activeViewer(); if (!a) return;
   a.viewonly = $('#viewonly').checked;
-  send({ t: 'ctrl', to: a.id, op: 'release' });
+  sendTo(a, { t: 'ctrl', op: 'release' });
 });
 
 /* ------------------------------------------------------------------ chat */
@@ -1281,6 +1431,19 @@ $('#btn-end').addEventListener('click', () => {
 let full = false;
 $('#btn-full').addEventListener('click', async () => { full = !full; try { await appWindow.setFullscreen(full); } catch { full = !full; } $('#btn-full').setAttribute('aria-pressed', String(full)); });
 
+// «اتصال مباشر» and «ضغط H.264»: both opt-in. Toggling re-evaluates the live sessions right away.
+function applyExperimental(direct, h264) {
+  const dChanged = direct !== S.direct, hChanged = h264 !== S.h264;
+  S.direct = direct; store.set('direct', direct);
+  S.h264 = h264; store.set('h264', h264);
+  if (dChanged) {
+    if (!direct) for (const s of S.sessions.values()) closeDirect(s, true);
+    broadcastCaps();
+    if (direct) for (const s of S.sessions.values()) maybeStartDirect(s);
+  }
+  if (hChanged && S.role === 'host') { if (h264) probeH264().then(() => applyHostCfg()); else applyHostCfg(); }
+}
+
 let lowMemInitial = false;
 $('#btn-settings').addEventListener('click', async () => {
   try { lowMemInitial = await invoke('get_low_memory'); } catch { lowMemInitial = false; }
@@ -1288,6 +1451,8 @@ $('#btn-settings').addEventListener('click', async () => {
   $('#set-server').value = S.server;
   try { $('#app-version').textContent = 'Zaki Link v' + await window.__TAURI__.app.getVersion(); } catch { /* ignore */ }
   $('#set-rotate').checked = S.rotate; $('#set-unattended').checked = S.unattended; $('#set-clip').checked = S.clipSync;
+  $('#set-direct').checked = S.direct; $('#set-h264').checked = S.h264;
+  $('#set-direct').disabled = !rtcSupported();
   $('#dlg-settings').showModal();
 });
 $('#dlg-settings').addEventListener('close', () => {
@@ -1300,6 +1465,7 @@ $('#dlg-settings').addEventListener('close', () => {
   S.rotate = $('#set-rotate').checked; store.set('rotate', S.rotate);
   S.unattended = $('#set-unattended').checked; store.set('unattended', S.unattended);
   S.clipSync = $('#set-clip').checked; store.set('clipsync', S.clipSync);
+  applyExperimental($('#set-direct').checked, $('#set-h264').checked);
   if (changed) {
     if (S.sessions.size) endAll(t('ended'));
     S.reconnectDelay = 1000; connectWs();
@@ -1462,14 +1628,15 @@ function encodePcm(enc, ab) {
   try { enc.encode(ad); } finally { ad.close(); }
 }
 function onOpusChunk(chunk) {
-  if (S.linkDown || S.ws?.readyState !== WebSocket.OPEN || S.ws.bufferedAmount > 256 * 1024) return;
   const targets = [...S.sessions.values()].filter((s) => s.audio && !s.peerDown);
   for (const s of targets) {
+    const direct = s.rtc?.state === 'direct';
+    if (!direct && (S.linkDown || S.ws?.readyState !== WebSocket.OPEN || S.ws.bufferedAmount > 256 * 1024)) continue;
     const buf = new ArrayBuffer(5 + chunk.byteLength);
     const dv = new DataView(buf);
     dv.setUint32(0, s.id); dv.setUint8(4, 3);
     chunk.copyTo(new Uint8Array(buf, 5));
-    S.ws.send(buf);
+    if (direct) s.rtc.sendMedia(buf, 256 * 1024); else S.ws.send(buf);   // same 256 KB drop rule on both paths
   }
 }
 function onAudioMsg(m) {
@@ -1489,7 +1656,7 @@ function ensureAudio() {
 }
 function sendAudioFlag(s) {
   if (s.role !== 'viewer') return;
-  send({ t: 'ctrl', to: s.id, op: 'audio', on: !!(s.audioOn && s.id === S.active && S.view === 'session') });   // a background tab stays silent
+  sendTo(s, { t: 'ctrl', op: 'audio', on: !!(s.audioOn && s.id === S.active && S.view === 'session') });   // a background tab stays silent
 }
 function onAudioPacket(s, buf) {
   if (!s.audioOn || s.id !== S.active || S.view !== 'session' || !A.ctx || buf.byteLength < 6) return;
@@ -1562,5 +1729,6 @@ window.addEventListener('beforeunload', () => { for (const id of S.sessions.keys
   migrateContacts();
   renderIdentity();
   try { S.deviceName = await invoke('device_name'); } catch { /* ignore */ }
+  if (window.ZLVideoDecoder) window.ZLVideoDecoder.supported().then((v) => { S.vdecOk = v; }).catch(() => {});
   connectWs();
 })();

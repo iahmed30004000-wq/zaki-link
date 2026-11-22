@@ -4,6 +4,7 @@ mod audio;
 mod capture;
 mod clipboard;
 mod files;
+mod h264;
 mod input;
 mod power;
 mod secret;
@@ -71,6 +72,13 @@ fn clip_set_image(request: Request<'_>) -> Result<u32, String> {
         return Err("expected a raw body".into());
     };
     Ok(clipboard::set_image(data))
+}
+
+/// Can this PC encode H.264 (Microsoft Media Foundation encoder present)? False on Windows N
+/// without the Media Feature Pack; the app then simply keeps using JPEG.
+#[tauri::command]
+fn h264_supported() -> bool {
+    h264::supported()
 }
 
 #[tauri::command]
@@ -192,10 +200,13 @@ fn restart_app(app: tauri::AppHandle) {
     app.restart();
 }
 
+/// WebRtcHideLocalIpsWithMdns is disabled so the direct (P2P) mode can use real LAN addresses in its
+/// ICE candidates (mDNS names often do not resolve between two PCs); it only matters when the opt-in
+/// direct mode is on, and it means the other side sees this PC's IP. Keep ONE --disable-features flag.
 /// Always: no timer throttling when minimised (a hidden window must not stall the session),
 /// network service in-process and no background chatter (fewer processes, less RAM).
 /// The GPU stays in its own process so a graphics-driver crash can never take the app down.
-const BASE_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection \
+const BASE_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,WebRtcHideLocalIpsWithMdns \
 --enable-features=NetworkServiceInProcess2 \
 --disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows \
 --disable-background-networking --disable-component-update --disable-sync --disable-breakpad";
@@ -248,6 +259,7 @@ fn main() {
             clip_set,
             clip_get_image,
             clip_set_image,
+            h264_supported,
             list_monitors,
             start_capture,
             set_capture,

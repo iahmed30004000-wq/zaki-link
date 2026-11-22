@@ -1,0 +1,318 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>harness: running</title>
+<script src="/vdec.js"></script>
+<script src="/p2p.js"></script>
+</head>
+<body>
+<h3>Zaki Link browser harness (vdec.js + p2p.js)</h3>
+<pre id="result">running…</pre>
+<script>
+'use strict';
+/* Runs in headless Edge (same engine and codecs as WebView2). Writes a JSON report into <pre id="result">
+ * and sets document.title to "DONE: all passed" / "DONE: FAILED". Not part of the app bundle. */
+const results = { decode: {}, direct: {}, pass: true, failures: [] };
+function check(group, name, ok, detail) {
+  results[group][name] = ok ? 'pass' : 'FAIL' + (detail !== undefined ? ' ' + JSON.stringify(detail) : '');
+  if (!ok) { results.pass = false; results.failures.push(group + '.' + name); }
+}
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const until = async (fn, ms) => { const t0 = performance.now(); while (performance.now() - t0 < ms) { if (fn()) return true; await sleep(10); } return fn(); };
+
+/* ---------------------------------------------------------------- (a) H.264 decode */
+async function loadFrames(name) {
+  const buf = new Uint8Array(await (await fetch('/out/' + name, { cache: 'no-store' })).arrayBuffer());
+  const dv = new DataView(buf.buffer);
+  const frames = [];
+  for (let at = 0; at + 4 <= buf.length;) { const n = dv.getUint32(at); frames.push(buf.slice(at + 4, at + 4 + n)); at += 4 + n; }
+  return frames;
+}
+function newViewer(extra = {}) {
+  const canvas = document.createElement('canvas');
+  const ctx = canvas.getContext('2d');
+  const st = { needKey: 0, firstMs: null, sizes: [] };
+  const t0 = performance.now();
+  const v = new ZLVideoDecoder(ctx, {
+    onNeedKey: () => st.needKey++,
+    onSize: (w, h) => st.sizes.push([w, h]),
+    onFrame: () => { if (st.firstMs === null) st.firstMs = Math.round(performance.now() - t0); },
+    ...extra,
+  });
+  return { v, st, canvas };
+}
+async function decodeTests() {
+  const g = 'decode';
+  const sup = await ZLVideoDecoder.supported();
+  results.decode.isConfigSupported_avc1_640028 = sup;
+  check(g, 'config_supported', sup === true);
+  if (!sup) return;
+  for (const name of ['test640.frames', 'balanced.frames', 'test.frames']) {
+    let frames;
+    try { frames = await loadFrames(name); } catch (e) { check(g, name + ' load', false, String(e)); continue; }
+    const { v, st, canvas } = newViewer();
+    for (const f of frames) { while (v.dec && v.dec.decodeQueueSize > 1) await sleep(1); v.push(f); }   // an in-order link delivering at a decodable pace
+    await v.flush();
+    await sleep(50);
+    const s = v.stats;
+    results.decode[name] = { frames: frames.length, ...s, firstFrameMs: st.firstMs, canvas: [canvas.width, canvas.height] };
+    check(g, name + ' every frame decoded', s.decoded === frames.length && s.dropped === 0, s);
+    check(g, name + ' zero decoder errors', s.errors === 0, s);
+    check(g, name + ' closed frames == decoded frames', s.closed === s.decoded, s);
+    check(g, name + ' canvas sized', canvas.width > 0 && canvas.height > 0);
+    v.close();
+  }
+  // loss handling: a gap makes non-key frames wait for the next IDR, and the viewer asks for one (rate limited)
+  {
+    const frames = await loadFrames('test640.frames');
+    let now = 0;
+    const { v, st } = newViewer({ now: () => now });
+    for (let i = 0; i < 20; i++) { while (v.dec && v.dec.decodeQueueSize > 1) await sleep(1); v.push(frames[i]); }
+    await v.flush();
+    const before = v.stats.decoded;
+    for (let i = 22; i < 40; i++) v.push(frames[i]);            // frames 20 and 21 never arrived
+    await v.flush();
+    check(g, 'gap: nothing decoded until the next key', v.stats.decoded === before, v.stats);
+    check(g, 'gap: asked for a key frame', st.needKey >= 1, st);
+    check(g, 'gap: asks at most once per second', st.needKey === 1, st);
+    now += 1500; v.push(frames[40]);
+    check(g, 'gap: asks again after 1 s', st.needKey === 2, st);
+    for (let i = 59; i < 70; i++) { while (v.dec && v.dec.decodeQueueSize > 1) await sleep(1); v.push(frames[i]); }   // 59 is a P-frame, 60 is the forced IDR
+    await v.flush();
+    check(g, 'gap: recovers on the IDR', v.stats.decoded === before + 10, v.stats);
+    const dec = v.stats.decoded;
+    v.push(frames[65]); v.push(frames[66]);                      // late / duplicate frames are ignored
+    await v.flush();
+    check(g, 'late and duplicate frames ignored', v.stats.decoded === dec, v.stats);
+    check(g, 'loss run: closed == decoded', v.stats.closed === v.stats.decoded, v.stats);
+    v.close();
+    check(g, 'close() is idempotent', (v.close(), true));
+  }
+  // garbage never throws
+  {
+    const { v } = newViewer();
+    let ok = true;
+    try { v.push(new ArrayBuffer(3)); v.push(new Uint8Array(64).buffer); const junk = new Uint8Array(64); junk[4] = 5; junk[5] = 1; v.push(junk.buffer); } catch { ok = false; }
+    check(g, 'garbage input is ignored', ok);
+    v.close();
+  }
+}
+
+/* ---------------------------------------------------------------- (b) Direct */
+class MockDC {
+  constructor(label) { this.label = label; this.readyState = 'connecting'; this.bufferedAmount = 0; this.sent = []; this.closed = false; }
+  send(d) { this.sent.push(d.slice ? d.slice() : d); }   // like the real thing, send() copies synchronously
+  close() { this.closed = true; this.readyState = 'closed'; }
+}
+class MockPC {
+  constructor(cfg) { this.cfg = cfg; this.closed = false; this.added = []; this.channels = []; MockPC.all.push(this); }
+  createDataChannel(l) { const c = new MockDC(l); this.channels.push(c); return c; }
+  createOffer() { return Promise.resolve({ type: 'offer', sdp: 'v=0 mock-offer' }); }
+  createAnswer() { return Promise.resolve({ type: 'answer', sdp: 'v=0 mock-answer' }); }
+  setLocalDescription(d) { this.localDescription = d; return Promise.resolve(); }
+  setRemoteDescription(d) { this.remote = d; return Promise.resolve(); }
+  addIceCandidate(c) { this.added.push(c); return Promise.resolve(); }
+  close() { this.closed = true; }
+}
+MockPC.all = [];
+class FailPC extends MockPC { createOffer() { return Promise.reject(new Error('boom')); } }
+function fakeTimers() {
+  const q = []; let id = 0;
+  return {
+    q,
+    setTimeout: (fn, ms) => { q.push({ id: ++id, fn, ms, kind: 't' }); return id; },
+    clearTimeout: (h) => { const i = q.findIndex((x) => x.id === h); if (i >= 0) q.splice(i, 1); },
+    setInterval: (fn, ms) => { q.push({ id: ++id, fn, ms, kind: 'i' }); return id; },
+    clearInterval: (h) => { const i = q.findIndex((x) => x.id === h); if (i >= 0) q.splice(i, 1); },
+    runRetry() { const i = q.findIndex((x) => x.kind === 't' && x.ms >= 30000); if (i < 0) return null; const [x] = q.splice(i, 1); x.fn(); return x.ms; },
+  };
+}
+const flushMicro = () => sleep(0).then(() => sleep(0));
+
+async function mockTests() {
+  const g = 'direct';
+  const D = ZLDirect;
+  // --- backoff, with an injectable clock and a PC that always fails
+  {
+    const tm = fakeTimers(); const states = []; const signals = [];
+    const d = new D({ role: 'viewer', RTCPeerConnection: FailPC, timers: tm, now: () => 0, signal: (o) => signals.push(o), onState: (s) => states.push(s) });
+    d.start(); await flushMicro();
+    const delays = [];
+    for (let i = 0; i < 5; i++) { const ms = tm.runRetry(); if (ms === null) break; delays.push(ms); await flushMicro(); }
+    check(g, 'retry backoff 30s, 2min, 5min then stops', JSON.stringify(delays) === JSON.stringify([30000, 120000, 300000]), delays);
+    check(g, 'state is relay after the last failure', d.state === 'relay', d.state);
+    check(g, 'no retry timer left', tm.q.every((x) => x.ms < 30000 || x.kind !== 't'), tm.q.map((x) => x.ms));
+    d.teardown();
+  }
+  // --- canRetry gate (session gone / toggle off): the retry fires but nothing is created
+  {
+    const tm = fakeTimers(); let allow = true; const before = MockPC.all.length;
+    const d = new D({ role: 'viewer', RTCPeerConnection: FailPC, timers: tm, now: () => 0, canRetry: () => allow });
+    d.start(); await flushMicro();
+    allow = false; tm.runRetry(); await flushMicro();
+    check(g, 'canRetry=false creates no connection', MockPC.all.length === before + 1 && d.state === 'relay', MockPC.all.length - before);
+    d.teardown();
+  }
+  // --- host limits: SDP size, offer rate, candidate cap, channel labels, text cap, 3-PC cap
+  {
+    const tm = fakeTimers(); let now = 100000; const signals = [];
+    const registry = { count: 0 };
+    const mk = () => new D({ role: 'host', RTCPeerConnection: MockPC, timers: tm, now: () => now, registry, signal: (o) => signals.push(o), onCtlMessage: () => {}, onMediaMessage: () => {} });
+    const h = mk();
+    h.handleSignal({ op: 'offer', n: 1, sdp: 'x'.repeat(16 * 1024 + 1) });
+    check(g, 'host ignores an SDP over 16 KB', h.state === 'relay' && registry.count === 0, registry);
+    h.handleSignal({ op: 'offer', n: 1, sdp: 'v=0 ok' }); await flushMicro();
+    check(g, 'host accepts a normal offer and answers', h.state === 'connecting' && signals.some((s) => s.op === 'answer' && s.n === 1), signals);
+    const pc = MockPC.all[MockPC.all.length - 1];
+    for (let i = 0; i < 60; i++) h.handleSignal({ op: 'ice', n: 1, c: { candidate: 'candidate:' + i, sdpMid: '0', sdpMLineIndex: 0 } });
+    await flushMicro();
+    check(g, 'host takes at most 40 ICE candidates', pc.added.length === 40, pc.added.length);
+    h.handleSignal({ op: 'ice', n: 1, c: { candidate: 'x'.repeat(600) } });
+    h.handleSignal({ op: 'ice', n: 2, c: { candidate: 'candidate:stale' } });
+    check(g, 'oversized / stale-attempt candidates are ignored', pc.added.length === 40);
+    const created = MockPC.all.length;
+    now += 1000; h.handleSignal({ op: 'offer', n: 2, sdp: 'v=0 again' });
+    check(g, 'a 2nd offer within 5 s is ignored', MockPC.all.length === created);
+    now += 5000; h.handleSignal({ op: 'offer', n: 3, sdp: 'v=0 again' }); await flushMicro();
+    check(g, 'a later offer replaces the attempt', MockPC.all.length === created + 1 && pc.closed === true && registry.count === 1, { all: MockPC.all.length - created, closed: pc.closed, count: registry.count });
+    // channels: only ctl and media
+    const pc2 = MockPC.all[MockPC.all.length - 1];
+    const evil = new MockDC('evil'); pc2.ondatachannel({ channel: evil });
+    const ctl = new MockDC('ctl'); pc2.ondatachannel({ channel: ctl });
+    const ctl2 = new MockDC('ctl'); pc2.ondatachannel({ channel: ctl2 });
+    check(g, 'unknown channel labels are rejected', evil.closed === true);
+    check(g, 'a duplicate ctl channel is rejected', ctl2.closed === true && ctl.closed === false);
+    // text cap
+    let got = 0; h.onCtlMessage = () => got++;
+    ctl.onmessage({ data: JSON.stringify({ t: 'input', pad: 'x'.repeat(70000) }) });
+    ctl.onmessage({ data: new ArrayBuffer(8) });
+    ctl.onmessage({ data: '{"t":"input","k":"mm"}' });
+    check(g, 'ctl text over 64 KB and binary on ctl are dropped', got === 1, got);
+    // 3-PC cap across instances sharing the registry
+    const hosts = [h, mk(), mk(), mk()];
+    const sig4 = [];
+    hosts[3].signal = (o) => sig4.push(o);
+    hosts[1].handleSignal({ op: 'offer', n: 1, sdp: 'v=0' });
+    hosts[2].handleSignal({ op: 'offer', n: 1, sdp: 'v=0' });
+    hosts[3].handleSignal({ op: 'offer', n: 1, sdp: 'v=0' }); await flushMicro();
+    check(g, 'a 4th PC (over the 3-PC cap) is refused', registry.count === 3 && hosts[3].state === 'relay' && sig4.some((s) => s.op === 'end' && s.reason === 'busy'), { count: registry.count, sig4 });
+    for (const x of hosts) x.teardown();
+    check(g, 'teardown releases every PC slot', registry.count === 0, registry);
+    check(g, 'teardown closed every mock PC', MockPC.all.every((p) => p.closed));
+  }
+  // --- send path unit checks
+  {
+    const tm = fakeTimers();
+    const d = new D({ role: 'viewer', RTCPeerConnection: MockPC, timers: tm, now: () => 0, signal: () => {} });
+    d.start(); await flushMicro();
+    const pc = MockPC.all[MockPC.all.length - 1];
+    check(g, 'nothing is sent before the channels open', d.sendCtl({ t: 'input' }) === false && d.sendMedia(new Uint8Array(10)) === false);
+    for (const ch of pc.channels) { ch.readyState = 'open'; ch.onopen(); }
+    check(g, 'state is direct once both channels are open', d.state === 'direct');
+    check(g, 'sendCtl works when open', d.sendCtl({ t: 'input', k: 'mm' }) === true && pc.channels[0].sent.length === 1);
+    const media = pc.channels[1];
+    const frame = new Uint8Array(40000).map((_, i) => i & 255);
+    check(g, 'sendMedia fragments into 16 KB parts', d.sendMedia(frame) && media.sent.length === 3 && media.sent[0][0] === 1 && media.sent[1][0] === 2 && media.sent[2][0] === 3, media.sent.map((x) => x[0]));
+    media.bufferedAmount = 2 * 1024 * 1024;
+    const n = media.sent.length;
+    check(g, 'over the buffer limit: the whole frame is dropped (no partial fragments)', d.sendMedia(frame) === false && media.sent.length === n);
+    media.bufferedAmount = 0;
+    media.send = () => { throw new Error('closed'); };
+    check(g, 'a send error is a dropped frame, not an exception', d.sendMedia(frame) === false);
+    d.teardown();
+    check(g, 'teardown closes channels and the PC and detaches handlers', pc.closed && pc.channels.every((c) => c.closed && c.onmessage === null) && pc.onicecandidate === null);
+    check(g, 'sending after teardown is refused', d.sendCtl({ t: 'x' }) === false && d.sendMedia(frame) === false);
+  }
+  // --- ping timeout on a silent peer (fake clock)
+  {
+    const tm = fakeTimers(); let now = 0; const states = [];
+    const d = new D({ role: 'viewer', RTCPeerConnection: MockPC, timers: tm, now: () => now, signal: () => {}, onState: (s) => states.push(s) });
+    d.start(); await flushMicro();
+    const pc = MockPC.all[MockPC.all.length - 1];
+    for (const ch of pc.channels) { ch.readyState = 'open'; ch.onopen(); }
+    const tick = tm.q.find((x) => x.kind === 'i');
+    now = 3000; tick.fn();
+    check(g, 'a ping is sent every 3 s', pc.channels[0].sent.some((x) => x.includes('"ping"')));
+    check(g, 'still direct at 3 s of silence', d.state === 'direct');
+    now = 9500; tick.fn();
+    check(g, 'ctl silent for 8 s: back to relay', d.state === 'relay' && states.join() === 'connecting,direct,relay', states);
+    d.teardown();
+  }
+}
+
+async function realTests() {
+  const g = 'direct';
+  if (!ZLDirect.supported()) { check(g, 'RTCPeerConnection available', false); return; }
+  const registry = { count: 0 };
+  const log = [];
+  let viewer, host;
+  const ctlIn = [], mediaIn = [];
+  const sig = (to) => (o) => setTimeout(() => to().handleSignal(JSON.parse(JSON.stringify(o))), 0);   // loopback "relay"
+  host = new ZLDirect({ role: 'host', registry, signal: sig(() => viewer), onCtlMessage: (m) => ctlIn.push(m), onMediaMessage: (b) => mediaIn.push(b), onState: (s) => log.push('host:' + s) });
+  const viewerCtl = [], viewerMedia = [];
+  viewer = new ZLDirect({ role: 'viewer', signal: sig(() => host), onCtlMessage: (m) => viewerCtl.push(m), onMediaMessage: (b) => viewerMedia.push(b), onState: (s) => log.push('viewer:' + s) });
+  const t0 = performance.now();
+  viewer.start();
+  const up = await until(() => viewer.state === 'direct' && host.state === 'direct', 15000);
+  results.direct.connect_ms = Math.round(performance.now() - t0);
+  check(g, 'both sides reach direct; ctl and media channels open', up && viewer.ctl.readyState === 'open' && viewer.media.readyState === 'open' && host.ctl.readyState === 'open' && host.media.readyState === 'open', log);
+  if (!up) { viewer.teardown(); host.teardown(); return; }
+
+  // 2000 ordered ctl messages
+  for (let i = 0; i < 2000; i++) viewer.sendCtl({ t: 'input', k: 'mm', i });
+  await until(() => ctlIn.length >= 2000, 8000);
+  check(g, 'ctl: 2000 messages arrive in order', ctlIn.length === 2000 && ctlIn.every((m, i) => m.i === i), ctlIn.length);
+  host.sendCtl({ t: 'cursors', list: [] });
+  await until(() => viewerCtl.length >= 1, 3000);
+  check(g, 'ctl: host to viewer works too (ping/pong are not delivered to the app)', viewerCtl.length === 1 && viewerCtl[0].t === 'cursors', viewerCtl);
+
+  // 700 KB frame, byte exact
+  const big = new Uint8Array(700 * 1024);
+  for (let i = 0; i < big.length; i++) big[i] = (i * 2654435761 >>> 24) & 255;
+  check(g, 'media: 700 KB frame is accepted', host.sendMedia(big) === true);
+  await until(() => viewerMedia.length >= 1, 8000);
+  const eq = (a, b) => { if (a.byteLength !== b.byteLength) return false; const x = new Uint8Array(a), y = new Uint8Array(b); for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) return false; return true; };
+  check(g, 'media: 700 KB frame reassembled byte-exact', viewerMedia.length === 1 && eq(viewerMedia[0], big), viewerMedia.map((b) => b.byteLength));
+  const small = new Uint8Array(1000).fill(7);
+  host.sendMedia(small); await until(() => viewerMedia.length >= 2, 3000);
+  check(g, 'media: a small (unfragmented) frame arrives whole', viewerMedia.length === 2 && eq(viewerMedia[1], small));
+
+  // back-pressure: frames over the limit are dropped whole, everything delivered is intact
+  viewerMedia.length = 0;
+  const frames = []; let accepted = 0;
+  for (let i = 0; i < 12; i++) { const f = new Uint8Array(700 * 1024).fill(i + 1); frames.push(f); if (host.sendMedia(f, 200 * 1024)) accepted++; }
+  check(g, 'back-pressure: some frames dropped, some sent', accepted >= 1 && accepted < 12, accepted);
+  await until(() => viewerMedia.length >= accepted, 10000);
+  await sleep(300);
+  const intact = viewerMedia.every((b) => { const v = new Uint8Array(b); return v.length === 700 * 1024 && v.every((x) => x === v[0]); });
+  check(g, 'back-pressure: only whole frames arrive (accepted == delivered, none corrupt)', viewerMedia.length === accepted && intact, { accepted, got: viewerMedia.length });
+
+  // path loss: the peer closes its connection -> relay within 2 s, and the backoff is armed
+  const states = []; const prevOnState = viewer.onState; viewer.onState = (s, p) => { states.push(s); prevOnState(s, p); };
+  const tc = performance.now();
+  host.pc.close();
+  const flipped = await until(() => viewer.state === 'relay', 6000);
+  const ms = Math.round(performance.now() - tc);
+  results.direct.flip_to_relay_ms = ms;
+  check(g, 'peer pc.close(): viewer flips to relay within 2 s', flipped && ms <= 2000, ms);
+  check(g, 'viewer schedules the first retry at 30 s', viewer.lastRetryDelay === 30000, viewer.lastRetryDelay);
+  check(g, 'viewer released its PC and channels', viewer.pc === null && viewer.ctl === null && viewer.media === null);
+  viewer.teardown(); host.teardown();
+  check(g, 'registry slot released after teardown', registry.count === 0, registry);
+}
+
+(async () => {
+  const t0 = performance.now();
+  for (const [name, fn] of [['decode', decodeTests], ['mock', mockTests], ['real', realTests]]) {
+    try { await fn(); } catch (e) { results.pass = false; results.failures.push(name + ' threw'); results[name + '_error'] = String(e && e.stack || e); }
+  }
+  results.seconds = Math.round((performance.now() - t0) / 100) / 10;
+  results.userAgent = navigator.userAgent;
+  document.getElementById('result').textContent = JSON.stringify(results, null, 1);
+  document.title = results.pass ? 'DONE: all passed' : 'DONE: FAILED';
+  window.__done = true;
+})();
+</script>
+</body>
+</html>
