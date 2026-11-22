@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<title>Zaki Link</title>
+<meta name="theme-color" content="#0E4C66">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Zaki Link">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="logo.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="stylesheet" href="mobile.css">
+</head>
+<body>
+
+<main id="connect" class="screen">
+  <img class="logo" src="logo.svg" alt="" width="72" height="72">
+  <h1>Zaki Link</h1>
+  <p class="tagline" data-i18n="tagline"></p>
+  <p id="insecure" class="banner err" hidden role="alert"></p>
+  <form id="form" autocomplete="off">
+    <label for="in-id" data-i18n="remote_id"></label>
+    <input id="in-id" name="rid" type="text" inputmode="numeric" pattern="[0-9 ]*" maxlength="11" dir="ltr" placeholder="000 000 000" autocomplete="off" autocorrect="off" spellcheck="false" required>
+    <label for="in-pw" data-i18n="password"></label>
+    <input id="in-pw" name="rpw" type="password" dir="ltr" maxlength="64" autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false" required>
+    <p id="err" class="banner err" role="alert" hidden></p>
+    <button id="btn-connect" type="submit" class="primary" data-i18n="connect"></button>
+  </form>
+  <p class="hint" data-i18n="connect_hint"></p>
+  <p class="hint" data-i18n="install_hint"></p>
+  <p id="conn" class="conn" data-state="wait"><span class="dot"></span><span id="conn-text"></span></p>
+</main>
+
+<div id="session" hidden>
+  <header id="bar">
+    <button id="b-quality" type="button" data-i18n-label="quality" aria-label=""><span aria-hidden="true">⚡</span><small id="q-text"></small></button>
+    <button id="b-mode" type="button" data-i18n-label="touch_mode" aria-label=""><span aria-hidden="true">👆</span><small id="m-text"></small></button>
+    <button id="b-kb" type="button" data-i18n-label="keyboard" aria-label=""><span aria-hidden="true">⌨</span></button>
+    <button id="b-keys" type="button" data-i18n-label="special_keys" aria-label=""><span aria-hidden="true">🔣</span></button>
+    <button id="b-lang" type="button" data-i18n-label="kbd_lang" aria-label=""><span aria-hidden="true">🌐</span></button>
+    <button id="b-chat" type="button" data-i18n-label="chat" aria-label=""><span aria-hidden="true">💬</span><i id="chat-dot" hidden></i></button>
+    <button id="b-clip" type="button" data-i18n-label="clipboard" aria-label=""><span aria-hidden="true">📋</span><i id="clip-dot" hidden></i></button>
+    <button id="b-zoom" type="button" data-i18n-label="reset_zoom" aria-label="" hidden><span aria-hidden="true">⤢</span></button>
+    <button id="b-full" type="button" data-i18n-label="fullscreen" aria-label=""><span aria-hidden="true">⛶</span></button>
+    <button id="b-end" type="button" class="danger" data-i18n-label="disconnect" aria-label=""><span aria-hidden="true">✕</span></button>
+  </header>
+  <div id="stage" role="img" data-i18n-label="remote_screen" aria-label="">
+    <canvas id="cv" width="16" height="9"></canvas>
+    <div id="ptr" hidden></div>
+    <p id="wait" class="overlay" data-i18n="waiting_screen"></p>
+    <p id="note" class="overlay top" hidden></p>
+  </div>
+  <section id="keys" class="panel" hidden>
+    <div class="row" id="keys-mods"></div>
+    <div class="row" id="keys-main"></div>
+    <div class="row" id="keys-fn"></div>
+    <p class="hint small" data-i18n="mods_hint"></p>
+  </section>
+  <section id="chat" class="panel tall" hidden>
+    <ul id="chat-list"></ul>
+    <form id="chat-form" autocomplete="off">
+      <input id="chat-input" type="text" maxlength="2000" data-i18n-ph="type_message" placeholder="" autocomplete="off">
+      <button type="submit" class="primary" data-i18n="send"></button>
+    </form>
+  </section>
+  <section id="clipp" class="panel" hidden>
+    <p class="hint small" data-i18n="paste_hint"></p>
+    <div class="row">
+      <button id="b-paste" type="button" class="primary" data-i18n="paste"></button>
+    </div>
+    <form id="paste-form" hidden>
+      <textarea id="paste-box" rows="3" data-i18n-ph="paste_box" placeholder=""></textarea>
+      <button type="submit" class="primary" data-i18n="send"></button>
+    </form>
+    <div id="clip-in" hidden>
+      <p class="hint small" data-i18n="clip_in"></p>
+      <p id="clip-text" class="clip-text" dir="auto"></p>
+      <button id="b-copy" type="button" data-i18n="copy"></button>
+    </div>
+  </section>
+</div>
+
+<textarea id="kb" data-i18n-label="keyboard" aria-label=""autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" rows="1"></textarea>
+<div id="toasts" aria-live="polite"></div>
+
+<script src="i18n-ar.js"></script>
+<script src="proto.js"></script>
+<script src="gestures.js"></script>
+<script src="mobile.js"></script>
+</body>
+</html>
