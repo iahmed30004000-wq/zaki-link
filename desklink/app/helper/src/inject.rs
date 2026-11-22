@@ -5,8 +5,7 @@
 //! Must be called from the thread that owns the current input desktop (the agent's worker).
 
 use crate::gdi::primary_size;
-use crate::shared::input_event::{scancode, InputEvent};
-use std::collections::HashSet;
+use crate::shared::input_event::{scancode, HeldSet, InputEvent};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -23,37 +22,43 @@ pub struct Injector {
     enabled: bool,
     log: bool,
     counters: Arc<Counters>,
-    keys: HashSet<String>,
-    buttons: HashSet<u8>,
+    held: HeldSet,
 }
 
 impl Injector {
     pub fn new(enabled: bool, log: bool, counters: Arc<Counters>) -> Injector {
-        Injector { enabled, log, counters, keys: HashSet::new(), buttons: HashSet::new() }
+        Injector { enabled, log, counters, held: HeldSet::default() }
     }
 
     pub fn apply(&mut self, ev: InputEvent) {
         if matches!(ev, InputEvent::NextLayout) {
             return; // no layout switching on the secure desktop
         }
+        // validate BEFORE anything is counted, logged or injected: an unknown key code or a
+        // button/key beyond the cap is dropped, so the held set stays bounded and releasable
+        match &ev {
+            InputEvent::MouseDown { b } => {
+                if !self.held.button_down(*b) {
+                    return;
+                }
+            }
+            InputEvent::MouseUp { b } => self.held.button_up(*b),
+            InputEvent::KeyDown { code } => {
+                if !self.held.key_down(code) {
+                    return;
+                }
+            }
+            InputEvent::KeyUp { code } => {
+                if scancode(code).is_none() {
+                    return;
+                }
+                self.held.key_up(code);
+            }
+            _ => {}
+        }
         self.counters.inputs.fetch_add(1, Ordering::SeqCst);
         if self.log {
             eprintln!("[dev] input {}", serde_json::to_string(&ev).unwrap_or_default());
-        }
-        match &ev {
-            InputEvent::MouseDown { b } => {
-                self.buttons.insert(*b);
-            }
-            InputEvent::MouseUp { b } => {
-                self.buttons.remove(b);
-            }
-            InputEvent::KeyDown { code } => {
-                self.keys.insert(code.clone());
-            }
-            InputEvent::KeyUp { code } => {
-                self.keys.remove(code);
-            }
-            _ => {}
         }
         if !self.enabled {
             return;
@@ -71,16 +76,21 @@ impl Injector {
 
     /// Lift every key and button we are holding (desktop change, disarm, lease expiry, disconnect).
     pub fn release_all(&mut self) {
-        for code in self.keys.drain() {
-            if self.enabled {
-                key(&code, false);
-            }
+        let (keys, buttons) = self.held.take_all();
+        if !self.enabled {
+            return;
         }
-        for b in self.buttons.drain() {
-            if self.enabled {
-                button(b, false);
-            }
+        for code in keys {
+            key(&code, false);
         }
+        for b in buttons {
+            button(b, false);
+        }
+    }
+
+    /// (keys, buttons) currently held (tests).
+    pub fn held_counts(&self) -> (usize, usize) {
+        self.held.len()
     }
 }
 

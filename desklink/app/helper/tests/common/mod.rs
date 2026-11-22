@@ -22,6 +22,7 @@ pub struct TestServer {
     pub counters: Arc<Counters>,
     stop: Arc<AtomicBool>,
     th: Option<JoinHandle<()>>,
+    end: Arc<std::sync::Mutex<Option<agent::ServeEnd>>>,
 }
 
 impl TestServer {
@@ -32,26 +33,42 @@ impl TestServer {
     }
 
     pub fn start_with(force_secure: bool) -> TestServer {
+        Self::start_cfg(|c| c.force_secure = force_secure)
+    }
+
+    /// Like `start`, but lets the test adjust the agent's configuration (service-mode switches, fake
+    /// service pipe name, expiry ...). The serve result is dropped (see `start_cfg_end`).
+    pub fn start_cfg(tweak: impl FnOnce(&mut ServerCfg)) -> TestServer {
         let name = unique_pipe();
         let sid = winutil::current_user_sid().unwrap();
         let counters = Arc::new(Counters::default());
-        let cfg = ServerCfg {
+        let mut cfg = ServerCfg {
             pipe_name: name.clone(),
             sddl: agent::dev_sddl(&sid).unwrap(),
             inject: false,
-            force_secure,
+            force_secure: false,
             sas_pipe: format!("{name}-nosvc"),
-            sas_ready: false,
+            server_exe: None,
+            one_shot: false,
+            verify_client: false,
+            client_image: None,
+            expires: None,
             log_events: false,
             counters: counters.clone(),
         };
+        tweak(&mut cfg);
         let stop = Arc::new(AtomicBool::new(false));
         let s2 = stop.clone();
         let (tx, rx) = std::sync::mpsc::channel();
+        let end = Arc::new(std::sync::Mutex::new(None));
+        let end2 = end.clone();
         let th = std::thread::spawn(move || {
-            // the pipe is created inside serve(); report creation failures to the test
-            let r = agent::serve(&cfg, &s2);
-            let _ = tx.send(r.map_err(|e| e.to_string()));
+            // the pipe is created inside serve_ext(); report creation failures to the test
+            let r = agent::serve_ext(&cfg, &s2);
+            if let Ok(e) = &r {
+                *end2.lock().unwrap() = Some(*e);
+            }
+            let _ = tx.send(r.map(|_| ()).map_err(|e| e.to_string()));
         });
         // wait until the pipe name exists (or serve() already failed)
         let t0 = Instant::now();
@@ -59,13 +76,29 @@ impl TestServer {
             if let Ok(Err(e)) = rx.try_recv() {
                 panic!("server failed to start: {e}");
             }
-            if std::fs::metadata(client::pipe_path(&name)).is_ok() {
+            if pipe_exists(&name) {
                 break;
             }
             assert!(t0.elapsed() < Duration::from_secs(5), "pipe never appeared");
             std::thread::sleep(Duration::from_millis(10));
         }
-        TestServer { name, counters, stop, th: Some(th) }
+        TestServer { name, counters, stop, th: Some(th), end }
+    }
+
+    /// Wait for the agent loop to end on its own (service-mode tests) and say why.
+    pub fn join_end(mut self, max: Duration) -> Option<agent::ServeEnd> {
+        let th = self.th.take()?;
+        let t0 = Instant::now();
+        while !th.is_finished() {
+            if t0.elapsed() > max {
+                self.stop.store(true, Ordering::SeqCst);
+                let _ = th.join();
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let _ = th.join();
+        *self.end.lock().unwrap()
     }
 
     pub fn connect(&self) -> Conn {
@@ -133,4 +166,16 @@ pub fn jpeg_dims(jpeg: &[u8]) -> Option<(u32, u32)> {
         i += 2 + len;
     }
     None
+}
+
+/// Does the pipe name exist? (`fs::metadata` would open the pipe: that CONNECTS to a one-shot agent and uses up its client.)
+pub fn pipe_exists(name: &str) -> bool {
+    use windows::core::PCWSTR;
+    use windows::Win32::System::Pipes::WaitNamedPipeW;
+    let w: Vec<u16> = client::pipe_path(name).encode_utf16().chain(Some(0)).collect();
+    // FILE_NOT_FOUND (2) = no such pipe; success or a timeout (busy) = it exists
+    if unsafe { WaitNamedPipeW(PCWSTR(w.as_ptr()), 1) }.as_bool() {
+        return true;
+    }
+    std::io::Error::last_os_error().raw_os_error() != Some(2)
 }

@@ -5,10 +5,10 @@ use zakilink_helper::install::{install_dir, installed_exe, service_binpath, vali
 
 #[test]
 fn binpath_is_quoted_even_with_spaces() {
-    let p = Path::new(r"C:\Program Files\ZakiLink\zakilink-helper.exe");
+    let p = Path::new(r"C:\Program Files\Zaki Link Helper\zakilink-helper.exe");
     assert_eq!(
         service_binpath(p, "ZakiLinkHelper"),
-        r#""C:\Program Files\ZakiLink\zakilink-helper.exe" --service --name ZakiLinkHelper"#
+        r#""C:\Program Files\Zaki Link Helper\zakilink-helper.exe" --service --name ZakiLinkHelper"#
     );
     assert!(installed_exe().starts_with(install_dir()));
     assert!(installed_exe().to_string_lossy().to_lowercase().contains("program files"), "must live under Program Files");
@@ -55,14 +55,17 @@ fn safety_statics() {
         if name != "service.rs" {
             assert!(!c.contains("CreateProcessAsUserW") && !c.contains("TerminateProcess"), "{name}: only the service handles processes");
         }
+        // nothing in the helper may launch the app, a shell, or elevate by itself
+        assert!(!c.contains("\"runas\"") && !c.contains("\"open\""), "{name}");
         // registry: read in sas.rs / install.rs, written ONLY by install.rs (behind --enable-sas-policy)
         if name != "install.rs" {
             for w in ["RegSetValueExW", "RegCreateKeyExW", "RegDeleteValueW", "RegDeleteKeyW"] {
                 assert!(!c.contains(w), "{name}: registry write {w}");
             }
         }
-        // files: only the installer touches paths; the pipe clients open fixed pipe names
-        if name != "install.rs" {
+        // files: only the installer and the machine-wide state module touch paths (state.rs: the
+        // admin-only ProgramData config/status); the pipe clients open fixed pipe names
+        if name != "install.rs" && name != "state.rs" {
             for w in ["std::fs::write", "std::fs::remove", "std::fs::copy", "create_dir", "File::create"] {
                 assert!(!c.contains(w), "{name}: file write {w}");
             }
@@ -74,4 +77,32 @@ fn safety_statics() {
         }
         assert!(!c.contains("taskkill") && !c.contains("kill_by_name"), "{name}");
     }
+}
+
+#[test]
+fn only_the_installer_may_write_the_machine_wide_config() {
+    // config.json (the unattended switch) is written by write_config, which only install.rs calls;
+    // the service reads it through read_config_trusted (ACL-checked) and writes only status.json
+    for (name, text) in src_files() {
+        let c = code(&text);
+        if name != "install.rs" && name != "state.rs" {
+            assert!(!c.contains("write_config("), "{name} must not write the machine config");
+        }
+        if name == "service.rs" {
+            assert!(c.contains("read_config_trusted"), "the service must read the config through the ACL-checked reader");
+            assert!(!c.contains("config_path"), "the service must not touch config.json directly");
+        }
+    }
+}
+
+#[test]
+fn the_service_refuses_untrusted_locations_and_starts_disarmed() {
+    let svc = src_files().into_iter().find(|(n, _)| n == "service.rs").unwrap().1;
+    let c = code(&svc);
+    assert!(c.contains("verify_trusted_location"), "service must verify its own location");
+    assert!(c.contains("ArmState::new()"), "arming state starts empty");
+    // the agent is only ever spawned from the supervisor, and only for an armed window
+    let spawns = c.matches("spawn_agent(").count();
+    assert_eq!(spawns, 2, "one definition + one call site");
+    assert!(c.contains("--expires-secs"), "the agent always gets an expiry");
 }

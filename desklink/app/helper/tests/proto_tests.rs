@@ -45,6 +45,9 @@ fn every_helper_message_round_trips() {
         HelperMsg::Desk { secure: true },
         HelperMsg::Desk { secure: false },
         HelperMsg::Err { code: "sas_unavailable".into() },
+        HelperMsg::Sas { ok: true, code: "sent".into() },
+        HelperMsg::Sas { ok: false, code: "policy".into() },
+        HelperMsg::Alive,
     ] {
         let f = encode_helper(&m).unwrap();
         let (_, payload, _) = decode_frame(&f).unwrap();
@@ -325,4 +328,19 @@ fn pipe_sddl_is_locked_down() {
     assert!(pipe_sddl("S-1-5-21)(A;;GA;;;WD").is_err());
     assert!(pipe_sddl("").is_err());
     assert_eq!(SERVICE_PIPE_SDDL, "D:P(A;;GA;;;SY)");
+}
+
+#[test]
+fn admin_control_pipe_dacl_is_system_plus_administrators_only() {
+    assert_eq!(ADMIN_CTL_SDDL, "D:P(A;;GA;;;SY)(A;;GRGW;;;BA)");
+    assert!(ADMIN_CTL_SDDL.starts_with("D:P"), "protected DACL");
+    assert_eq!(ADMIN_CTL_SDDL.matches("(A;").count(), 2);
+    for banned in ["WD", "AU", "NU", "BU", "IU", "AN", "S-1-1-0", "S-1-5-21", "OW", "CO"] {
+        assert!(!ADMIN_CTL_SDDL.contains(banned), "{banned} must not appear in {ADMIN_CTL_SDDL}");
+    }
+    // the unattended pipe adds ONLY interactive users, and only exists when an admin chose unattended mode
+    assert_eq!(USER_ARM_SDDL, "D:P(A;;GA;;;SY)(A;;GRGW;;;IU)");
+    for banned in ["WD", "AU", "BU", "AN", "BA"] {
+        assert!(!USER_ARM_SDDL.contains(banned), "{banned} in {USER_ARM_SDDL}");
+    }
 }

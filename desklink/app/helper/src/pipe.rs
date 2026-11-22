@@ -75,6 +75,11 @@ impl ServerPipe {
 
     /// Wait for a client, checking `stop` every 250 ms.
     pub fn connect(&self, stop: &AtomicBool) -> io::Result<()> {
+        self.connect_until(stop, None)
+    }
+
+    /// Like `connect`, but also gives up (Interrupted) once `deadline` has passed.
+    pub fn connect_until(&self, stop: &AtomicBool, deadline: Option<std::time::Instant>) -> io::Result<()> {
         unsafe {
             let mut ov = OVERLAPPED { hEvent: self.cn_ev.0, ..Default::default() };
             let _ = ResetEvent(self.cn_ev.0);
@@ -89,7 +94,7 @@ impl ServerPipe {
                     let mut n = 0u32;
                     return GetOverlappedResult(self.h.0, &ov, &mut n, false).map_err(win_err);
                 }
-                if stop.load(Ordering::SeqCst) {
+                if stop.load(Ordering::SeqCst) || deadline.map(|d| std::time::Instant::now() >= d).unwrap_or(false) {
                     let _ = CancelIoEx(self.h.0, Some(&ov));
                     let mut n = 0u32;
                     let _ = GetOverlappedResult(self.h.0, &ov, &mut n, true);
@@ -153,6 +158,16 @@ impl ServerPipe {
             got += n;
         }
         Ok(())
+    }
+
+    /// One read of whatever is available (at least 1 byte), giving up after `timeout_ms`.
+    pub fn read_some_timeout(&self, buf: &mut [u8], timeout_ms: u32) -> io::Result<usize> {
+        let _g = self.rd_lock.lock().unwrap();
+        let n = self.overlapped(&self.rd_ev, timeout_ms, |ov| unsafe { ReadFile(self.h.0, Some(buf), None, Some(ov)) })?;
+        if n == 0 {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        Ok(n)
     }
 
     /// Writes everything or fails; a peer that stops reading cannot block us past `timeout_ms`.

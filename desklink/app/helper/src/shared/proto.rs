@@ -12,7 +12,9 @@
 use super::input_event::InputEvent;
 use serde::{Deserialize, Serialize};
 
-pub const PROTO: u16 = 1;
+/// 2: the helper is admin-armed by the service (agent exists only while armed), `Sas` carries a real
+/// result and `Alive` heartbeats exist. A proto-1 helper is reported as "update needed".
+pub const PROTO: u16 = 2;
 /// The agent drops everything (capture, held keys, the connection) this long after the app's last valid message.
 pub const LEASE_MS: u64 = 6000;
 /// How often the app must send something while armed.
@@ -146,6 +148,11 @@ pub enum HelperMsg {
     /// The input desktop changed: `secure` = lock screen / UAC / Ctrl+Alt+Del screen.
     Desk { secure: bool },
     Err { code: String },
+    /// The real outcome of a Ctrl+Alt+Del request (`code`: sent | policy | no_dll | rate | denied | service).
+    Sas { ok: bool, code: String },
+    /// Heartbeat while capture is enabled, so the app can tell a live helper with a static lock
+    /// screen from a dead one.
+    Alive,
 }
 
 fn to_frame<T: Serialize>(msg: &T) -> Result<Vec<u8>, ProtoError> {
@@ -399,5 +406,14 @@ pub fn pipe_sddl(sid: &str) -> Result<String, ProtoError> {
     Ok(format!("D:P(A;;GA;;;SY)(A;;GRGW;;;{sid})"))
 }
 
-/// DACL of the service's own pipe: SYSTEM only.
+/// DACL of the service's SAS pipe: SYSTEM only.
 pub const SERVICE_PIPE_SDDL: &str = "D:P(A;;GA;;;SY)";
+
+/// DACL of the admin control pipe: SYSTEM + Administrators ONLY. A standard user (or an
+/// administrator's non-elevated, deny-only token) cannot even open it, so arming needs a real UAC
+/// consent from an administrator.
+pub const ADMIN_CTL_SDDL: &str = "D:P(A;;GA;;;SY)(A;;GRGW;;;BA)";
+
+/// DACL of the optional unattended-arming pipe (only created when an administrator chose
+/// unattended mode at install time): SYSTEM + interactively logged-on users.
+pub const USER_ARM_SDDL: &str = "D:P(A;;GA;;;SY)(A;;GRGW;;;IU)";

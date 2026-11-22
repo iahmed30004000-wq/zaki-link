@@ -2,6 +2,7 @@
 //! app's `input.rs` and the secure-desktop helper, so the two can never drift apart.
 
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 #[serde(tag = "k")]
@@ -68,4 +69,116 @@ pub fn scancode(code: &str) -> Option<(u16, bool)> {
         _ => return None,
     };
     Some(r)
+}
+
+/// Most keys / buttons a person can really hold at once (with room to spare). Anything beyond is
+/// not injected, so a hostile or buggy peer can neither grow the set nor leave unreleasable keys down.
+pub const MAX_HELD_KEYS: usize = 32;
+pub const MAX_HELD_BUTTONS: usize = 3;
+
+/// What is currently held down by injected input, bounded and validated. A key is only recorded
+/// (and therefore only injected) if it is in the scancode table; a button only if it is 0..=2.
+#[derive(Default, Debug)]
+pub struct HeldSet {
+    keys: HashSet<String>,
+    buttons: HashSet<u8>,
+}
+
+impl HeldSet {
+    /// Record a key press. False = reject (unknown key code, or the set is full): do not inject it.
+    pub fn key_down(&mut self, code: &str) -> bool {
+        if scancode(code).is_none() {
+            return false;
+        }
+        if self.keys.contains(code) {
+            return true; // auto-repeat of a held key
+        }
+        if self.keys.len() >= MAX_HELD_KEYS {
+            return false;
+        }
+        self.keys.insert(code.to_string());
+        true
+    }
+
+    pub fn key_up(&mut self, code: &str) {
+        self.keys.remove(code);
+    }
+
+    pub fn button_down(&mut self, b: u8) -> bool {
+        if b as usize >= MAX_HELD_BUTTONS {
+            return false;
+        }
+        self.buttons.insert(b);
+        true
+    }
+
+    pub fn button_up(&mut self, b: u8) {
+        self.buttons.remove(&b);
+    }
+
+    /// Everything that must be lifted now (desktop switch, disarm, disconnect); the set is emptied.
+    pub fn take_all(&mut self) -> (Vec<String>, Vec<u8>) {
+        (self.keys.drain().collect(), self.buttons.drain().collect())
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.keys.is_empty() && self.buttons.is_empty()
+    }
+
+    pub fn len(&self) -> (usize, usize) {
+        (self.keys.len(), self.buttons.len())
+    }
+}
+
+#[cfg(test)]
+mod held_tests {
+    use super::*;
+
+    #[test]
+    fn unknown_key_codes_are_not_recorded_or_injected() {
+        let mut h = HeldSet::default();
+        assert!(!h.key_down("NotAKey"));
+        assert!(!h.key_down(""));
+        assert!(!h.key_down("KeyAAAAAAAAAAAAAAAAAAAAAAAA"));
+        assert!(h.is_empty());
+        assert!(h.key_down("KeyA"));
+        assert_eq!(h.len(), (1, 0));
+    }
+
+    #[test]
+    fn the_set_is_capped() {
+        let mut h = HeldSet::default();
+        let codes: Vec<String> = (b'A'..=b'Z').map(|c| format!("Key{}", c as char)).chain((0..10).map(|d| format!("Digit{d}"))).collect();
+        let accepted = codes.iter().filter(|c| h.key_down(c)).count();
+        assert_eq!(accepted, MAX_HELD_KEYS);
+        assert_eq!(h.len().0, MAX_HELD_KEYS);
+        assert!(h.key_down("KeyA"), "an already-held key stays valid (auto-repeat)");
+        h.key_up("KeyA");
+        assert!(h.key_down("F1"), "room again after a release");
+    }
+
+    #[test]
+    fn buttons_are_validated() {
+        let mut h = HeldSet::default();
+        assert!(!h.button_down(3));
+        assert!(!h.button_down(200));
+        assert!(h.button_down(0) && h.button_down(2));
+        h.button_up(0);
+        assert_eq!(h.len(), (0, 1));
+    }
+
+    #[test]
+    fn take_all_empties_the_set_so_a_desktop_switch_releases_everything_once() {
+        let mut h = HeldSet::default();
+        h.key_down("ShiftLeft");
+        h.key_down("ControlLeft");
+        h.button_down(0);
+        let (mut keys, buttons) = h.take_all();
+        keys.sort();
+        assert_eq!(keys, vec!["ControlLeft".to_string(), "ShiftLeft".to_string()]);
+        assert_eq!(buttons, vec![0]);
+        assert!(h.is_empty());
+        let (k2, b2) = h.take_all();
+        assert!(k2.is_empty() && b2.is_empty(), "nothing left to release twice");
+    }
 }

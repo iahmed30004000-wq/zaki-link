@@ -49,9 +49,16 @@ fn happy_path_hello_enable_input_sas() {
     c.beat().unwrap();
     // SAS goes to the (absent) service and is answered with an error, the connection survives
     c.sas().unwrap();
-    match c.recv(Duration::from_secs(3)).unwrap() {
-        Some(Incoming::Ctrl(HelperMsg::Err { code })) => assert_eq!(code, "sas_unavailable"),
-        other => panic!("expected sas_unavailable, got {}", describe(&other)),
+    let t0 = Instant::now();
+    loop {
+        match c.recv(Duration::from_secs(3)).unwrap() {
+            Some(Incoming::Ctrl(HelperMsg::Alive)) if t0.elapsed() < Duration::from_secs(5) => continue, // heartbeats may interleave
+            Some(Incoming::Ctrl(HelperMsg::Sas { ok, code })) => {
+                assert_eq!((ok, code.as_str()), (false, "service"));
+                break;
+            }
+            other => panic!("expected a failed Sas result, got {}", describe(&other)),
+        }
     }
     c.disable().unwrap();
     c.beat().unwrap();
@@ -73,14 +80,13 @@ fn rejects_requests_before_hello() {
 fn oversize_frame_drops_the_connection_and_server_recovers() {
     let srv = TestServer::start();
     {
-        let mut f = raw_retry(&srv.name);
+        let mut c = connect_retry(&srv.name, Duration::from_secs(8));
         // header announcing a 1 MiB control message: far above the 4 KiB cap
         let mut h = (1024u32 * 1024).to_le_bytes().to_vec();
         h.push(KIND_CTRL);
-        f.write_all(&h).unwrap();
+        c.write_raw(&h).unwrap();
         // the agent must hang up without waiting for (or allocating) a megabyte
         let t0 = Instant::now();
-        let mut c = client::Conn::new(f);
         loop {
             match c.try_recv() {
                 Err(_) => break,
@@ -91,12 +97,11 @@ fn oversize_frame_drops_the_connection_and_server_recovers() {
     }
     // a JPEG-kind frame from the app is a violation too (it must never be accepted in this direction)
     {
-        let mut f = raw_retry(&srv.name);
+        let mut c = connect_retry(&srv.name, Duration::from_secs(8));
         let mut h = 4u32.to_le_bytes().to_vec();
         h.push(KIND_JPEG);
         h.extend_from_slice(&[1, 2, 3, 4]);
-        f.write_all(&h).unwrap();
-        let mut c = client::Conn::new(f);
+        c.write_raw(&h).unwrap();
         let t0 = Instant::now();
         let mut got_err = false;
         loop {

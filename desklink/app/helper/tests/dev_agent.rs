@@ -164,16 +164,17 @@ fn dev_agent_end_to_end() {
     wait_for("5 counted input events", 5, || agent.inputs.load(Ordering::SeqCst) >= before + 5);
     assert_eq!(agent.inputs.load(Ordering::SeqCst), before + 5);
 
-    // SAS: counted, then reported unavailable because no service is running
+    // SAS: counted, then reported as FAILED because no service is running (never a silent success)
     c.sas().unwrap();
-    let mut err = None;
+    let mut res = None;
     let end = Instant::now() + Duration::from_secs(4);
-    while Instant::now() < end && err.is_none() {
-        if let Some(Incoming::Ctrl(HelperMsg::Err { code })) = c.recv(Duration::from_millis(100)).unwrap() {
-            err = Some(code);
+    while Instant::now() < end && res.is_none() {
+        if let Some(Incoming::Ctrl(HelperMsg::Sas { ok, code })) = c.recv(Duration::from_millis(100)).unwrap() {
+            res = Some((ok, code));
         }
     }
-    assert_eq!(err.as_deref(), Some("sas_unavailable"));
+    assert_eq!(res, Some((false, "service".to_string())));
+    wait_for("the SAS request to be counted (stderr is read by another thread)", 5, || agent.sas.load(Ordering::SeqCst) >= 1);
     assert_eq!(agent.sas.load(Ordering::SeqCst), 1);
 
     // Disable: no further frames
@@ -193,7 +194,9 @@ fn dev_agent_end_to_end() {
                 dropped_after = Some(t0.elapsed());
                 break;
             }
-            Ok(Some(Incoming::Frame(_))) => panic!("frame streamed without any beat"),
+            // a live desktop may legitimately change while the lease is still valid (frames are fine);
+            // what matters is that the connection is dropped once the beats stop
+            Ok(Some(Incoming::Frame(_))) => {}
             Ok(_) => {}
         }
     }
@@ -277,8 +280,13 @@ fn memory_while_watching_and_after_200_enable_disable_cycles() {
             eprintln!("cycle {}: private {:.1} MB, handles {h}", i + 1, mb(m));
         }
     }
-    std::thread::sleep(Duration::from_millis(500));
-    let (end_mem, end_handles) = proc_stats(agent.pid());
+    // the buffers are released when the worker gets to the last Disable (a slow, busy machine may need a moment)
+    let settle = Instant::now();
+    let (mut end_mem, mut end_handles) = proc_stats(agent.pid());
+    while mb(end_mem) - mb(after_first_mem) >= 1.5 && settle.elapsed() < Duration::from_secs(6) {
+        std::thread::sleep(Duration::from_millis(250));
+        (end_mem, end_handles) = proc_stats(agent.pid());
+    }
     eprintln!("after 200 cycles: private {:.1} MB (after first {:.1}), handles {end_handles} (after first {after_first_handles})", mb(end_mem), mb(after_first_mem));
     assert!(end_handles <= after_first_handles + 2, "handle leak: {after_first_handles} -> {end_handles}");
     assert!(mb(end_mem) - mb(after_first_mem) < 1.5, "memory grew {:.1} MB over 200 cycles", mb(end_mem) - mb(after_first_mem));

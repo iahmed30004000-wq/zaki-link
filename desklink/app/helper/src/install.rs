@@ -1,22 +1,28 @@
-//! `--install-service` / `--uninstall-service` (explicit, elevated, opt-in; never run by the app).
+//! `--install-service` / `--uninstall-service` / `--status` (install and uninstall are explicit,
+//! elevated, opt-in; the app only ever starts them through a UAC prompt, it never writes system state).
 //!
-//! The helper exe is only ever installed to `%ProgramFiles%\ZakiLink` (admin-writable only) and the
-//! service always points there, never at a user-writable location, so a normal user cannot swap
-//! the binary that runs as SYSTEM. The Tauri updater never touches it.
+//! The helper exe is only ever installed to `<known Program Files>\Zaki Link Helper` (found with
+//! SHGetKnownFolderPath, never `%ProgramFiles%`) and the service always points there, never at a
+//! user-writable location, so a normal user cannot swap the binary that runs as SYSTEM. After copying,
+//! the REAL DACL of the exe, its directory and Program Files is checked (`trust`), and the service
+//! re-checks it every time it starts. The Tauri updater never touches the installed helper.
+//!
+//! `--unattended` (default OFF) is the administrator's decision to let the app arm the helper without
+//! a UAC prompt each time. It is stored in the machine-wide ProgramData config (admin-write only),
+//! never in the user's profile.
 
 use crate::sas::{self, POLICY_KEY, POLICY_VALUE};
+use crate::shared::paths;
+use crate::state;
+use crate::trust;
 use crate::winutil::{wide, Handle};
+use serde::Serialize;
 use std::ffi::c_void;
 use std::io;
 use std::path::{Path, PathBuf};
 use windows::core::{PCWSTR, PWSTR};
-use windows::Win32::Foundation::{ERROR_SERVICE_EXISTS, HANDLE, HLOCAL, LocalFree};
-use windows::Win32::Security::Authorization::{
-    BuildTrusteeWithSidW, ConvertStringSidToSidW, GetEffectiveRightsFromAclW, GetNamedSecurityInfoW, SE_FILE_OBJECT, TRUSTEE_W,
-};
-use windows::Win32::Security::{
-    GetTokenInformation, TokenElevation, ACL, DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, TOKEN_ELEVATION, TOKEN_QUERY,
-};
+use windows::Win32::Foundation::{ERROR_SERVICE_EXISTS, HANDLE};
+use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
 use windows::Win32::System::Registry::{
     RegCloseKey, RegCreateKeyExW, RegDeleteKeyW, RegDeleteValueW, RegOpenKeyExW, RegSetValueExW, HKEY, HKEY_LOCAL_MACHINE,
     KEY_SET_VALUE, REG_DWORD, REG_OPTION_NON_VOLATILE,
@@ -31,6 +37,8 @@ const PREV_VALUE: &str = "SasPolicyPrevious";
 pub struct InstallOpts {
     pub name: String,
     pub enable_sas_policy: bool,
+    /// let the app arm without a UAC prompt (machine-wide, admin-chosen, default OFF)
+    pub unattended: bool,
     pub dry_run: bool,
 }
 
@@ -43,13 +51,13 @@ pub fn valid_service_name(name: &str) -> bool {
     !name.is_empty() && name.len() <= 64 && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
+/// `<known Program Files>\Zaki Link Helper` (never derived from an environment variable).
 pub fn install_dir() -> PathBuf {
-    let pf = std::env::var_os("ProgramFiles").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Program Files"));
-    pf.join("ZakiLink")
+    paths::install_dir().unwrap_or_else(|| PathBuf::from(r"C:\Program Files").join(paths::HELPER_DIR_NAME))
 }
 
 pub fn installed_exe() -> PathBuf {
-    install_dir().join("zakilink-helper.exe")
+    install_dir().join(paths::HELPER_EXE)
 }
 
 const DESCRIPTION: &str = "خدمة Zaki Link للشاشة الآمنة: تتيح للمشاهد المصرّح له رؤية شاشة القفل ونوافذ UAC وإرسال Ctrl+Alt+Del بعد موافقة صاحب الجهاز.";
@@ -60,12 +68,18 @@ fn plan(o: &InstallOpts) -> Vec<String> {
         format!("require an elevated (administrator) process"),
         format!("create directory {}", install_dir().display()),
         format!("copy {} -> {}", std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default(), exe.display()),
-        "verify the directory is not writable by Users / Authenticated Users / Everyone".to_string(),
+        "verify the REAL ACL of the exe, its directory and Program Files: owner SYSTEM/TrustedInstaller/Administrators and NO write/delete/change-permission ACE for any other SID".to_string(),
+        format!("write the machine-wide config (ProgramData\\ZakiLink, SYSTEM+Administrators full, Users read): unattended = {}", o.unattended),
         format!("create service '{}' (LocalSystem, auto-start delayed)", o.name),
         format!("  binPath = {}", service_binpath(&exe, &o.name)),
         "  failure actions: restart after 5 s, 10 s, 30 s (reset after 86400 s)".to_string(),
         "start the service".to_string(),
     ];
+    if o.unattended {
+        v.push("UNATTENDED MODE: the app can arm the helper without a UAC prompt; any code running as the interactive user could then drive the lock screen / UAC desktop".to_string());
+    } else {
+        v.push("attended mode (default): every arming needs a UAC consent from an administrator".to_string());
+    }
     if o.enable_sas_policy {
         v.push(format!("set HKLM\\{POLICY_KEY}\\{POLICY_VALUE} = 1 (only if not already 1 or 3) and record it under HKLM\\{MARKER_KEY} for uninstall"));
     } else {
@@ -113,12 +127,15 @@ pub fn install(o: &InstallOpts) -> io::Result<()> {
     // an upgrade: the running service holds the file open
     stop_service(&o.name);
     std::fs::create_dir_all(&dir)?;
-    if let Err(e) = check_not_user_writable(&dir) {
-        return Err(io::Error::new(io::ErrorKind::PermissionDenied, format!("refusing to install: {e}")));
-    }
     if me.canonicalize().ok() != exe.canonicalize().ok() {
         std::fs::copy(&me, &exe)?;
     }
+    // the copy must really be admin-only (real DACL): otherwise refuse, and do not leave it behind
+    if let Err(e) = trust::verify_trusted_location(&exe) {
+        let _ = std::fs::remove_file(&exe);
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, format!("refusing to install: {e}")));
+    }
+    state::write_config(&state::Config { unattended: o.unattended })?;
 
     unsafe {
         let scm = OpenSCManagerW(PCWSTR::null(), PCWSTR::null(), SC_MANAGER_CREATE_SERVICE | SC_MANAGER_CONNECT).map_err(io_err)?;
@@ -200,7 +217,8 @@ pub fn uninstall(name: &str, dry_run: bool) -> io::Result<()> {
     println!("zakilink-helper uninstall plan{}:", if dry_run { " (dry run, nothing is changed)" } else { "" });
     println!("  1. stop and delete service '{name}'");
     println!("  2. remove {}", installed_exe().display());
-    println!("  3. revert the SoftwareSASGeneration policy only if this installer set it");
+    println!("  3. remove the machine-wide state in ProgramData\\ZakiLink");
+    println!("  4. revert the SoftwareSASGeneration policy only if this installer set it");
     if dry_run {
         return Ok(());
     }
@@ -220,6 +238,7 @@ pub fn uninstall(name: &str, dry_run: bool) -> io::Result<()> {
     let exe = installed_exe();
     let removed = std::fs::remove_file(&exe).is_ok() || !exe.exists();
     let _ = std::fs::remove_dir(install_dir());
+    state::remove_all();
     revert_sas_policy();
     if !removed {
         println!("note: could not delete {} (in use?). Delete it manually after a reboot.", exe.display());
@@ -256,36 +275,54 @@ fn stop_service(name: &str) {
     }
 }
 
-/// Fails if Users / Authenticated Users / Everyone could write into `dir`.
-fn check_not_user_writable(dir: &Path) -> Result<(), String> {
-    const BAD: u32 = 0x2 /* ADD_FILE / WRITE_DATA */ | 0x4 /* ADD_SUBDIR / APPEND */ | 0x10000 /* DELETE */ | 0x40000 /* WRITE_DAC */ | 0x80000 /* WRITE_OWNER */ | 0x4000_0000 | 0x1000_0000;
+/* ---- --status (read-only; the app runs it without elevation) ---- */
+
+#[derive(Serialize, Debug, Default)]
+pub struct StatusReport {
+    pub ver: String,
+    /// the service exists and the installed exe is there
+    pub installed: bool,
+    pub running: bool,
+    /// the installed exe passed the admin-only location / DACL check
+    pub trusted: bool,
+    pub armed: bool,
+    pub remaining_s: u64,
+    pub session: u32,
+    pub unattended: bool,
+    pub sas_ready: bool,
+    /// raw SoftwareSASGeneration value, if set
+    pub sas_policy: Option<u32>,
+}
+
+/// Is the service installed / running? (SCM, no elevation needed for these two rights.)
+fn service_state(name: &str) -> (bool, bool) {
     unsafe {
-        let w = wide(&dir.to_string_lossy());
-        let mut dacl: *mut ACL = std::ptr::null_mut();
-        let mut sd = PSECURITY_DESCRIPTOR::default();
-        let r = GetNamedSecurityInfoW(PCWSTR(w.as_ptr()), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, None, None, Some(&mut dacl), None, &mut sd);
-        if r.0 != 0 {
-            return Err(format!("cannot read the directory ACL (error {})", r.0));
-        }
-        let mut result = Ok(());
-        for (sid_str, label) in [("S-1-5-32-545", "Users"), ("S-1-5-11", "Authenticated Users"), ("S-1-1-0", "Everyone")] {
-            let ws = wide(sid_str);
-            let mut sid = PSID::default();
-            if ConvertStringSidToSidW(PCWSTR(ws.as_ptr()), &mut sid).is_err() {
-                continue;
-            }
-            let mut trustee = TRUSTEE_W::default();
-            BuildTrusteeWithSidW(&mut trustee, Some(sid));
-            let mut mask = 0u32;
-            let rr = GetEffectiveRightsFromAclW(dacl, &trustee, &mut mask);
-            let _ = LocalFree(Some(HLOCAL(sid.0)));
-            if rr.0 == 0 && mask & BAD != 0 {
-                result = Err(format!("{label} can write to {}", dir.display()));
-                break;
-            }
-        }
-        let _ = LocalFree(Some(HLOCAL(sd.0)));
-        result
+        let Ok(scm) = OpenSCManagerW(PCWSTR::null(), PCWSTR::null(), SC_MANAGER_CONNECT) else { return (false, false) };
+        let scm = SvcHandle(scm);
+        let wname = wide(name);
+        let Ok(h) = OpenServiceW(scm.0, PCWSTR(wname.as_ptr()), SERVICE_QUERY_STATUS) else { return (false, false) };
+        let h = SvcHandle(h);
+        let mut st = SERVICE_STATUS::default();
+        let running = QueryServiceStatus(h.0, &mut st).is_ok() && st.dwCurrentState == SERVICE_RUNNING;
+        (true, running)
+    }
+}
+
+pub fn status(name: &str) -> StatusReport {
+    let exe = installed_exe();
+    let (svc, running) = service_state(name);
+    let st = if running { state::read_status() } else { None };
+    StatusReport {
+        ver: crate::VERSION.to_string(),
+        installed: svc && exe.exists(),
+        running,
+        trusted: exe.exists() && trust::verify_trusted_location(&exe).is_ok(),
+        armed: st.as_ref().map(|s| s.armed).unwrap_or(false),
+        remaining_s: st.as_ref().filter(|s| s.armed).map(|s| s.until_unix.saturating_sub(state::now_unix())).unwrap_or(0),
+        session: st.as_ref().filter(|s| s.armed).map(|s| s.session).unwrap_or(0),
+        unattended: st.as_ref().map(|s| s.unattended).unwrap_or(false),
+        sas_ready: sas::sas_ready(),
+        sas_policy: sas::read_policy(),
     }
 }
 

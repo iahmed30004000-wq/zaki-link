@@ -40,6 +40,8 @@ windows = { version = "0.61", features = [
   "Win32_UI_Input_KeyboardAndMouse",
   "Win32_UI_WindowsAndMessaging",
   "Win32_System_ProcessStatus",
+  "Win32_UI_Shell",
+  "Win32_System_Com",
 ] }
 
 # NOTE: no `panic = "abort"`: the agent wants catch_unwind to restart its loops.

@@ -5,12 +5,14 @@ use std::sync::OnceLock;
 use std::time::Instant;
 use windows::core::{PCWSTR, PWSTR};
 use windows::Win32::Foundation::{CloseHandle, LocalFree, HANDLE, HLOCAL};
-use windows::Win32::Security::Authorization::{ConvertSecurityDescriptorToStringSecurityDescriptorW, ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1};
+use windows::Win32::Security::Authorization::{ConvertSecurityDescriptorToStringSecurityDescriptorW, ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, ConvertStringSidToSidW, SDDL_REVISION_1};
 use windows::Win32::Security::{
-    GetSecurityDescriptorDacl, GetTokenInformation, TokenUser, DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
-    SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER,
+    CheckTokenMembership, GetSecurityDescriptorDacl, GetTokenInformation, RevertToSelf, TokenElevation, TokenSessionId, TokenUser,
+    DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES, TOKEN_ELEVATION, TOKEN_QUERY, TOKEN_USER,
 };
-use windows::Win32::System::Threading::{CreateEventW, GetCurrentProcess, OpenProcessToken};
+use windows::Win32::System::Pipes::ImpersonateNamedPipeClient;
+use windows::Win32::System::RemoteDesktop::{ProcessIdToSessionId, WTSGetActiveConsoleSessionId};
+use windows::Win32::System::Threading::{CreateEventW, GetCurrentProcess, GetCurrentProcessId, GetCurrentThread, OpenProcessToken, OpenThreadToken};
 
 pub fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -70,6 +72,10 @@ impl SecurityDescriptor {
                 .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e.to_string()))?;
         }
         Ok(SecurityDescriptor { sd })
+    }
+
+    pub fn raw(&self) -> PSECURITY_DESCRIPTOR {
+        self.sd
     }
 
     pub fn attributes(&self) -> SECURITY_ATTRIBUTES {
@@ -139,4 +145,74 @@ pub fn token_user_sid(tok: HANDLE) -> io::Result<String> {
         let _ = LocalFree(Some(HLOCAL(s.0 as *mut _)));
         Ok(out)
     }
+}
+
+/// Session id of a process, if it can be determined.
+pub fn process_session(pid: u32) -> Option<u32> {
+    let mut sid = 0u32;
+    unsafe { ProcessIdToSessionId(pid, &mut sid).ok().map(|_| sid) }
+}
+
+pub fn own_session() -> Option<u32> {
+    process_session(unsafe { GetCurrentProcessId() })
+}
+
+/// The active console session, or None (no console session / the services session 0).
+pub fn console_session() -> Option<u32> {
+    let id = unsafe { WTSGetActiveConsoleSessionId() };
+    if id == 0xFFFF_FFFF || id == 0 { None } else { Some(id) }
+}
+
+/// Who is on the other end of a named pipe, according to the kernel: briefly impersonates the
+/// client, reads its token, reverts. `elevated_admin` = the token is elevated (UAC consent given)
+/// AND the Administrators group is enabled in it (a non-elevated admin token has it deny-only,
+/// which `CheckTokenMembership` reports as "not a member").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PipeClient {
+    pub elevated_admin: bool,
+    pub session: u32,
+}
+
+pub fn pipe_client_identity(pipe: HANDLE) -> io::Result<PipeClient> {
+    unsafe {
+        ImpersonateNamedPipeClient(pipe).map_err(|e| io::Error::new(io::ErrorKind::PermissionDenied, e.to_string()))?;
+        let r = (|| -> io::Result<PipeClient> {
+            let mut tok = HANDLE::default();
+            OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, true, &mut tok).map_err(|e| io::Error::other(e.to_string()))?;
+            let tok = Handle(tok);
+            let mut el = TOKEN_ELEVATION::default();
+            let mut ret = 0u32;
+            GetTokenInformation(tok.0, TokenElevation, Some(&mut el as *mut _ as *mut _), std::mem::size_of::<TOKEN_ELEVATION>() as u32, &mut ret)
+                .map_err(|e| io::Error::other(e.to_string()))?;
+            let mut session = 0u32;
+            GetTokenInformation(tok.0, TokenSessionId, Some(&mut session as *mut _ as *mut _), 4, &mut ret).map_err(|e| io::Error::other(e.to_string()))?;
+            let w = wide("S-1-5-32-544");
+            let mut admins = PSID::default();
+            ConvertStringSidToSidW(PCWSTR(w.as_ptr()), &mut admins).map_err(|e| io::Error::other(e.to_string()))?;
+            let mut member = false.into();
+            let ok = CheckTokenMembership(Some(tok.0), admins, &mut member);
+            let _ = LocalFree(Some(HLOCAL(admins.0)));
+            ok.map_err(|e| io::Error::other(e.to_string()))?;
+            Ok(PipeClient { elevated_admin: el.TokenIsElevated != 0 && member.as_bool(), session })
+        })();
+        let _ = RevertToSelf(); // never stay impersonating, whatever happened above
+        r
+    }
+}
+
+/// A named, manual-reset event with the given DACL (the service's "stop your agent" signal: SYSTEM only).
+pub fn new_named_event(name: &str, sddl: &str) -> io::Result<Handle> {
+    let sd = SecurityDescriptor::from_sddl(sddl)?;
+    let attrs = sd.attributes();
+    let w = wide(name);
+    unsafe {
+        CreateEventW(Some(&attrs), true, false, PCWSTR(w.as_ptr())).map(Handle).map_err(|e| io::Error::other(e.to_string()))
+    }
+}
+
+/// Open an existing named event for waiting.
+pub fn open_event_for_wait(name: &str) -> io::Result<Handle> {
+    use windows::Win32::System::Threading::{OpenEventW, SYNCHRONIZATION_SYNCHRONIZE};
+    let w = wide(name);
+    unsafe { OpenEventW(SYNCHRONIZATION_SYNCHRONIZE, false, PCWSTR(w.as_ptr())).map(Handle).map_err(|e| io::Error::other(e.to_string())) }
 }
