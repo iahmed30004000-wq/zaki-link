@@ -522,7 +522,7 @@ function onRemoteInput(m, s) {
 function onCtrl(m, s) {
   if (m.op === 'cfg') {
     s.cfg = {
-      monitor: num(m.monitor, 0, 16) | 0, fps: num(m.fps, 1, 60) | 0,
+      monitor: m.monitor === undefined ? S.hostMonitor : num(m.monitor, 0, 16) | 0, fps: num(m.fps, 1, 60) | 0,
       quality: num(m.quality, 10, 95) | 0, scale: num(m.scale, 0.25, 1),
     };
     S.hostMonitor = s.cfg.monitor;

@@ -103,7 +103,7 @@ const near = (a, b, eps = 1e-9) => assert.ok(Math.abs(a - b) <= eps, `${a} !~ ${
   console.log('ok  double click');
 }
 
-// ---- two-finger vertical drag = wheel, dy positive = scroll up, clamped to +-2400 ----
+// ---- two-finger drag = wheel (scale 1). Host units: dy > 0 scroll up, dx > 0 scroll right; both axes "natural" (content follows the fingers) ----
 {
   const { g, take } = rig();
   g.pointerDown(1, 150, 200, 0); g.pointerDown(2, 250, 200, 5);
@@ -114,21 +114,72 @@ const near = (a, b, eps = 1e-9) => assert.ok(Math.abs(a - b) <= eps, `${a} !~ ${
   let e = take();
   const w = e.filter((x) => x.type === 'wheel');
   assert.ok(w.length >= 1);
-  assert.equal(w.reduce((a, x) => a + x.dy, 0), -60, 'finger moves down 20px -> dy = -20 * 3');
+  assert.equal(w.reduce((a, x) => a + x.dy, 0), 60, 'finger moves down 20px -> content follows -> view scrolls up -> dy = +20 * 3');
   assert.ok(e.every((x) => x.type === 'wheel'), 'only wheel events');
-  // finger drags UP -> positive dy (the host convention: dy > 0 scrolls up), i.e. dy = -fingerDeltaY * k
+  // finger drags UP -> the view scrolls down -> negative dy
   g.pointerMove(1, 150, 150, 40); g.pointerMove(2, 250, 150, 41);   // 100px up
   e = take();
-  assert.equal(e.reduce((a, x) => a + (x.dy || 0), 0), 300);
+  assert.equal(e.reduce((a, x) => a + (x.dy || 0), 0), -300);
   // a huge jump is clamped per event
   g.pointerMove(1, 150, -1500, 50); g.pointerMove(2, 250, -1500, 51);
   e = take();
   assert.ok(e.length > 0 && e.every((x) => Math.abs(x.dy) <= 2400));
-  assert.ok(e.some((x) => x.dy === 2400), 'clamped to +2400');
+  assert.ok(e.some((x) => x.dy === -2400), 'clamped to -2400');
   g.pointerUp(1, 150, -1500, 60); g.pointerUp(2, 250, -1500, 61);
   assert.deepEqual(take(), [], 'no click after a scroll');
   assert.deepEqual({ ...g.view }, { scale: 1, tx: 0, ty: 0 });
   console.log('ok  two-finger wheel');
+}
+
+// two fingers (ids 1,2) at (150,200) and (250,200) move together in small steps (< pinchSlop, so it never looks like a pinch)
+function twoFingers(g, steps, sx, sy, t0 = 0) {
+  let x1 = 150, x2 = 250, y = 200, t = t0;
+  g.pointerDown(1, x1, y, t); g.pointerDown(2, x2, y, t + 5);
+  for (let i = 0; i < steps; i++) { t += 10; x1 += sx; x2 += sx; y += sy; g.pointerMove(1, x1, y, t); g.pointerMove(2, x2, y, t + 1); }
+  return { up(tt = t + 50) { g.pointerUp(1, x1, y, tt); g.pointerUp(2, x2, y, tt + 1); } };
+}
+
+// ---- horizontal two-finger drag uses the same "content follows the fingers" convention: finger right -> dx < 0 ----
+{
+  const { g, take } = rig();
+  const f = twoFingers(g, 6, 10, 0);
+  const e = take();
+  assert.ok(e.length > 0 && e.every((x) => x.type === 'wheel' && x.dy === 0), 'only horizontal wheel: ' + shape(e));
+  assert.ok(e.every((x) => x.dx < 0), 'finger right -> dx < 0');
+  f.up(); assert.deepEqual(take(), []);
+  const h = rig(); const f2 = twoFingers(h.g, 6, -10, 0);
+  assert.ok(h.take().every((x) => x.type === 'wheel' && x.dx > 0), 'finger left -> dx > 0');
+  f2.up();
+  console.log('ok  two-finger horizontal wheel');
+}
+
+// ---- zoomed in (scale > 1): a two-finger parallel drag PANS the view locally (no host wheel), clamped to the screen ----
+{
+  const { g, take } = rig();
+  g.setView(3, 0, 0); take();                          // zoom without a pinch
+  const v0 = g.view;
+  assert.equal(v0.scale, 3);
+  const f = twoFingers(g, 5, -10, 0);                  // fingers move 50px LEFT: the picture follows
+  let e = take();
+  assert.ok(e.length > 0 && e.every((x) => x.type === 'view'), 'pan emits only view events: ' + shape(e));
+  assert.equal(g.view.scale, 3);
+  assert.ok(g.view.tx < v0.tx, 'picture moved left with the fingers');
+  assert.ok(g.view.tx > v0.tx - 51 && g.view.tx < v0.tx - 29, 'roughly the finger travel: ' + (g.view.tx - v0.tx));
+  f.up(); assert.deepEqual(take(), [], 'no click / wheel after a pan');
+  // vertical pan, far beyond the edge: clamped so the picture always covers the viewport
+  const f2 = twoFingers(g, 200, 10, 10, 1000);
+  take();
+  const r = g.drawn();
+  assert.ok(r.left <= VIEWPORT.left + 1e-6 && r.left + r.width >= VIEWPORT.left + VIEWPORT.width - 1e-6, 'horizontal clamp');
+  assert.ok(r.top <= VIEWPORT.top + 1e-6 && r.top + r.height >= VIEWPORT.top + VIEWPORT.height - 1e-6, 'vertical clamp');
+  assert.ok(Math.abs(r.top - VIEWPORT.top) < 1e-6 || Math.abs(r.top + r.height - VIEWPORT.height) < 1e-6, 'pinned against an edge');
+  f2.up(); take();
+  // back at scale 1 the same gesture scrolls the host again
+  g.resetView(); take();
+  const f3 = twoFingers(g, 6, 0, 10, 5000);
+  assert.ok(take().some((x) => x.type === 'wheel' && x.dy > 0), 'scale 1: finger down -> wheel dy > 0');
+  f3.up(); take();
+  console.log('ok  two-finger pan when zoomed');
 }
 
 // ---- pinch: LOCAL zoom only, no network events (move/down/up/wheel), view clamped ----

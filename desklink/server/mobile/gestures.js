@@ -3,12 +3,15 @@
 // Pure logic: no DOM, injectable time (every call takes `t` in ms), emits abstract events:
 //   {type:'move',  x, y}        absolute pointer position, 0..1 of the remote screen
 //   {type:'down',  b} / {type:'up', b}   mouse button (0 left, 2 right)
-//   {type:'wheel', dx, dy}      host wheel units (dy > 0 = scroll up), already clamped
+//   {type:'wheel', dx, dy}      host wheel units (Windows convention: dx > 0 = scroll right, dy > 0 = scroll up), already clamped.
+//                               Both axes are "natural": the content follows the fingers, so a finger dragging DOWN
+//                               gives dy > 0 and a finger dragging RIGHT gives dx < 0 (the view moves left).
 //   {type:'view',  scale, tx, ty}  LOCAL zoom/pan only (never sent to the host)
 //   {type:'release'}            everything must be let go (cancel / blur / page hidden)
 // Default TRACKPAD mode: a virtual cursor is moved by finger deltas.
 //   1 finger tap = left click | 2 finger tap = right click | long press = right click
-//   double tap then hold + drag = left drag | 2 finger vertical drag = wheel | pinch / pan = local zoom
+//   double tap then hold + drag = left drag | pinch = local zoom
+//   2 finger parallel drag: view scale = 1 -> host wheel (both axes) | view scale > 1 -> pans the zoomed view locally
 // DIRECT mode (tablets): the finger position is the pointer position.
 // A pressed button is ALWAYS paired with a release, also on cancel.
 (function (root) {
@@ -133,9 +136,13 @@
         const left = cur.cx - u * b.width * ns, top = cur.cy - w * b.height * ns;
         setView(ns, left - b.left, top - b.top);
       } else {
-        const dy = clamp(Math.round(-(cur.cy - r.cy) * cfg.wheelK), -cfg.wheelMax, cfg.wheelMax);
-        const dx = clamp(Math.round(-(cur.cx - r.cx) * cfg.wheelK), -cfg.wheelMax, cfg.wheelMax);
-        if (dx !== 0 || dy !== 0) emit({ type: 'wheel', dx, dy });
+        if (view.scale > 1.001) {
+          setView(view.scale, view.tx + (cur.cx - r.cx), view.ty + (cur.cy - r.cy));   // the picture follows the fingers, clamped to the screen
+        } else {
+          const dy = clamp(Math.round((cur.cy - r.cy) * cfg.wheelK), -cfg.wheelMax, cfg.wheelMax);    // finger down -> scroll up (dy > 0)
+          const dx = clamp(Math.round(-(cur.cx - r.cx) * cfg.wheelK), -cfg.wheelMax, cfg.wheelMax);   // finger right -> scroll left (dx < 0)
+          if (dx !== 0 || dy !== 0) emit({ type: 'wheel', dx, dy });
+        }
       }
       r.cx = cur.cx; r.cy = cur.cy; r.d = cur.d;
     }

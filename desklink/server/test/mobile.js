@@ -7,6 +7,10 @@ import path from 'node:path';
 
 process.env.PORT = '0';
 process.env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'desklink-m-'));
+// track every read stream the server opens, to prove none is left open (fd leak) when a client aborts a download
+const opened = [];
+const realCreateReadStream = fs.createReadStream;
+fs.createReadStream = (...a) => { const rs = realCreateReadStream.apply(fs, a); opened.push(rs); return rs; };
 const { server, shutdown } = await import('../server.js');
 await new Promise((r) => (server.listening ? r() : server.once('listening', r)));
 const port = server.address().port;
@@ -101,6 +105,39 @@ r = await get('/mx/'); assert.equal(r.status, 404);
 r = await get('/update/windows-x86_64/9.9.9'); assert.ok([200, 204, 404].includes(r.status), 'update route still answers: ' + r.status);
 r = await get('/update/files/nope.txt'); assert.equal(r.status, 404);
 console.log('ok  health / update / 404 unchanged');
+
+// a client that aborts mid-download must not leak the file descriptor (server.js /m/ handler and updates.js GET)
+{
+  const big = path.join(process.env.DATA_DIR, 'updates', 'big.bin');
+  fs.writeFileSync(big, Buffer.alloc(48 * 1024 * 1024, 1));
+  const abort = (url, afterBytes) => new Promise((resolve) => {
+    const sock = net.connect(port, '127.0.0.1', () => sock.write(`GET ${url} HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nConnection: close\r\n\r\n`));
+    let got = 0;
+    sock.on('data', (c) => { got += c.length; if (got >= afterBytes) sock.destroy(); });
+    sock.on('close', resolve); sock.on('error', () => {});
+  });
+  const before = opened.length;
+  await abort('/update/files/big.bin', 1024);
+  await abort('/m/icon-512.png', 0);
+  await abort('/m/mobile.js', 0);
+  assert.ok(opened.length - before >= 2, 'the downloads opened read streams');
+  for (let i = 0; i < 40 && opened.slice(before).some((rs) => !rs.destroyed); i++) await new Promise((r) => setTimeout(r, 50));
+  assert.ok(opened.slice(before).every((rs) => rs.destroyed), 'every read stream is destroyed after the client aborted');
+  fs.rmSync(big, { force: true });
+  console.log('ok  aborted downloads do not leak read streams');
+}
+
+// source-level guarantees of the phone client (it needs a browser to run, so assert on the shipped files)
+{
+  const src = fs.readFileSync(new URL('../mobile/mobile.js', import.meta.url), 'utf8');
+  const i18n = fs.readFileSync(new URL('../mobile/i18n-ar.js', import.meta.url), 'utf8');
+  const cfg = src.match(/op: 'cfg'[^\n]*/)[0];
+  assert.ok(!/monitor/.test(cfg), "sendCfg must not send a monitor (it would flip the host's shared capture monitor)");
+  assert.ok(/sstore\.get\('id'\)/.test(src) && !/[^s]store\.get\('id'\)/.test(src), 'identity comes from sessionStorage (per tab)');
+  assert.match(i18n, /arabic_hint:\s*'[^']*مزامنة الحافظة/, 'one-time hint about clipboard sync is in the i18n');
+  for (const [, k] of src.matchAll(/\bt\('([a-z0-9_]+)'/g)) assert.ok(new RegExp('\\b' + k + ':').test(i18n), 'missing i18n key: ' + k);
+  console.log('ok  phone client guarantees');
+}
 
 console.log('mobile route tests passed');
 shutdown(0);

@@ -22,6 +22,7 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
+import { pipeline } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer } from 'ws';
 import { createUpdateHandler } from './updates.js';
@@ -122,9 +123,8 @@ function mobileHandler(req, res) {
     headers['content-length'] = st.size;
     res.writeHead(200, headers);
     if (req.method === 'HEAD') { res.end(); return; }
-    const rs = fs.createReadStream(file);
-    rs.on('error', () => res.destroy());
-    rs.pipe(res);
+    // pipeline destroys the read stream (closing its fd) when the client aborts or the read fails
+    pipeline(fs.createReadStream(file), res, () => {});
   });
   return true;
 }

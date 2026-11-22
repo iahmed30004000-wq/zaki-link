@@ -28,13 +28,13 @@
   }
   applyI18n();
 
-  function toast(msg, isErr = false) {
+  function toast(msg, isErr = false, ms) {
     const el = document.createElement('div');
     el.className = 'toast' + (isErr ? ' err' : '');
     el.textContent = msg;
     $('#toasts').append(el);
     while ($('#toasts').children.length > 4) $('#toasts').firstChild.remove();
-    setTimeout(() => el.remove(), isErr ? 5000 : 2500);
+    setTimeout(() => el.remove(), ms || (isErr ? 5000 : 2500));
   }
   const showErr = (msg) => { const e = $('#err'); e.textContent = msg; e.hidden = !msg; };
 
@@ -46,12 +46,15 @@
   }
 
   /* ------------------------------------------------------------------ state */
+  // The identity (relay id + key) lives in sessionStorage, i.e. PER TAB: two tabs / the installed PWA next to a tab
+  // must not share one id, or the relay's register() would make them kick each other off. A reload of the same tab
+  // keeps sessionStorage, so the session resume still works; a new tab gets a fresh random identity.
   function loadIdentity() {
-    let id = Number(store.get('id'));
-    let key = store.get('key');
+    let id = Number(sstore.get('id'));
+    let key = sstore.get('key');
     if (!(Number.isInteger(id) && id >= 100000000 && id <= 999999999)) id = randomId();
     if (!(typeof key === 'string' && /^[0-9a-f]{32}$/.test(key))) key = hex(rand(16));
-    store.set('id', String(id)); store.set('key', key);
+    sstore.set('id', String(id)); sstore.set('key', key);
     return { id, key };
   }
   function randomId() {
@@ -160,7 +163,7 @@
   }
   function onServerError(m) {
     if (m.code === 'id_taken') {
-      S.id = randomId(); S.key = hex(rand(16)); store.set('id', String(S.id)); store.set('key', S.key);
+      S.id = randomId(); S.key = hex(rand(16)); sstore.set('id', String(S.id)); sstore.set('key', S.key);
       send({ t: 'register', id: S.id, key: S.key });
     } else if (m.code === 'rate_limited') failPending(t('err_rate'));
     else if (m.code === 'no_session') {
@@ -235,7 +238,7 @@
   const kb = $('#kb');
 
   function startSession(id, info, resumed) {
-    S.sess = { id, perms: info.perms, screens: info.screens, monitor: info.monitor, name: info.name,
+    S.sess = { id, perms: info.perms, screens: info.screens, name: info.name,
       quality: info.quality === 'balanced' ? 'balanced' : 'speed', peerDown: false, latest: null, decoding: false, frames: 0 };
     S.linkDown = false; S.lastMM = null;
     saveSess();
@@ -277,12 +280,15 @@
     try { if (document.fullscreenElement) document.exitFullscreen(); } catch { /* ignore */ }
     $('#session').hidden = true; $('#connect').hidden = false;
     setConnecting(false);
-    showErr(msg || '');
+    if (opts.toast) { showErr(''); if (msg) toast(msg); }     // the user ended it themselves: not an error
+    else showErr(msg || '');
   }
   function sendCfg(fps) {
     const s = S.sess; if (!s) return;
     const q = P.PRESETS[s.quality];
-    send({ t: 'ctrl', to: s.id, op: 'cfg', monitor: s.monitor, fps: fps ?? q.fps, quality: q.quality, scale: q.scale });
+    // no `monitor` field on purpose: the host keeps ONE capture monitor shared by every viewer (last writer wins),
+    // and the phone has no monitor picker, so it must never move it
+    send({ t: 'ctrl', to: s.id, op: 'cfg', fps: fps ?? q.fps, quality: q.quality, scale: q.scale });
   }
 
   /* ---- link state ---- */
@@ -468,7 +474,16 @@
     if (!text || !canControl()) return;
     const keys = P.textToKeys(text);
     if (keys) return sendEvents(keys);
+    hintArabicOnce();
     pasteQueue(text, true);                              // Arabic etc.: no key exists, go through the host clipboard + Ctrl+V
+  }
+  // The protocol has no ack for 'clip', so the phone cannot know whether the host took it (clipboard sync off, or we are not
+  // its clip peer): then Ctrl+V pastes whatever was on the PC clipboard before. Tell the user once what Arabic typing needs.
+  let hintShown = false;
+  function hintArabicOnce() {
+    if (hintShown || store.get('hint_ar') === '1') return;
+    hintShown = true; store.set('hint_ar', '1');
+    toast(t('arabic_hint'), false, 9000);
   }
   // the host only takes a 'clip' from the viewer that is driving it: make sure it knows it is us (re-send the last position)
   function ensureDriver() { if (S.lastMM) sendIn({ k: 'mm', ...S.lastMM }); }
@@ -477,10 +492,15 @@
     text = text.slice(0, P.CLIP_MAX);
     pasteChain = pasteChain.then(() => new Promise((resolve) => {
       if (!S.sess) return resolve();
+      const sess = S.sess;
       ensureDriver();
-      send({ t: 'clip', to: S.sess.id, text });
+      send({ t: 'clip', to: sess.id, text });
       if (!thenPaste) return resolve();
+      let pasted = false;                                // exactly one Ctrl+V per queued text
       setTimeout(() => {
+        if (pasted) return;
+        pasted = true;
+        if (S.sess !== sess) return resolve();           // the session ended meanwhile: never paste into whatever comes next
         for (const ev of [{ k: 'kd', code: 'ControlLeft' }, { k: 'kd', code: 'KeyV' }, { k: 'ku', code: 'KeyV' }, { k: 'ku', code: 'ControlLeft' }]) sendIn(ev);
         resolve();
       }, 150);
@@ -588,7 +608,7 @@
   $('#b-full').addEventListener('click', () => {
     try { if (document.fullscreenElement) document.exitFullscreen(); else document.documentElement.requestFullscreen({ navigationUI: 'hide' }); } catch { /* ignore */ }
   });
-  $('#b-end').addEventListener('click', () => endSession(t('ended')));
+  $('#b-end').addEventListener('click', () => endSession(t('ended'), { toast: true }));
 
   /* ---- chat ---- */
   function addChat(text, mine, who) {
@@ -652,12 +672,16 @@
 
   /* ------------------------------------------------------------------ lifecycle */
   async function lockScreen() {
+    if (S.wakeBusy) return;
     try {
       if (S.sess && !document.hidden && navigator.wakeLock && !S.wake) {
+        S.wakeBusy = true;
         const w = await navigator.wakeLock.request('screen');
+        S.wakeBusy = false;
+        if (!S.sess || document.hidden) { try { w.release(); } catch { /* ignore */ } return; }   // the session ended while the request was pending
         S.wake = w; w.addEventListener('release', () => { if (S.wake === w) S.wake = null; });
       }
-    } catch { /* not supported / denied */ }
+    } catch { S.wakeBusy = false; /* not supported / denied */ }
   }
   function unlockScreen() { try { if (S.wake) S.wake.release(); } catch { /* ignore */ } S.wake = null; }
 
@@ -678,7 +702,21 @@
     layout();
   }
   document.addEventListener('visibilitychange', () => { if (document.hidden) onHidden(); else onVisible(); });
-  window.addEventListener('pagehide', onHidden);
+  // Leaving for good (tab closed / navigated away): tell the host so it does not keep a ghost viewer for the 120 s grace.
+  // A reload must keep the session (it resumes), and the page cannot tell a reload from a close on pagehide, so the
+  // Navigation API (where available) marks reloads; bfcache (persisted) pages may come back, so they only go to the background.
+  let reloadAt = 0;
+  try { if (window.navigation) window.navigation.addEventListener('navigate', (e) => { if (e.navigationType === 'reload') reloadAt = Date.now(); }); } catch { /* ignore */ }
+  window.addEventListener('pagehide', (e) => {
+    const s = S.sess;
+    if (s && !e.persisted && Date.now() - reloadAt > 60000) {
+      releaseAll(true);
+      send({ t: 'bye', to: s.id, reason: 'closed' });
+      sstore.del('sess');
+      return;
+    }
+    onHidden();
+  });
   window.addEventListener('pageshow', onVisible);
   window.addEventListener('online', () => { reconnectNow(); if (S.sess && S.ws && S.ws.readyState === WebSocket.OPEN) probeLink(); });
   window.addEventListener('blur', () => { if (S.sess) releaseAll(true); });
