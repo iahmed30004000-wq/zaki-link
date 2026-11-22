@@ -1,15 +1,21 @@
 //! Screen capture + JPEG encoding. Runs on its own thread and streams raw
 //! frames to the webview through a Tauri `Channel`.
 //!
-//! Each message pushed to the channel is `[5 reserved bytes][JPEG]`. The
-//! frontend fills the reserved bytes with `[u32 peerId][u8 kind=1]` and sends
-//! the very same buffer over the websocket, so no frame is ever copied.
+//! Each message pushed to the channel starts with reserved header bytes that the
+//! frontend completes with the peer id and sends over the websocket unchanged,
+//! so no frame is ever copied:
+//!   JPEG  : `[u32 peerId][u8 kind=1][JPEG]`
+//!   H.264 : `[u32 peerId][u8 kind=5][u8 flags bit0=IDR][u32 seq][Annex-B]`
+//! (Rust pre-fills the kind byte, the frontend only writes the peer id.)
+//! H.264 is used only when the host turned it on and every viewer can decode it
+//! (`CaptureCfg::codec == 1`); any encoder error falls back to JPEG for the session.
 //!
 //! Memory: only ONE full-size frame is alive at a time. "Did the screen
 //! change?" is answered by comparing small per-row-block hashes instead of
 //! keeping the previous frame around, and the capture loop survives a panic
 //! inside the capture backend (restarts instead of silently freezing).
 
+use crate::h264::{self, H264Encoder};
 use jpeg_encoder::{ColorType, Encoder, SamplingFactor};
 use serde::{Deserialize, Serialize};
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -18,8 +24,6 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::ipc::{Channel, InvokeResponseBody};
 use xcap::Monitor;
-
-pub const HEADER_LEN: usize = 5;
 
 #[derive(Serialize, Clone)]
 pub struct MonitorInfo {
@@ -40,6 +44,10 @@ pub struct CaptureCfg {
     pub quality: u8,
     /// 0.25..=1.0 downscale factor applied before encoding
     pub scale: f32,
+    /// 0 = JPEG (default, also when absent), 1 = H.264. The bitrate is always derived on the
+    /// host from pixels * fps; a viewer can never choose it.
+    #[serde(default)]
+    pub codec: u8,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -157,8 +165,17 @@ struct Loop {
     active_monitor: usize,
     last_out: usize,
     idle_streak: u32,
+    /// H.264 state (None while JPEG is in use, so the encoder's memory is released)
+    h264: Option<H264Encoder>,
+    /// the encoder failed once: this capture session stays on JPEG
+    h264_failed: bool,
+    /// frame counter of kind-5 messages (monotonic for the whole capture session)
+    seq: u32,
+    /// a changed H.264 frame was sent and the screen has not been re-sent as a clean IDR yet
+    idle_key_pending: bool,
 }
 
+#[derive(PartialEq)]
 enum Flow {
     Next,
     Stop,
@@ -174,6 +191,7 @@ fn run(state: Arc<CaptureState>, gen: u64, channel: Channel<InvokeResponseBody>)
                 // capture backend panicked: reset everything and try again
                 lp.monitor = None;
                 lp.prev.clear();
+                lp.h264 = None;
                 std::thread::sleep(Duration::from_millis(500));
             }
         }
@@ -195,6 +213,11 @@ fn step(state: &CaptureState, channel: &Channel<InvokeResponseBody>, lp: &mut Lo
         });
         lp.active_monitor = cfg.monitor;
         lp.prev.clear();
+        lp.h264 = None; // different picture size: the encoder is recreated
+    }
+    if cfg.codec != 1 {
+        lp.h264 = None; // back to JPEG (or capture settings changed): release the encoder's memory
+        lp.idle_key_pending = false;
     }
     let mut budget = Duration::from_micros(1_000_000 / cfg.fps.clamp(1, 60) as u64);
     // a static screen is polled slower: less CPU, same responsiveness to change
@@ -227,34 +250,96 @@ fn step(state: &CaptureState, channel: &Channel<InvokeResponseBody>, lp: &mut Lo
         lp.idle_streak = 0;
         lp.prev = hashes;
         lp.prev_dims = (w, h);
-
-        let (data, ow, oh): (&[u8], u32, u32) = if cfg.scale < 0.99 {
-            let s = cfg.scale.clamp(0.1, 1.0);
-            let (nw, nh) = (((w as f32 * s) as u32).max(2), ((h as f32 * s) as u32).max(2));
-            downscale(&raw, w, h, nw, nh, &mut lp.scaled);
-            (&lp.scaled, nw, nh)
-        } else {
-            (&raw, w, h)
-        };
-
-        let mut out = Vec::with_capacity(lp.last_out.max(64 * 1024) + 4096);
-        out.extend_from_slice(&[0u8; HEADER_LEN]);
-        let mut enc = Encoder::new(&mut out, cfg.quality.clamp(1, 100));
-        enc.set_sampling_factor(SamplingFactor::R_4_2_0);
-        if enc.encode(data, ow as u16, oh as u16, ColorType::Rgba).is_ok() {
-            lp.last_out = out.len();
-            if channel.send(InvokeResponseBody::Raw(out)).is_err() {
-                return Flow::Stop; // webview went away
-            }
+        if emit(lp, &cfg, channel, &raw, w, h, force) == Flow::Stop {
+            return Flow::Stop; // webview went away
         }
     } else {
         lp.idle_streak = lp.idle_streak.saturating_add(1);
+        // motion just stopped: send the (now static) picture once more as a clean IDR so text
+        // sharpens; the screen then stays at 0 fps until something changes
+        if lp.idle_key_pending && lp.idle_streak >= 3 && lp.h264.is_some() && cfg.codec == 1 {
+            lp.idle_key_pending = false;
+            if emit(lp, &cfg, channel, &raw, w, h, true) == Flow::Stop {
+                return Flow::Stop;
+            }
+        }
     }
     drop(raw);
 
     let elapsed = started.elapsed();
     if elapsed < budget {
         std::thread::sleep(budget - elapsed);
+    }
+    Flow::Next
+}
+
+/// Encode and send one picture: H.264 when asked for (and healthy), JPEG otherwise.
+fn emit(lp: &mut Loop, cfg: &CaptureCfg, channel: &Channel<InvokeResponseBody>, raw: &[u8], w: u32, h: u32, force_key: bool) -> Flow {
+    let want_h264 = cfg.codec == 1 && !lp.h264_failed && h264::supported();
+    let s = if cfg.scale < 0.99 { cfg.scale.clamp(0.1, 1.0) } else { 1.0 };
+    let (mut nw, mut nh) = (((w as f32 * s) as u32).max(2), ((h as f32 * s) as u32).max(2));
+    if want_h264 {
+        // 4:2:0 needs even dimensions
+        nw = h264::even(nw);
+        nh = h264::even(nh);
+    }
+    let resized = cfg.scale < 0.99 || (nw, nh) != (w, h);
+    if resized {
+        downscale(raw, w, h, nw, nh, &mut lp.scaled);
+    }
+    let (data, ow, oh): (&[u8], u32, u32) = if resized { (&lp.scaled, nw, nh) } else { (raw, w, h) };
+
+    if want_h264 {
+        let fps = cfg.fps.clamp(1, 60);
+        // only a different picture size needs a new encoder; a rate change (a viewer tab going to the
+        // background, a quality switch) just retunes it, so nobody gets a forced IDR for it
+        let fresh = match &lp.h264 {
+            Some(e) => e.size() != (ow, oh),
+            None => true,
+        };
+        if let Some(e) = lp.h264.as_mut() {
+            if !fresh && e.fps() != fps {
+                e.set_rate(fps, h264::bitrate_kbps(ow, oh, fps));
+            }
+        }
+        if fresh {
+            lp.h264 = None; // release the old one before creating the new one
+            match H264Encoder::new(ow, oh, fps, h264::bitrate_kbps(ow, oh, fps)) {
+                Ok(e) => lp.h264 = Some(e),
+                Err(_) => lp.h264_failed = true,
+            }
+        }
+        if let Some(enc) = lp.h264.as_mut() {
+            let mut out = Vec::with_capacity(lp.last_out.max(64 * 1024) + 4096);
+            out.extend_from_slice(&[0, 0, 0, 0, 5, 0, 0, 0, 0, 0]);
+            match enc.encode_into(data, force_key || fresh, &mut out) {
+                Ok(Some(key)) => {
+                    lp.seq = lp.seq.wrapping_add(1);
+                    out[5] = key as u8;
+                    out[6..10].copy_from_slice(&lp.seq.to_be_bytes());
+                    lp.last_out = out.len();
+                    lp.idle_key_pending = !key;
+                    return if channel.send(InvokeResponseBody::Raw(out)).is_err() { Flow::Stop } else { Flow::Next };
+                }
+                Ok(None) => return Flow::Next, // the encoder wants more input before it emits anything
+                Err(_) => {
+                    // never leave the session without a picture: drop H.264 and carry on with JPEG
+                    lp.h264 = None;
+                    lp.h264_failed = true;
+                }
+            }
+        }
+    }
+
+    let mut out = Vec::with_capacity(lp.last_out.max(64 * 1024) + 4096);
+    out.extend_from_slice(&[0, 0, 0, 0, 1]);
+    let mut enc = Encoder::new(&mut out, cfg.quality.clamp(1, 100));
+    enc.set_sampling_factor(SamplingFactor::R_4_2_0);
+    if enc.encode(data, ow as u16, oh as u16, ColorType::Rgba).is_ok() {
+        lp.last_out = out.len();
+        if channel.send(InvokeResponseBody::Raw(out)).is_err() {
+            return Flow::Stop;
+        }
     }
     Flow::Next
 }

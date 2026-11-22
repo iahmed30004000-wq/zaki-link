@@ -25,7 +25,7 @@ const RESERVED: [&str; 22] = [
     "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
 ];
 
-pub fn sanitize(name: &str) -> String {
+pub(crate) fn sanitize(name: &str) -> String {
     let base = name.rsplit(['/', '\\']).next().unwrap_or("");
     let mut s: String = base
         .chars()
@@ -44,7 +44,7 @@ pub fn sanitize(name: &str) -> String {
     s
 }
 
-fn unique_path(dir: &Path, name: &str) -> PathBuf {
+pub(crate) fn unique_path(dir: &Path, name: &str) -> PathBuf {
     let p = dir.join(name);
     if !p.exists() {
         return p;
@@ -111,5 +111,7 @@ mod tests {
         assert_eq!(sanitize("we:ird?.txt"), "we_ird_.txt");
         assert_eq!(sanitize(""), "_");
         assert_eq!(sanitize("..."), "_");
+        assert_eq!(sanitize("a. "), "a");
+        assert_eq!(sanitize("con.txt"), "_con.txt");
     }
 }

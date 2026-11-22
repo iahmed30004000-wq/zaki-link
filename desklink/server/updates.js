@@ -8,6 +8,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { pipeline } from 'node:stream';
 
 const MAX_UPLOAD = 64 * 1024 * 1024;
 const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,120}$/;
@@ -60,7 +61,7 @@ export function createUpdateHandler({ dataDir, token = process.env.UPDATE_TOKEN 
         fs.stat(file, (err, st) => {
           if (err || !st.isFile()) return reply(res, 404);
           res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': st.size, 'cache-control': 'no-store' });
-          fs.createReadStream(file).pipe(res);
+          pipeline(fs.createReadStream(file), res, () => {});   // closes the fd when the client aborts
         });
         return true;
       }
