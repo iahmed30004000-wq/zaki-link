@@ -262,6 +262,7 @@ function onBinary(buf) {
   if (kind === 1 && s.role === 'viewer') onVideo(s, buf);
   else if (kind === 2) onFileChunk(buf, from);
   else if (kind === 3 && s.role === 'viewer') onAudioPacket(s, buf);
+  else if (kind === 4) onClipImage(s, buf).catch(() => {});
 }
 
 /* ------------------------------------------------------------------ identity UI */
@@ -1340,7 +1341,11 @@ async function clipTick() {
     if (r.seq === clip.seq) return;
     clip.seq = r.seq;
     if (first) { clip.last = typeof r.text === 'string' ? r.text : ''; return; }   // what was already copied before the session stays private
-    if (typeof r.text !== 'string' || !r.text || r.text === clip.last) return;
+    if (typeof r.text !== 'string' || !r.text) {
+      if (r.image && clipTargets().length) { clip.last = ''; await clipSendImage(); }
+      return;
+    }
+    if (r.text === clip.last) return;
     clip.last = r.text;
     for (const s of clipTargets()) send({ t: 'clip', to: s.id, text: r.text });
   } catch { /* clipboard busy or unavailable: try again next tick */ }
@@ -1353,6 +1358,66 @@ async function onClip(m) {
   if (clipPeer()?.id !== s.id) return;                         // only the peer I currently share the clipboard with
   clip.last = m.text;
   try { clip.seq = await invoke('clip_set', { text: m.text }); } catch { /* ignore */ }
+}
+
+// ---- clipboard images: host/viewer copy a picture -> BMP (native) -> PNG/JPEG <= 1.5 MB -> relay kind 4 -> DIB (native) ----
+const CLIP_IMG_MAX = 1_500_000;            // the relay caps a frame at 2 MB
+const CLIP_IMG_PIXELS = 12_000_000;        // keeps the DIB under the 48 MB native cap
+async function clipEncodeImage(bmp) {
+  const bitmap = await createImageBitmap(new Blob([bmp], { type: 'image/bmp' }));
+  try {
+    let w = bitmap.width, h = bitmap.height;
+    while (w * h > CLIP_IMG_PIXELS) { w = Math.round(w * 0.8); h = Math.round(h * 0.8); }
+    for (let step = 0; step < 5; step++) {
+      const cv = new OffscreenCanvas(w, h);
+      const g = cv.getContext('2d');
+      g.fillStyle = '#fff'; g.fillRect(0, 0, w, h);          // a clipboard bitmap has no meaningful alpha
+      g.drawImage(bitmap, 0, 0, w, h);
+      let b = await cv.convertToBlob({ type: 'image/png' });
+      if (b.size <= CLIP_IMG_MAX) return b;
+      b = await cv.convertToBlob({ type: 'image/jpeg', quality: 0.85 });
+      if (b.size <= CLIP_IMG_MAX) return b;
+      w = Math.max(1, Math.round(w * 0.7)); h = Math.max(1, Math.round(h * 0.7));
+    }
+    return null;
+  } finally { bitmap.close(); }
+}
+async function clipSendImage() {
+  const targets = clipTargets();
+  if (!targets.length || S.linkDown || S.ws?.readyState !== WebSocket.OPEN) return;
+  const bmp = await invoke('clip_get_image');
+  const blob = await clipEncodeImage(bmp);
+  if (!blob) return;
+  const body = new Uint8Array(await blob.arrayBuffer());
+  for (const s of targets) {
+    const buf = new Uint8Array(5 + body.length);
+    new DataView(buf.buffer).setUint32(0, s.id); buf[4] = 4;
+    buf.set(body, 5);
+    S.ws.send(buf);
+  }
+}
+async function onClipImage(s, buf) {
+  if (!S.clipSync || !s.perms.control || clipPeer()?.id !== s.id || buf.byteLength < 16 || buf.byteLength > CLIP_IMG_MAX + 8) return;
+  const bitmap = await createImageBitmap(new Blob([new Uint8Array(buf, 5)]));
+  try {
+    const w = bitmap.width, h = bitmap.height;
+    if (!w || !h || w * h > CLIP_IMG_PIXELS) return;
+    const cv = new OffscreenCanvas(w, h);
+    const g = cv.getContext('2d', { willReadFrequently: true });
+    g.fillStyle = '#fff'; g.fillRect(0, 0, w, h);
+    g.drawImage(bitmap, 0, 0);
+    const px = g.getImageData(0, 0, w, h).data;
+    const dib = new Uint8Array(40 + w * h * 4);
+    const dv = new DataView(dib.buffer);
+    dv.setUint32(0, 40, true); dv.setInt32(4, w, true); dv.setInt32(8, h, true);
+    dv.setUint16(12, 1, true); dv.setUint16(14, 32, true); dv.setUint32(20, w * h * 4, true);
+    for (let y = 0; y < h; y++) {                              // DIB rows run bottom-up, pixels are BGRA
+      let o = 40 + (h - 1 - y) * w * 4, i = y * w * 4;
+      for (let x = 0; x < w; x++, o += 4, i += 4) { dib[o] = px[i + 2]; dib[o + 1] = px[i + 1]; dib[o + 2] = px[i]; dib[o + 3] = 255; }
+    }
+    clip.last = '';
+    clip.seq = await invoke('clip_set_image', dib);
+  } finally { bitmap.close(); }
 }
 
 /* ------------------------------------------------------------------ audio */

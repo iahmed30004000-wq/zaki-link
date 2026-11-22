@@ -61,6 +61,19 @@ fn clip_set(text: String) -> u32 {
 }
 
 #[tauri::command]
+fn clip_get_image() -> Result<tauri::ipc::Response, String> {
+    clipboard::get_image().map(tauri::ipc::Response::new).ok_or_else(|| "no image".to_string())
+}
+
+#[tauri::command]
+fn clip_set_image(request: Request<'_>) -> Result<u32, String> {
+    let InvokeBody::Raw(data) = request.body() else {
+        return Err("expected a raw body".into());
+    };
+    Ok(clipboard::set_image(data))
+}
+
+#[tauri::command]
 fn list_monitors() -> Result<Vec<MonitorInfo>, String> {
     capture::list()
 }
@@ -233,6 +246,8 @@ fn main() {
             secret_unprotect,
             clip_poll,
             clip_set,
+            clip_get_image,
+            clip_set_image,
             list_monitors,
             start_capture,
             set_capture,
