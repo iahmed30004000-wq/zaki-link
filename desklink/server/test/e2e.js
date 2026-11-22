@@ -10,6 +10,7 @@ import WebSocket from 'ws';
 process.env.PORT = '0';
 process.env.GRACE_MS = '1500';
 process.env.PENDING_MS = '1500';
+process.env.ICE_SERVERS = JSON.stringify([{ urls: 'stun:stun.example.test:3478' }, { urls: ['javascript:alert(1)'] }, 'junk']);
 process.env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'desklink-'));
 const { server } = await import('../server.js');
 await new Promise((r) => (server.listening ? r() : server.once('listening', r)));
@@ -49,9 +50,13 @@ const viewer = client(987654321);
 await Promise.all([host.open(), viewer.open()]);
 host.send({ t: 'register', id: host.id, key: host.key });
 viewer.send({ t: 'register', id: viewer.id, key: viewer.key });
-await host.next((m) => m.t === 'registered');
+const hostReg = await host.next((m) => m.t === 'registered');
 await viewer.next((m) => m.t === 'registered');
 console.log('ok  register');
+
+// the relay can hand the clients an ICE (STUN/TURN) list; invalid entries are dropped
+assert.deepEqual(hostReg.ice, [{ urls: ['stun:stun.example.test:3478'] }]);
+console.log('ok  registered carries a validated ice list');
 
 // ID cannot be hijacked with a different key
 const thief = client(123456789);
@@ -75,7 +80,10 @@ viewer.ws.send(early);
 viewer.send({ t: 'input', to: host.id, k: 'mm' });
 assert.equal((await viewer.next((m) => m.t === 'error')).code, 'not_authorized');
 assert.ok(await host.quiet((m) => m.bin || m.t === 'input'));
-console.log('ok  traffic blocked before accept');
+viewer.send({ t: 'rtc', to: host.id, op: 'offer', sdp: 'x' });
+assert.equal((await viewer.next((m) => m.t === 'error')).code, 'not_authorized');
+assert.ok(await host.quiet((m) => m.t === 'rtc'));
+console.log('ok  traffic (incl. rtc signaling) blocked before accept');
 
 const password = 'Secr3tPw';
 const nonce = crypto.randomBytes(16).toString('hex');
@@ -106,6 +114,31 @@ const chunk = Buffer.alloc(5 + 10, 9); chunk.writeUInt32BE(host.id, 0); chunk[4]
 viewer.ws.send(chunk);
 assert.equal((await host.next((m) => m.bin)).bin[4], 2);
 console.log('ok  relay text + binary');
+
+// H.264 frames (kind 5) are relayed with the peer id rewritten; the flags/seq header is untouched
+const h264 = Buffer.alloc(10 + 500, 5); h264.writeUInt32BE(viewer.id, 0); h264[4] = 5; h264[5] = 1; h264.writeUInt32BE(77, 6);
+host.ws.send(h264);
+const got5 = (await viewer.next((m) => m.bin && m.bin[4] === 5)).bin;
+assert.equal(got5.readUInt32BE(0), host.id);
+assert.equal(got5[5], 1);
+assert.equal(got5.readUInt32BE(6), 77);
+assert.equal(got5.length, h264.length);
+console.log('ok  kind-5 (H.264) frame relayed, peer id rewritten');
+
+// rtc signaling: forwarded with from set and to stripped; oversized and floods are dropped
+viewer.send({ t: 'rtc', to: host.id, op: 'offer', sdp: 'v=0' });
+const rtc1 = await host.next((m) => m.t === 'rtc');
+assert.equal(rtc1.from, viewer.id);
+assert.equal(rtc1.op, 'offer');
+assert.equal('to' in rtc1, false);
+viewer.send({ t: 'rtc', to: host.id, op: 'offer', sdp: 'x'.repeat(17 * 1024) });
+assert.ok(await host.quiet((m) => m.t === 'rtc'));
+for (let i = 0; i < 100; i++) viewer.send({ t: 'rtc', to: host.id, op: 'ice', c: 'c' + i });
+await new Promise((r) => setTimeout(r, 400));
+let floodGot = 0;
+while (true) { try { await host.next((m) => m.t === 'rtc', 100); floodGot++; } catch { break; } }
+assert.ok(floodGot > 0 && floodGot < 100, `rtc flood forwarded ${floodGot}`);
+console.log(`ok  rtc forwarded after accept, oversized dropped, flood limited (${floodGot}/100 passed)`);
 
 // a third party cannot inject into the session
 const third = client(111111111);
@@ -180,6 +213,26 @@ console.log(`ok  video is dropped, not queued (relay buffer ${Math.round(peerSoc
 // once the viewer drains, the host is asked for one fresh frame
 assert.equal((await host.next((m) => m.t === 'ctrl' && m.op === 'refresh', 4000)).from, viewer3.id);
 console.log('ok  host asked for a fresh frame after the viewer drained');
+
+// H.264: after a back-pressure drop the relay skips P-frames until the next key frame
+viewer3.ws._socket?.pause();
+const key5 = Buffer.alloc(10 + 256 * 1024, 1); key5.writeUInt32BE(viewer3.id, 0); key5[4] = 5; key5[5] = 1;
+for (let i = 0; i < 80; i++) { key5.writeUInt32BE(i + 1, 6); host.ws.send(key5); }
+await new Promise((r) => setTimeout(r, 600));
+assert.ok(peerSock.bufferedAmount < 4 * 1024 * 1024, `relay buffered ${peerSock.bufferedAmount} bytes (kind 5)`);
+viewer3.ws._socket?.resume();
+assert.equal((await host.next((m) => m.t === 'ctrl' && m.op === 'refresh', 4000)).from, viewer3.id);
+const mk = (flags, marker) => { const b = Buffer.alloc(10 + 64, 0); b.writeUInt32BE(viewer3.id, 0); b[4] = 5; b[5] = flags; b.writeUInt32BE(1000 + marker, 6); b[10] = 0xe0 + marker; return b; };
+const isMarker = (marker) => (m) => m.bin && m.bin[4] === 5 && m.bin[10] === 0xe0 + marker;
+host.ws.send(mk(0, 1));                                   // P-frame after a drop: must be skipped
+assert.ok(await viewer3.quiet(isMarker(1), 400));
+// the single refresh may have been lost: a dropped P-frame re-arms the 250 ms timer, so the host is asked again
+assert.equal((await host.next((m) => m.t === 'ctrl' && m.op === 'refresh', 2000)).from, viewer3.id);
+host.ws.send(mk(1, 2));                                   // key frame: passes and re-opens the stream
+assert.ok(await viewer3.next(isMarker(2)));
+host.ws.send(mk(0, 3));                                   // P-frames flow again
+assert.ok(await viewer3.next(isMarker(3)));
+console.log('ok  kind-5 P-frames skipped after a drop until the next key frame');
 
 // grace period expiry: both peers are told the session ended
 viewer3.ws.close();

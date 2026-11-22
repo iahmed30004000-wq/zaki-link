@@ -1,0 +1,225 @@
+// Whole-UI integration test (not bundled): the REAL ui/ (index.html + app.js + vdec.js + p2p.js) runs in two
+// headless Edge pages against the REAL relay (server/server.js on a local port). Only the Tauri side is
+// faked: a shim answers invoke() and the "host" page's capture channel replays the H.264 stream written by
+// `cargo test h264 -- --ignored` (or synthetic JPEGs when the codec is 0).
+//   node app/test/e2e-app.mjs        (exit code 0 = all passed)
+// Ports: static 18471, relay 18474, DevTools 18475. It only ever kills the processes it spawned.
+import { spawn, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { server } from './serve.mjs';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const EDGE = process.env.EDGE || 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe';
+const WORK = process.env.WORK || 'C:/Users/LOQ/dlt-h264p2p';
+const PORT = 18471, RELAY = 18474, CDP = 18475;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+const results = { checks: {}, pass: true, failures: [] };
+function check(name, ok, detail) {
+  results.checks[name] = ok ? 'pass' : 'FAIL ' + JSON.stringify(detail);
+  if (!ok) { results.pass = false; results.failures.push(name); }
+}
+
+/* ---------------------------------------------------------------- the Tauri shim (runs in the page) */
+const shim = (cfg) => `(() => {
+  const CFG = ${JSON.stringify(cfg)};
+  try {
+    const set = (k, v) => localStorage.setItem('dl.' + k, JSON.stringify(v));
+    set('id', CFG.id); set('key', CFG.key); set('pw', CFG.pw); set('server', CFG.server);
+    set('direct', CFG.direct); set('h264', CFG.h264); set('unattended', true); set('rotate', false);
+  } catch { /* about:blank */ }
+  // counters: what crossed the relay, what objects were ever created
+  window.__wsBin = {};
+  const send0 = WebSocket.prototype.send;
+  WebSocket.prototype.send = function (d) {
+    if (CFG.stripCaps && typeof d === 'string') { const m = JSON.parse(d); if ('caps' in m) { delete m.caps; d = JSON.stringify(m); } }   // pretend to be a 0.4.0 client
+    if (typeof d !== 'string') { const u = d instanceof ArrayBuffer ? new Uint8Array(d) : new Uint8Array(d.buffer, d.byteOffset, d.byteLength); window.__wsBin[u[4]] = (window.__wsBin[u[4]] || 0) + 1; }
+    return send0.call(this, d);
+  };
+  window.__made = { pc: 0, vd: 0 };
+  for (const [name, key] of [['RTCPeerConnection', 'pc'], ['VideoDecoder', 'vd']]) {
+    const C = window[name];
+    if (C) window[name] = new Proxy(C, { construct(t, a, n) { window.__made[key]++; return Reflect.construct(t, a, n); } });
+  }
+  const frames = [];
+  const loaded = fetch('/out/test640.frames').then((r) => r.arrayBuffer()).then((b) => {
+    const dv = new DataView(b);
+    for (let at = 0; at + 4 <= b.byteLength;) { const n = dv.getUint32(at); frames.push(new Uint8Array(b, at + 4, n)); at += 4 + n; }
+  });
+  const H = { ch: null, cfg: null, timer: null, idx: 0, seq: 0, needKey: true, inputs: [], cfgLog: [], sent: { 1: 0, 5: 0 }, released: 0 };
+  window.__H = H;
+  let jpegN = 0;
+  async function tick() {
+    if (!H.ch || !H.cfg) return;
+    if (H.cfg.codec === 1) {
+      if (H.needKey || H.idx >= 60) { H.idx = 0; H.needKey = false; }
+      const msg = new Uint8Array(frames[H.idx++]);                         // a copy: header + Annex-B
+      new DataView(msg.buffer).setUint32(6, ++H.seq);                      // our own monotonic seq, like capture.rs
+      H.sent[5]++;
+      H.ch.onmessage(msg.buffer);
+    } else {
+      H.needKey = false;
+      const cv = new OffscreenCanvas(320, 180); const g = cv.getContext('2d');
+      g.fillStyle = '#' + ((jpegN * 40) & 255).toString(16).padStart(2, '0') + '8844'; g.fillRect(0, 0, 320, 180); g.fillStyle = '#fff'; g.fillText(String(jpegN++), 20, 90);
+      const jpg = new Uint8Array(await (await cv.convertToBlob({ type: 'image/jpeg', quality: 0.6 })).arrayBuffer());
+      const out = new Uint8Array(5 + jpg.length); out[4] = 1; out.set(jpg, 5);
+      H.sent[1]++;
+      H.ch.onmessage(out.buffer);
+    }
+  }
+  class Channel { constructor() { this.onmessage = null; } }
+  const invoke = async (cmd, args = {}) => {
+    switch (cmd) {
+      case 'device_name': return CFG.name;
+      case 'list_monitors': return [{ index: 0, name: 'M', x: 0, y: 0, width: 640, height: 360, primary: true }];
+      case 'start_capture': await loaded; H.ch = args.onFrame; H.cfg = args.cfg; H.cfgLog.push(args.cfg); H.needKey = true; clearInterval(H.timer); H.timer = setInterval(tick, 100); return null;
+      case 'set_capture': H.cfg = args.cfg; H.cfgLog.push(args.cfg); H.needKey = true; return null;
+      case 'request_frame': H.needKey = true; return null;
+      case 'stop_capture': clearInterval(H.timer); H.ch = null; return null;
+      case 'inject_input': H.inputs.push(args.ev); return null;
+      case 'release_all_input': H.released++; return null;
+      case 'h264_supported': return true;
+      case 'get_low_memory': return false;
+      default: return null;
+    }
+  };
+  const noop = async () => {};
+  window.__TAURI__ = { core: { invoke, Channel }, window: { getCurrentWindow: () => ({ unminimize: noop, show: noop, setFocus: noop, requestUserAttention: noop, setFullscreen: noop }) },
+    app: { getVersion: async () => '0.0.0-test' }, updater: { check: async () => null } };
+})();`;
+
+/* ---------------------------------------------------------------- CDP helpers */
+async function openPage(url, cfg) {
+  // each page in its OWN window, so neither is a throttled background tab
+  const bws = new WebSocket((await (await fetch(`http://127.0.0.1:${CDP}/json/version`)).json()).webSocketDebuggerUrl);
+  await new Promise((r, j) => { bws.onopen = r; bws.onerror = () => j(new Error('cdp browser')); });
+  const targetId = await new Promise((r) => { bws.onmessage = (ev) => r(JSON.parse(ev.data).result.targetId); bws.send(JSON.stringify({ id: 1, method: 'Target.createTarget', params: { url: 'about:blank', newWindow: true } })); });
+  bws.close();
+  const t = (await (await fetch(`http://127.0.0.1:${CDP}/json/list`)).json()).find((x) => x.id === targetId);
+  const ws = new WebSocket(t.webSocketDebuggerUrl);
+  await new Promise((r, j) => { ws.onopen = r; ws.onerror = () => j(new Error('cdp')); });
+  let id = 0; const waiting = new Map(); const logs = [];
+  ws.onmessage = (ev) => {
+    const m = JSON.parse(ev.data);
+    if (m.id && waiting.has(m.id)) { waiting.get(m.id)(m); waiting.delete(m.id); }
+    else if (m.method === 'Runtime.exceptionThrown') logs.push('EXC ' + (m.params.exceptionDetails.exception?.description || m.params.exceptionDetails.text));
+    else if (m.method === 'Runtime.consoleAPICalled' && m.params.type === 'error') logs.push('console.error ' + m.params.args.map((a) => a.value ?? a.description).join(' '));
+  };
+  const call = (method, params = {}) => new Promise((r) => { const n = ++id; waiting.set(n, r); ws.send(JSON.stringify({ id: n, method, params })); });
+  await call('Runtime.enable'); await call('Page.enable');
+  await call('Page.addScriptToEvaluateOnNewDocument', { source: shim(cfg) });
+  await call('Page.navigate', { url });
+  const ev = async (expr) => { const r = (await call('Runtime.evaluate', { expression: expr, returnByValue: true, awaitPromise: true })).result; if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description || 'eval failed: ' + expr); return r.result.value; };
+  const until = async (expr, ms = 15000) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { try { if (await ev(expr)) return true; } catch { /* page not ready */ } await sleep(100); } return false; };
+  return { ev, until, logs, close: async () => { try { ws.close(); await fetch(`http://127.0.0.1:${CDP}/json/close/${t.id}`); } catch { /* gone */ } } };
+}
+
+async function scenario(label, on, legacyViewer = false) {
+  const tag = (s) => `${label}: ${s}`;
+  const common = { server: `ws://127.0.0.1:${RELAY}`, pw: 'TESTPW12', direct: on, h264: on };
+  const host = await openPage(`http://localhost:${PORT}/index.html`, { ...common, id: 111111111, key: 'h'.repeat(32), name: 'HOSTPC' });
+  const view = await openPage(`http://127.0.0.1:${PORT}/index.html`, { ...common, id: 222222222, key: 'v'.repeat(32), name: 'VIEWPC', stripCaps: legacyViewer });
+  try {
+    check(tag('both pages online'), (await host.until('S.online')) && (await view.until('S.online')));
+    await view.ev('startConnect(111111111, { pw: "TESTPW12" }); 1');
+    const joined = (await host.until('S.sessions.size === 1 && S.role === "host"')) && (await view.until('S.sessions.size === 1 && S.role === "viewer"'));
+    check(tag('session established through the relay'), joined);
+    if (!joined) return;
+    const vs = 'S.sessions.get(111111111)';
+    const hs = 'S.sessions.get(222222222)';
+    check(tag('frames arrive (waiting cleared)'), await view.until(`${vs}.waiting === false`));
+
+    if (on && !legacyViewer) {
+      check(tag('caps negotiated on both sides'), await host.until(`${hs}.caps.h264 === true && ${hs}.caps.rtc === true`) && await view.until(`${vs}.caps.h264 === true && ${vs}.caps.rtc === true`));
+      check(tag('host switched the encoder to H.264 (codec 1)'), await host.until('S.codecApplied === 1'));
+      check(tag('viewer decodes H.264 (lastKind 5, frames decoded)'), await view.until(`${vs}.lastKind === 5 && ${vs}.vdec && ${vs}.vdec.stats.decoded > 5`));
+      check(tag('direct P2P connection up on both sides'), await view.until(`${vs}.rtc && ${vs}.rtc.state === "direct"`) && await host.until(`${hs}.rtc && ${hs}.rtc.state === "direct"`));
+      check(tag('route badge shows direct'), await view.until('document.querySelector("#route-badge").textContent === I18N.ar.route_direct', 4000));
+      // video now travels over the data channel, not the relay
+      const relay0 = await host.ev('({ ...window.__wsBin })');
+      const d0 = await view.ev(`${vs}.vdec.stats.decoded`);
+      await sleep(1500);
+      const relay1 = await host.ev('({ ...window.__wsBin })');
+      const d1 = await view.ev(`${vs}.vdec.stats.decoded`);
+      check(tag('video over P2P: decoded frames keep growing'), d1 - d0 >= 5, { d0, d1, vdec: await view.ev(`${vs}.vdec.stats`), hostSent: await host.ev('__H.sent'), rtc: await host.ev(`${hs}.rtc.stats`), needKey: await host.ev(`${hs}.needKey`), cfg: await host.ev('__H.cfg') });
+      check(tag('video over P2P: no new frame went through the relay'), (relay1[5] || 0) === (relay0[5] || 0) && (relay1[1] || 0) === (relay0[1] || 0), { relay0, relay1 });
+      check(tag('host media channel really sent frames'), (await host.ev(`${hs}.rtc.stats.framesSent`)) > 5);
+      // input goes over ctl (and arrives once)
+      const in0 = await host.ev('__H.inputs.length');
+      await view.ev(`${vs}.sendIn({ k: "mm", x: 0.25, y: 0.75 }); ${vs}.sendIn({ k: "kd", code: "KeyA" }); 1`);
+      check(tag('input over P2P reaches the host once'), await host.until(`__H.inputs.length === ${in0 + 2}`), await host.ev('__H.inputs'));
+      check(tag('input used the ctl channel'), (await view.ev(`${vs}.rtc.stats.ctlSent`)) >= 2);
+      // a viewer cannot make the host do things by lying about who it is
+      await view.ev(`${vs}.rtc.sendCtl({ t: "input", from: 999, k: "mm", x: 0.5, y: 0.5 }); 1`);
+      check(tag('P2P message carries no identity: still attributed to the real peer'), await host.until(`__H.inputs.length === ${in0 + 3}`));
+      // direct path dies -> relay takes over, no human involved
+      await host.ev(`${hs}.rtc.pc.close(); 1`);
+      const t0 = Date.now();
+      check(tag('peer closes its pc: viewer back on the relay within 2 s'), await view.until(`${vs}.rtc === null || ${vs}.rtc.state === "relay"`, 2500), Date.now() - t0);
+      check(tag('badge shows relay'), await view.until('document.querySelector("#route-badge").textContent === I18N.ar.route_relay', 3000));
+      const dd0 = await view.ev(`${vs}.vdec.stats.decoded`);
+      await sleep(1500);
+      const relay2 = await host.ev('({ ...window.__wsBin })');
+      check(tag('after the fallback video flows over the relay again'), (await view.ev(`${vs}.vdec.stats.decoded`)) - dd0 >= 5 && (relay2[5] || 0) > (relay1[5] || 0), { relay1, relay2 });
+      check(tag('route change released input on the host'), (await host.ev('__H.released')) >= 1);
+      const in1 = await host.ev('__H.inputs.length');
+      await view.ev(`${vs}.sendIn({ k: "mm", x: 0.1, y: 0.1 }); 1`);
+      check(tag('input after the fallback goes over the relay'), await host.until(`__H.inputs.length === ${in1 + 1}`));
+      // host turns H.264 off: JPEG for everybody, seamlessly
+      await host.ev('applyExperimental(S.direct, false); 1');
+      check(tag('toggling H.264 off: codec 0 and JPEG frames arrive'), await host.until('S.codecApplied === 0') && await view.until(`${vs}.lastKind === 1`));
+      await host.ev('applyExperimental(S.direct, true); 1');
+      check(tag('toggling H.264 on again: codec 1 and H.264 frames arrive'), await host.until('S.codecApplied === 1') && await view.until(`${vs}.lastKind === 5`));
+      // direct toggled off on the viewer: no PC is kept
+      await view.ev('applyExperimental(false, S.h264); 1');
+      check(tag('direct toggled off: caps broadcast and no live PC'), await view.until(`${vs}.rtc === null`) && await host.until(`${hs}.caps.rtc === false && ${hs}.rtc === null`));
+    } else {
+      await sleep(1500);
+      if (legacyViewer) check(tag('host (both toggles ON) sees a legacy viewer without caps'), (await host.ev(`${hs}.caps.h264`)) === false && (await host.ev(`${hs}.caps.rtc`)) === false);
+      if (!legacyViewer) check(tag('caps say no h264 / no direct'), (await host.ev(`${hs}.caps.rtc`)) === false && (await view.ev(`${vs}.caps.rtc`)) === false);
+      check(tag('capture stays JPEG (codec 0 everywhere)'), (await host.ev('__H.cfgLog.every((c) => !c.codec) && S.codecApplied === 0')) === true, await host.ev('__H.cfgLog'));
+      check(tag('only kind-1 frames cross the relay'), await host.ev('(window.__wsBin[1] || 0) > 5 && !window.__wsBin[5]'), await host.ev('window.__wsBin'));
+      check(tag('no RTCPeerConnection and no VideoDecoder ever created'), (await host.ev('window.__made.pc + window.__made.vd')) === 0 && (legacyViewer || ((await view.ev('window.__made.pc')) === 0 && (await view.ev('window.__made.vd')) === 0)), [await host.ev('window.__made'), await view.ev('window.__made')]);
+      check(tag('JPEG pump decoded frames'), (await view.ev(`${vs}.lastKind`)) === 1 && (await view.ev(`${vs}.vdec`)) === null);
+      const in0 = await host.ev('__H.inputs.length');
+      await view.ev(`${vs}.sendIn({ k: "mm", x: 0.2, y: 0.2 }); 1`);
+      check(tag('input over the relay works'), await host.until(`__H.inputs.length === ${in0 + 1}`));
+    }
+    // teardown on both sides leaves nothing behind
+    await view.ev(`endSession(111111111, null); 1`);
+    check(tag('viewer ended: host session goes away'), await host.until('S.sessions.size === 0 && S.role === null'));
+    check(tag('host capture stopped'), await host.until('__H.ch === null'));
+    check(tag('no page errors'), host.logs.length === 0 && view.logs.length === 0, [host.logs, view.logs]);
+  } finally {
+    await host.close(); await view.close();
+  }
+}
+
+/* ---------------------------------------------------------------- main */
+await new Promise((r) => server.listen(PORT, '127.0.0.1', r));
+const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zl-e2e-'));
+const relay = spawn(process.execPath, [path.resolve(here, '../../server/server.js')], { env: { ...process.env, PORT: String(RELAY), HOST: '127.0.0.1', DATA_DIR: dataDir }, stdio: 'ignore' });
+fs.mkdirSync(`${WORK}/edge2`, { recursive: true });
+const edge = spawn(EDGE, ['--headless=new', `--remote-debugging-port=${CDP}`, `--user-data-dir=${WORK}/edge2`, '--disable-features=WebRtcHideLocalIpsWithMdns',
+  '--disable-background-timer-throttling', '--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows',   // same as the app
+  '--no-first-run', '--no-default-browser-check', 'about:blank'], { stdio: 'ignore' });
+let code = 2;
+try {
+  for (let i = 0; i < 100; i++) { try { await fetch(`http://127.0.0.1:${CDP}/json/version`); break; } catch { await sleep(200); } }
+  await scenario('toggles ON', true);
+  await scenario('toggles OFF (default)', false);
+  await scenario('host ON + legacy 0.4.0 viewer', true, true);
+  results.edge = (await (await fetch(`http://127.0.0.1:${CDP}/json/version`)).json()).Browser;
+  console.log(JSON.stringify(results, null, 1));
+  code = results.pass ? 0 : 1;
+} catch (e) {
+  console.error(String(e && e.stack || e));
+  console.log(JSON.stringify(results, null, 1));
+} finally {
+  for (const p of [edge, relay]) { try { p.kill(); } catch { /* gone */ } if (process.platform === 'win32' && p.pid) spawnSync('taskkill', ['/PID', String(p.pid), '/T', '/F'], { stdio: 'ignore' }); }
+  server.close();
+  setTimeout(() => process.exit(code), 300);
+}
