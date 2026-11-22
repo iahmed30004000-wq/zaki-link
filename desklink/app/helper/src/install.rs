@@ -12,7 +12,7 @@
 //! never in the user's profile.
 
 use crate::sas::{self, POLICY_KEY, POLICY_VALUE};
-use crate::shared::paths;
+use crate::shared::{hash, paths};
 use crate::state;
 use crate::trust;
 use crate::winutil::{wide, Handle};
@@ -40,6 +40,9 @@ pub struct InstallOpts {
     /// let the app arm without a UAC prompt (machine-wide, admin-chosen, default OFF)
     pub unattended: bool,
     pub dry_run: bool,
+    /// the SHA-256 of the exe the person confirmed in the app: the bytes that get installed must match
+    /// (so a swap of the user-writable bundled copy after the confirmation is caught)
+    pub expect_sha256: Option<String>,
 }
 
 /// `"<path>" --service --name <name>`: the path is always quoted (Program Files has a space).
@@ -75,6 +78,9 @@ fn plan(o: &InstallOpts) -> Vec<String> {
         "  failure actions: restart after 5 s, 10 s, 30 s (reset after 86400 s)".to_string(),
         "start the service".to_string(),
     ];
+    if o.expect_sha256.is_some() {
+        v.push("verify the SHA-256 of the exe being installed against the digest the person confirmed in the app".to_string());
+    }
     if o.unattended {
         v.push("UNATTENDED MODE: the app can arm the helper without a UAC prompt; any code running as the interactive user could then drive the lock screen / UAC desktop".to_string());
     } else {
@@ -124,11 +130,32 @@ pub fn install(o: &InstallOpts) -> io::Result<()> {
     let exe = installed_exe();
     let me = std::env::current_exe()?;
 
+    // read the bytes ONCE: what is hashed is exactly what is written (the source may sit in a
+    // user-writable folder and could be swapped between a hash and a copy)
+    let same_file = me.canonicalize().ok() == exe.canonicalize().ok();
+    let payload = if same_file { None } else { Some(std::fs::read(&me)?) };
+    if let (Some(want), Some(bytes)) = (&o.expect_sha256, &payload) {
+        let got = hash::hex(&hash::sha256(bytes)?);
+        if !hash::same_digest(&got, want) {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, format!("refusing to install: the helper's SHA-256 is {got}, not the confirmed {want}")));
+        }
+    } else if o.expect_sha256.is_some() && same_file {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "--expect-sha256 is for installing a copy, not for re-running the installed exe"));
+    }
+
     // an upgrade: the running service holds the file open
     stop_service(&o.name);
     std::fs::create_dir_all(&dir)?;
-    if me.canonicalize().ok() != exe.canonicalize().ok() {
-        std::fs::copy(&me, &exe)?;
+    // leftovers of a previous uninstall (a running exe cannot be deleted, only renamed away)
+    if let Ok(rd) = std::fs::read_dir(&dir) {
+        for e in rd.flatten() {
+            if e.file_name().to_string_lossy().ends_with(".removed") {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+    }
+    if let Some(bytes) = payload {
+        std::fs::write(&exe, bytes)?;
     }
     // the copy must really be admin-only (real DACL): otherwise refuse, and do not leave it behind
     if let Err(e) = trust::verify_trusted_location(&exe) {
@@ -236,12 +263,21 @@ pub fn uninstall(name: &str, dry_run: bool) -> io::Result<()> {
         }
     }
     let exe = installed_exe();
-    let removed = std::fs::remove_file(&exe).is_ok() || !exe.exists();
+    let mut removed = std::fs::remove_file(&exe).is_ok() || !exe.exists();
+    if !removed {
+        // this very process may BE the installed exe (the app uninstalls from the admin-only copy):
+        // a running image cannot be deleted but it can be renamed, which takes it out of service
+        let aside = exe.with_extension("exe.removed");
+        let _ = std::fs::remove_file(&aside);
+        removed = std::fs::rename(&exe, &aside).is_ok();
+    }
     let _ = std::fs::remove_dir(install_dir());
     state::remove_all();
     revert_sas_policy();
     if !removed {
-        println!("note: could not delete {} (in use?). Delete it manually after a reboot.", exe.display());
+        println!("note: could not remove {} (in use?). Delete it manually after a reboot.", exe.display());
+    } else if exe.with_extension("exe.removed").exists() {
+        println!("note: the running copy was renamed to {} (nothing references it; delete it when convenient).", exe.with_extension("exe.removed").display());
     }
     println!("uninstalled: {name}");
     Ok(())

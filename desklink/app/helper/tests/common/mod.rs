@@ -1,6 +1,7 @@
 #![allow(dead_code)]
 
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering};
+use zakilink_helper::winutil::StopSignal;
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -20,7 +21,7 @@ pub fn unique_pipe() -> String {
 pub struct TestServer {
     pub name: String,
     pub counters: Arc<Counters>,
-    stop: Arc<AtomicBool>,
+    stop: Arc<StopSignal>,
     th: Option<JoinHandle<()>>,
     end: Arc<std::sync::Mutex<Option<agent::ServeEnd>>>,
 }
@@ -53,11 +54,13 @@ impl TestServer {
             verify_client: false,
             client_image: None,
             expires: None,
+            nonce: None,
+            first_client_within: None,
             log_events: false,
             counters: counters.clone(),
         };
         tweak(&mut cfg);
-        let stop = Arc::new(AtomicBool::new(false));
+        let stop = Arc::new(StopSignal::new());
         let s2 = stop.clone();
         let (tx, rx) = std::sync::mpsc::channel();
         let end = Arc::new(std::sync::Mutex::new(None));
@@ -91,7 +94,7 @@ impl TestServer {
         let t0 = Instant::now();
         while !th.is_finished() {
             if t0.elapsed() > max {
-                self.stop.store(true, Ordering::SeqCst);
+                self.stop.set();
                 let _ = th.join();
                 return None;
             }
@@ -108,7 +111,7 @@ impl TestServer {
 
 impl Drop for TestServer {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::SeqCst);
+        self.stop.set();
         if let Some(th) = self.th.take() {
             let _ = th.join();
         }

@@ -106,3 +106,42 @@ fn the_service_refuses_untrusted_locations_and_starts_disarmed() {
     assert_eq!(spawns, 2, "one definition + one call site");
     assert!(c.contains("--expires-secs"), "the agent always gets an expiry");
 }
+
+fn run(args: &[&str]) -> (i32, String, String) {
+    let o = std::process::Command::new(env!("CARGO_BIN_EXE_zakilink-helper")).args(args).output().unwrap();
+    (o.status.code().unwrap_or(-1), String::from_utf8_lossy(&o.stdout).into_owned(), String::from_utf8_lossy(&o.stderr).into_owned())
+}
+
+#[test]
+fn only_the_first_argument_selects_a_mode() {
+    // a mode flag anywhere else is just an unknown option: it must NOT run that mode
+    let (code, out, _) = run(&["--bogus-mode", "--install-service", "--dry-run"]);
+    assert_eq!(code, 2, "unknown first argument = usage");
+    assert!(!out.contains("install plan"), "a later --install-service must not be dispatched: {out}");
+    let (code, out, _) = run(&["--version", "--uninstall-service", "--dry-run"]);
+    assert_eq!(code, 0);
+    assert!(!out.contains("uninstall plan"), "{out}");
+    // the real mode still works as the first argument
+    let (code, out, _) = run(&["--install-service", "--dry-run"]);
+    assert_eq!(code, 0);
+    assert!(out.contains("install plan"), "{out}");
+}
+
+#[test]
+fn a_client_image_that_is_a_flag_name_never_reaches_a_mode() {
+    for bad in ["--client-image=--uninstall-service", "--client-image=--install-service", "--client-image=relative.exe", "--nonce=--arm", "--nonce=xyz"] {
+        let (code, _, err) = run(&["--session-helper", "--user-sid", "S-1-5-21-1-2-3-4", "--expires-secs", "5", bad]);
+        assert_eq!(code, 1, "{bad}: {err}");
+        assert!(err.contains("bad --client-image or --nonce"), "{bad}: {err}");
+    }
+    // --arm validates before it ever talks to the service
+    let (code, _, err) = run(&["--arm", "5", "--client-image=--uninstall-service"]);
+    assert_eq!(code, 2, "{err}");
+}
+
+#[test]
+fn the_installer_pins_the_exe_it_installs_by_sha256() {
+    let (code, out, _) = run(&["--install-service", "--dry-run", &format!("--expect-sha256={}", "ab".repeat(32))]);
+    assert_eq!(code, 0);
+    assert!(out.contains("SHA-256"), "{out}");
+}

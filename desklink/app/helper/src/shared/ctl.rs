@@ -21,6 +21,9 @@ pub enum CtlReq {
         minutes: u32,
         #[serde(default)]
         image: Option<String>,
+        /// random hex secret the app must present in its Hello (see `arm::nonce_ok`)
+        #[serde(default)]
+        nonce: Option<String>,
     },
     Disarm,
     Status,
@@ -58,7 +61,7 @@ pub fn parse_req(line: &[u8]) -> Result<CtlReq, &'static str> {
     let v: serde_json::Value = serde_json::from_str(s.trim()).map_err(|_| "bad_request")?;
     let obj = v.as_object().ok_or("bad_request")?;
     let allowed: &[&str] = match obj.get("op").and_then(|o| o.as_str()) {
-        Some("arm") => &["op", "minutes", "image"],
+        Some("arm") => &["op", "minutes", "image", "nonce"],
         Some("disarm") | Some("status") => &["op"],
         _ => return Err("bad_request"),
     };
@@ -113,6 +116,8 @@ pub struct Caller {
 #[derive(Clone, Copy, Debug)]
 pub struct Ctx {
     pub now_ms: u64,
+    /// wall clock (unix seconds)
+    pub unix_s: u64,
     pub console: Option<u32>,
     /// unattended mode was chosen at install time (read from the admin-only machine config)
     pub unattended_enabled: bool,
@@ -128,6 +133,7 @@ pub fn dispatch(arm: &mut ArmState, req: &CtlReq, c: &Caller, x: &Ctx) -> (CtlRe
     if c.kind == PipeKind::User && !x.unattended_enabled {
         return (CtlResp::error("unattended_off"), false);
     }
+    arm.expire_wall(x.unix_s);
     let status = |arm: &ArmState| {
         let a = arm.armed(x.now_ms);
         CtlResp {
@@ -146,9 +152,20 @@ pub fn dispatch(arm: &mut ArmState, req: &CtlReq, c: &Caller, x: &Ctx) -> (CtlRe
             let changed = arm.disarm();
             (status(arm), changed)
         }
-        CtlReq::Arm { minutes, image } => {
-            match arm.arm(x.now_ms, *minutes, c.session, x.console, image.clone(), c.kind == PipeKind::User) {
-                Ok(_) => (status(arm), true),
+        CtlReq::Arm { minutes, image, nonce } => {
+            let user = c.kind == PipeKind::User;
+            if user && arm.user_rearm_blocked(x.now_ms) {
+                // unattended: a re-arm while an arming is valid is ignored (the answer is the current
+                // status), and a new one needs a 30 s gap: a user process cannot thrash SYSTEM
+                return if arm.armed(x.now_ms).is_some() { (status(arm), false) } else { (arm_error_resp(ArmError::TooSoon), false) };
+            }
+            match arm.arm_full(x.now_ms, x.unix_s, *minutes, c.session, x.console, image.clone(), nonce.clone(), user) {
+                Ok(_) => {
+                    if user {
+                        arm.note_user_arm(x.now_ms);
+                    }
+                    (status(arm), true)
+                }
                 Err(e) => (arm_error_resp(e), false),
             }
         }
@@ -329,10 +346,10 @@ mod tests {
 
     #[test]
     fn ctl_requests_parse_strictly() {
-        assert_eq!(parse_req(br#"{"op":"arm","minutes":30}"#), Ok(CtlReq::Arm { minutes: 30, image: None }));
+        assert_eq!(parse_req(br#"{"op":"arm","minutes":30}"#), Ok(CtlReq::Arm { minutes: 30, image: None, nonce: None }));
         assert_eq!(
             parse_req(br#"{"op":"arm","minutes":5,"image":"C:\\a\\zakilink.exe"}"#),
-            Ok(CtlReq::Arm { minutes: 5, image: Some("C:\\a\\zakilink.exe".into()) })
+            Ok(CtlReq::Arm { minutes: 5, image: Some("C:\\a\\zakilink.exe".into()), nonce: None })
         );
         assert_eq!(parse_req(br#"{"op":"disarm"}"#), Ok(CtlReq::Disarm));
         assert_eq!(parse_req(br#"{"op":"status"}"#), Ok(CtlReq::Status));
@@ -349,10 +366,10 @@ mod tests {
         Caller { kind: PipeKind::User, elevated_admin: false, session }
     }
     fn ctx(unattended: bool) -> Ctx {
-        Ctx { now_ms: 1000, console: Some(2), unattended_enabled: unattended, sas_ready: true }
+        Ctx { now_ms: 1000, unix_s: 1_700_000_000, console: Some(2), unattended_enabled: unattended, sas_ready: true }
     }
     fn arm_req(m: u32) -> CtlReq {
-        CtlReq::Arm { minutes: m, image: None }
+        CtlReq::Arm { minutes: m, image: None, nonce: None }
     }
 
     #[test]
@@ -412,5 +429,45 @@ mod tests {
         let line = encode_line(&CtlResp { ok: true, armed: true, remaining_s: 5, ..Default::default() });
         assert_eq!(*line.last().unwrap(), b'\n');
         assert_eq!(parse_resp(&line[..line.len() - 1]).unwrap().remaining_s, 5);
+    }
+
+    #[test]
+    fn a_flag_name_as_client_image_is_refused_by_the_service() {
+        let mut a = ArmState::new();
+        for flag in ["--uninstall-service", "--install-service", "--arm", "--disarm", "--status", "--service", "--session-helper", "--dev-agent", "--name", "--pipe"] {
+            let req = parse_req(format!(r#"{{"op":"arm","minutes":5,"image":"{flag}"}}"#).as_bytes()).unwrap();
+            let (r, ch) = dispatch(&mut a, &req, &admin(true, 2), &ctx(false));
+            assert_eq!((r.err.as_deref(), ch), (Some("bad_image"), false), "{flag}");
+        }
+        assert!(a.armed(1000).is_none());
+    }
+
+    #[test]
+    fn unattended_rearm_is_ignored_while_armed_and_rate_limited_after() {
+        let mut a = ArmState::new();
+        let (r, ch) = dispatch(&mut a, &arm_req(10), &user(2), &ctx(true));
+        assert!(r.ok && ch);
+        // again while still armed: ignored, answer = current status, no change (no respawn)
+        let (r, ch) = dispatch(&mut a, &arm_req(10), &user(2), &Ctx { now_ms: 5000, ..ctx(true) });
+        assert!(r.ok && r.armed && !ch);
+        // after a disarm (the app left) a new one within 30 s is refused
+        a.disarm();
+        let (r, ch) = dispatch(&mut a, &arm_req(10), &user(2), &Ctx { now_ms: 10_000, ..ctx(true) });
+        assert_eq!((r.err.as_deref(), ch), (Some("too_soon"), false));
+        let (r, ch) = dispatch(&mut a, &arm_req(10), &user(2), &Ctx { now_ms: 40_000, ..ctx(true) });
+        assert!(r.ok && ch);
+        // an administrator (UAC) is never rate-limited
+        a.disarm();
+        let (r, ch) = dispatch(&mut a, &arm_req(10), &admin(true, 2), &Ctx { now_ms: 41_000, ..ctx(true) });
+        assert!(r.ok && ch);
+    }
+
+    #[test]
+    fn the_wall_clock_cap_applies_through_dispatch() {
+        let mut a = ArmState::new();
+        dispatch(&mut a, &arm_req(480), &admin(true, 2), &ctx(false));
+        // monotonic clock barely moved, the wall clock jumped 9 h (sleep): it is over
+        let (r, _) = dispatch(&mut a, &CtlReq::Status, &admin(true, 2), &Ctx { now_ms: 2000, unix_s: 1_700_000_000 + 9 * 3600, ..ctx(false) });
+        assert!(!r.armed);
     }
 }

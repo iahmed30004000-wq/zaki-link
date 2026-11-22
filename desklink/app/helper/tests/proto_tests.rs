@@ -10,7 +10,7 @@ fn frame_of(m: &AppMsg) -> Vec<u8> {
 
 fn all_app_msgs() -> Vec<AppMsg> {
     vec![
-        AppMsg::Hello { proto: PROTO },
+        AppMsg::Hello { proto: PROTO, nonce: None },
         AppMsg::Enable { fps: 15, quality: 55, scale_pct: 75 },
         AppMsg::Disable,
         AppMsg::Beat,
@@ -152,7 +152,7 @@ fn fuzz_never_panics_or_over_allocates() {
 /* ----------------------------------------------------------------- Gate */
 
 fn hello(g: &mut Gate, t: u64) {
-    assert_eq!(g.on_msg(t, AppMsg::Hello { proto: PROTO }), Action::Ack);
+    assert_eq!(g.on_msg(t, AppMsg::Hello { proto: PROTO, nonce: None }), Action::Ack);
 }
 fn enable(g: &mut Gate, t: u64) {
     assert!(matches!(g.on_msg(t, AppMsg::Enable { fps: 15, quality: 55, scale_pct: 75 }), Action::Arm(_)));
@@ -169,13 +169,13 @@ fn gate_requires_hello_first() {
     }
     assert!(!g.armed());
     hello(&mut g, 20);
-    assert_eq!(g.on_msg(30, AppMsg::Hello { proto: PROTO }), Action::Ignored);
+    assert_eq!(g.on_msg(30, AppMsg::Hello { proto: PROTO, nonce: None }), Action::Ignored);
 }
 
 #[test]
 fn gate_wrong_protocol_version() {
     let mut g = Gate::new(0);
-    assert_eq!(g.on_msg(0, AppMsg::Hello { proto: PROTO + 1 }), Action::AckMismatch);
+    assert_eq!(g.on_msg(0, AppMsg::Hello { proto: PROTO + 1, nonce: None }), Action::AckMismatch);
 }
 
 #[test]
@@ -320,7 +320,7 @@ fn sid_validation() {
 #[test]
 fn pipe_sddl_is_locked_down() {
     let sddl = pipe_sddl("S-1-5-21-1-2-3-1001").unwrap();
-    assert_eq!(sddl, "D:P(A;;GA;;;SY)(A;;GRGW;;;S-1-5-21-1-2-3-1001)");
+    assert_eq!(sddl, "D:P(A;;GA;;;SY)(A;;GRGW;;;S-1-5-21-1-2-3-1001)S:(ML;;NW;;;ME)");
     assert!(sddl.starts_with("D:P"), "protected DACL");
     for banned in ["WD", "AU", "NU", "BU", "IU", "AN", "S-1-1-0"] {
         assert!(!sddl.contains(banned), "{banned} must not appear in {sddl}");
@@ -343,4 +343,30 @@ fn admin_control_pipe_dacl_is_system_plus_administrators_only() {
     for banned in ["WD", "AU", "BU", "AN", "BA"] {
         assert!(!USER_ARM_SDDL.contains(banned), "{banned} in {USER_ARM_SDDL}");
     }
+}
+
+#[test]
+fn gate_requires_the_arming_nonce_in_hello_when_configured() {
+    let nonce = "0123456789abcdef0123456789abcdef".to_string();
+    let mut g = Gate::with_nonce(0, Some(nonce.clone()));
+    assert_eq!(g.on_msg(0, AppMsg::Hello { proto: PROTO, nonce: None }), Action::Violation("bad_nonce"));
+    let mut g = Gate::with_nonce(0, Some(nonce.clone()));
+    assert_eq!(g.on_msg(0, AppMsg::Hello { proto: PROTO, nonce: Some("f".repeat(32)) }), Action::Violation("bad_nonce"));
+    let mut g = Gate::with_nonce(0, Some(nonce.clone()));
+    assert_eq!(g.on_msg(0, AppMsg::Hello { proto: PROTO, nonce: Some(nonce.clone()) }), Action::Ack);
+    // without a required nonce (dev agent / manual --arm) a nonce is simply ignored
+    let mut g = Gate::new(0);
+    assert_eq!(g.on_msg(0, AppMsg::Hello { proto: PROTO, nonce: Some(nonce) }), Action::Ack);
+}
+
+#[test]
+fn hello_nonce_must_be_hex() {
+    let bad = AppMsg::Hello { proto: PROTO, nonce: Some("--uninstall-service".into()) };
+    assert!(validate_app(&bad).is_err());
+    let m = AppMsg::Hello { proto: PROTO, nonce: Some("ab".repeat(16)) };
+    let f = encode_app(&m).unwrap();
+    let (_, payload, _) = decode_frame(&f).unwrap();
+    assert_eq!(decode_app(payload).unwrap(), m);
+    // old clients (no nonce field) still parse
+    assert!(decode_app(br#"{"t":"Hello","proto":2}"#).is_ok());
 }

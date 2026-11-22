@@ -17,9 +17,25 @@ use crate::winutil::{wide, SecurityDescriptor};
 use serde::{Deserialize, Serialize};
 use std::io;
 use std::path::PathBuf;
+use std::os::windows::fs::MetadataExt;
 use windows::core::PCWSTR;
-use windows::Win32::Security::Authorization::{SetNamedSecurityInfoW, SE_FILE_OBJECT};
-use windows::Win32::Security::{GetSecurityDescriptorDacl, ACL, DACL_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION};
+use windows::Win32::Storage::FileSystem::CreateDirectoryW;
+
+const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+
+/// A real directory (not a junction / symlink / mount point).
+fn is_plain_dir(p: &std::path::Path) -> bool {
+    std::fs::symlink_metadata(p).map(|m| m.is_dir() && m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0).unwrap_or(false)
+}
+
+fn is_plain_file(p: &std::path::Path) -> bool {
+    std::fs::symlink_metadata(p).map(|m| m.is_file() && m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0).unwrap_or(false)
+}
+
+/// The data directory is only used when it is a plain directory that passes the admin-only ACL check.
+fn dir_trusted(d: &std::path::Path) -> bool {
+    is_plain_dir(d) && trust::check_path(d).is_ok()
+}
 
 /// SYSTEM + Administrators full control (inherited by files), Users read/execute only.
 pub const DATA_DIR_SDDL: &str = "D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FRFX;;;BU)";
@@ -64,7 +80,7 @@ pub fn status_path() -> io::Result<PathBuf> {
 /// Anything wrong (missing, unreadable, bad JSON, writable by non-admins) means ATTENDED.
 pub fn read_config_trusted() -> Config {
     let (Ok(d), Ok(f)) = (dir(), config_path()) else { return Config::default() };
-    if trust::check_path(&d).is_err() || trust::check_path(&f).is_err() {
+    if !dir_trusted(&d) || !is_plain_file(&f) || trust::check_path(&f).is_err() {
         return Config::default();
     }
     std::fs::read(&f).ok().and_then(|b| if b.len() <= 4096 { serde_json::from_slice(&b).ok() } else { None }).unwrap_or_default()
@@ -73,51 +89,58 @@ pub fn read_config_trusted() -> Config {
 /// Installer only (elevated): create the data directory with its locked-down DACL and write the config.
 pub fn write_config(cfg: &Config) -> io::Result<()> {
     let d = dir()?;
-    // a directory somebody else pre-created is never reused
-    if d.exists() {
-        std::fs::remove_dir_all(&d)?;
+    // anything already there (a directory somebody else pre-created, a junction ...) is removed WITHOUT
+    // following links, then the directory is created fresh
+    if let Ok(md) = std::fs::symlink_metadata(&d) {
+        if md.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            std::fs::remove_dir(&d).or_else(|_| std::fs::remove_file(&d))?;
+        } else if md.is_dir() {
+            std::fs::remove_dir_all(&d)?;
+        } else {
+            std::fs::remove_file(&d)?;
+        }
     }
-    std::fs::create_dir_all(&d)?;
-    apply_dir_dacl(&d)?;
+    create_locked_dir(&d)?;
+    if !is_plain_dir(&d) {
+        return Err(io::Error::other("the data directory is a reparse point"));
+    }
     let f = config_path()?;
     std::fs::write(&f, serde_json::to_vec(cfg).map_err(io::Error::other)?)?;
     trust::check_path(&d).map_err(io::Error::other)?;
     Ok(())
 }
 
-/// Installer only: remove the machine-wide state.
+/// Installer only: remove the machine-wide state (a link is removed, never followed).
 pub fn remove_all() {
     if let Ok(d) = dir() {
-        let _ = std::fs::remove_dir_all(d);
+        match std::fs::symlink_metadata(&d) {
+            Ok(md) if md.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 => {
+                let _ = std::fs::remove_dir(&d);
+            }
+            Ok(_) => {
+                let _ = std::fs::remove_dir_all(d);
+            }
+            Err(_) => {}
+        }
     }
 }
 
-fn apply_dir_dacl(d: &std::path::Path) -> io::Result<()> {
+/// CreateDirectoryW with the DACL in the SAME call (fails if the name exists): there is no window in
+/// which the directory exists with an inherited, wider ACL, and no existing directory is ever adopted.
+fn create_locked_dir(d: &std::path::Path) -> io::Result<()> {
     let sd = SecurityDescriptor::from_sddl(DATA_DIR_SDDL)?;
-    unsafe {
-        let mut present = false.into();
-        let mut defaulted = false.into();
-        let mut acl: *mut ACL = std::ptr::null_mut();
-        GetSecurityDescriptorDacl(sd.raw(), &mut present, &mut acl, &mut defaulted).map_err(|e| io::Error::other(e.to_string()))?;
-        let w = wide(&d.to_string_lossy());
-        let r = SetNamedSecurityInfoW(
-            PCWSTR(w.as_ptr()),
-            SE_FILE_OBJECT,
-            DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
-            None,
-            None,
-            Some(acl),
-            None,
-        );
-        if r.0 != 0 {
-            return Err(io::Error::from_raw_os_error(r.0 as i32));
-        }
-    }
-    Ok(())
+    let attrs = sd.attributes();
+    let w = wide(&d.to_string_lossy());
+    unsafe { CreateDirectoryW(PCWSTR(w.as_ptr()), Some(&attrs)).map_err(|e| io::Error::other(e.to_string())) }
 }
 
 /// Service: publish the current state for the UI (best effort).
 pub fn write_status(s: &Status) {
+    // never write into a directory that does not pass the same checks the config does
+    let Ok(d) = dir() else { return };
+    if !dir_trusted(&d) {
+        return;
+    }
     if let Ok(p) = status_path() {
         if let Ok(b) = serde_json::to_vec(s) {
             let _ = std::fs::write(p, b);

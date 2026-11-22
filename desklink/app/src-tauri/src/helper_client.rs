@@ -20,7 +20,9 @@ use crate::capture::CaptureState;
 use crate::elevate::{self, Elevated};
 use crate::helper_shared::client::{self, ctl_request, Conn, Incoming};
 use crate::helper_shared::ctl::CtlReq;
+use crate::helper_shared::hash;
 use crate::helper_shared::input_event::InputEvent;
+use crate::helper_shared::trust;
 use crate::helper_shared::paths;
 use crate::helper_shared::proto::{Cfg, HelperMsg, BEAT_MS, PROTO};
 use crate::input::{self, HeldState};
@@ -29,7 +31,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
+use std::collections::VecDeque;
+use std::sync::mpsc::channel;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::ipc::{Channel, InvokeResponseBody};
@@ -112,6 +115,10 @@ pub enum InstallOutcome {
     Failed,
     /// the installer did not ship the helper
     Missing,
+    /// the installed helper is not in an admin-only location (checked in-process): never elevated
+    Untrusted,
+    /// the bundled exe is not the one the person confirmed (its SHA-256 changed)
+    Changed,
 }
 
 enum Out {
@@ -120,6 +127,55 @@ enum Out {
     Refresh,
     Release,
     Sas,
+}
+
+/// Requests to the helper wait here (a bounded queue: a stuck helper cannot make the app's memory grow).
+/// When it is full, mouse moves / wheel / old refreshes and configs go first; a key or button UP, a
+/// release or a Ctrl+Alt+Del request is never dropped (a lost "up" leaves a key stuck on the lock screen).
+struct OutQueue {
+    q: VecDeque<Out>,
+}
+
+const QUEUE_SOFT_CAP: usize = 512;
+const QUEUE_HARD_CAP: usize = 4096;
+
+impl OutQueue {
+    fn new() -> OutQueue {
+        OutQueue { q: VecDeque::new() }
+    }
+
+    fn lossy(o: &Out) -> bool {
+        matches!(o, Out::Input(InputEvent::MouseMove { .. }) | Out::Input(InputEvent::Wheel { .. }) | Out::Refresh | Out::Cfg(_))
+    }
+
+    fn critical(o: &Out) -> bool {
+        matches!(o, Out::Input(InputEvent::KeyUp { .. }) | Out::Input(InputEvent::MouseUp { .. }) | Out::Release | Out::Sas)
+    }
+
+    /// False = the new request was dropped.
+    fn push(&mut self, o: Out) -> bool {
+        if self.q.len() < QUEUE_SOFT_CAP {
+            self.q.push_back(o);
+            return true;
+        }
+        if matches!(o, Out::Input(InputEvent::MouseMove { .. }) | Out::Input(InputEvent::Wheel { .. })) {
+            return false; // the newest move is the least valuable one of a backlog
+        }
+        if let Some(i) = self.q.iter().position(Self::lossy) {
+            self.q.remove(i);
+            self.q.push_back(o);
+            return true;
+        }
+        if self.q.len() < QUEUE_HARD_CAP || Self::critical(&o) {
+            self.q.push_back(o);
+            return true;
+        }
+        false
+    }
+
+    fn pop(&mut self) -> Option<Out> {
+        self.q.pop_front()
+    }
 }
 
 /// Auto-reset event that wakes the manager thread.
@@ -149,7 +205,7 @@ struct Inner {
     /// a manager thread is (or should be) connected
     armed: bool,
     connected: bool,
-    tx: Option<Sender<Out>>,
+    q: Option<Arc<Mutex<OutQueue>>>,
     wake: Option<Arc<WakeEvent>>,
 }
 
@@ -160,6 +216,20 @@ pub struct SecureCtl {
     last_sas: Mutex<Option<Instant>>,
     cfg: Mutex<Cfg>,
     router: Mutex<InputRouter>,
+}
+
+/// The secret the helper was armed with (the agent requires it in Hello). Set by `request_arm`.
+static NONCE: Mutex<Option<String>> = Mutex::new(None);
+
+/// 16 random bytes from the OS RNG, hex.
+fn new_nonce() -> Option<String> {
+    use windows::Win32::Security::Cryptography::{BCryptGenRandom, BCRYPT_USE_SYSTEM_PREFERRED_RNG};
+    let mut b = [0u8; 16];
+    let st = unsafe { BCryptGenRandom(None, &mut b, BCRYPT_USE_SYSTEM_PREFERRED_RNG) };
+    if st.0 != 0 {
+        return None;
+    }
+    Some(hash::hex(&b))
 }
 
 fn dev_pipe() -> Option<String> {
@@ -234,9 +304,16 @@ pub fn status(bundled: bool) -> SecureStatus {
         // dev agent (debug builds only): behaves like an installed, armed helper
         return SecureStatus { ok: true, installed: true, running: true, trusted: true, armed: true, ver: env!("CARGO_PKG_VERSION").into(), bundled, ..Default::default() };
     }
-    let mut st = match paths::installed_exe().filter(|p| p.exists()).and_then(|p| run_status(&p)) {
-        Some(r) => status_from_raw(r),
-        None => SecureStatus::default(),
+    // the location is judged HERE, from the real DACL, before the installed exe is even run: the
+    // `trusted` it reports about itself is not taken on faith
+    let exe = paths::installed_exe().filter(|p| p.exists());
+    let trusted = exe.as_ref().map(|p| trust::verify_trusted_location(p).is_ok()).unwrap_or(false);
+    let mut st = match exe.as_ref().filter(|_| trusted).and_then(|p| run_status(p)) {
+        Some(mut r) => {
+            r.trusted = true;
+            status_from_raw(r)
+        }
+        None => SecureStatus { installed: exe.is_some(), trusted, ..Default::default() },
     };
     st.bundled = bundled;
     st
@@ -253,33 +330,68 @@ pub fn request_arm(minutes: u32) -> ArmOutcome {
         return ArmOutcome::Unavailable;
     }
     let (Some(exe), Ok(me)) = (paths::installed_exe(), std::env::current_exe()) else { return ArmOutcome::Failed };
+    // never elevate anything that a normal user could have replaced (re-checked right before use)
+    if trust::verify_trusted_location(&exe).is_err() {
+        return ArmOutcome::Unavailable;
+    }
     let minutes = minutes.clamp(1, 480);
     let image = me.to_string_lossy().into_owned();
-    if st.unattended {
-        // the administrator chose this at install time: no UAC prompt
-        let req = CtlReq::Arm { minutes, image: Some(image.clone()) };
-        match ctl_request(&format!("{SERVICE_NAME}-usr"), &req, Duration::from_secs(5), Some(&exe)) {
-            Ok(r) if r.ok => return ArmOutcome::Armed,
-            Ok(_) => return ArmOutcome::Refused,
-            Err(_) => {} // not reachable: fall back to the consent prompt
+    let Some(nonce) = new_nonce() else { return ArmOutcome::Failed };
+    let outcome = (|| {
+        if st.unattended {
+            // the administrator chose this at install time: no UAC prompt
+            let req = CtlReq::Arm { minutes, image: Some(image.clone()), nonce: Some(nonce.clone()) };
+            match ctl_request(&format!("{SERVICE_NAME}-usr"), &req, Duration::from_secs(5), Some(&exe)) {
+                Ok(r) if r.ok => return ArmOutcome::Armed,
+                Ok(_) => return ArmOutcome::Refused,
+                Err(_) => {} // not reachable: fall back to the consent prompt
+            }
         }
-    }
-    let Some(q) = elevate::quote_arg(&image) else { return ArmOutcome::Failed };
-    match elevate::run_elevated(&exe, &format!("--arm {minutes} --client-image {q}"), 120_000) {
-        Elevated::Exited(0) => ArmOutcome::Armed,
-        Elevated::Exited(4) => ArmOutcome::Refused,
-        Elevated::Exited(3) => ArmOutcome::Unavailable,
-        Elevated::Exited(_) => ArmOutcome::Failed,
-        Elevated::Declined => ArmOutcome::Declined,
-        Elevated::Failed(_) => ArmOutcome::Failed,
-    }
+        // `--client-image=<path>` is ONE token (the helper dispatches on its first argument only)
+        let Some(q) = elevate::quote_arg(&image) else { return ArmOutcome::Failed };
+        let token = format!("\"--client-image={}\"", &q[1..q.len() - 1]);
+        match elevate::run_elevated(&exe, &format!("--arm {minutes} {token} --nonce={nonce}"), 120_000) {
+            Elevated::Exited(0) => ArmOutcome::Armed,
+            Elevated::Exited(4) => ArmOutcome::Refused,
+            Elevated::Exited(3) => ArmOutcome::Unavailable,
+            Elevated::Exited(_) => ArmOutcome::Failed,
+            Elevated::Declined => ArmOutcome::Declined,
+            Elevated::Failed(_) => ArmOutcome::Failed,
+        }
+    })();
+    *NONCE.lock().unwrap() = if outcome == ArmOutcome::Armed { Some(nonce) } else { None };
+    outcome
 }
 
-/// Install (copy into Program Files, create the service) through a UAC prompt. `source` is the
-/// helper that ships with the app; the elevated process copies itself into the admin-only location.
-pub fn install(source: Option<PathBuf>, unattended: bool, sas_policy: bool) -> InstallOutcome {
+/// What the person is asked to confirm before the bundled helper is installed: where it is and its SHA-256.
+#[derive(Serialize, Clone, Debug)]
+pub struct HelperInfo {
+    pub path: String,
+    pub sha256: String,
+    pub size: u64,
+}
+
+pub fn helper_info(source: Option<PathBuf>) -> Option<HelperInfo> {
+    let p = source.filter(|p| p.exists())?;
+    let sha256 = hash::sha256_file(&p).ok()?;
+    let size = std::fs::metadata(&p).ok()?.len();
+    Some(HelperInfo { path: p.to_string_lossy().into_owned(), sha256, size })
+}
+
+/// Install (copy into Program Files, create the service) through a UAC prompt. `source` is the helper
+/// that ships with the app, which sits in a user-writable folder: so the person confirms its path and
+/// SHA-256 first (`helper_info`), the digest is checked again here, and the elevated process re-checks
+/// the digest of the very bytes it installs (`--expect-sha256=`), so a swap in between is refused.
+pub fn install(source: Option<PathBuf>, unattended: bool, sas_policy: bool, expect_sha256: &str) -> InstallOutcome {
     let Some(src) = source.filter(|p| p.exists()) else { return InstallOutcome::Missing };
-    let mut args = String::from("--install-service");
+    let now = match hash::sha256_file(&src) {
+        Ok(h) => h,
+        Err(_) => return InstallOutcome::Failed,
+    };
+    if !hash::same_digest(&now, expect_sha256) {
+        return InstallOutcome::Changed;
+    }
+    let mut args = format!("--install-service --expect-sha256={now}");
     if unattended {
         args.push_str(" --unattended");
     }
@@ -293,10 +405,13 @@ pub fn install(source: Option<PathBuf>, unattended: bool, sas_policy: bool) -> I
     }
 }
 
-/// Uninstall through a UAC prompt. Runs the bundled helper when there is one (the installed exe is
-/// running as the service and would be deleting itself), else the installed one.
-pub fn uninstall(source: Option<PathBuf>) -> InstallOutcome {
-    let Some(exe) = source.filter(|p| p.exists()).or_else(|| paths::installed_exe().filter(|p| p.exists())) else { return InstallOutcome::Missing };
+/// Uninstall through a UAC prompt. Runs the INSTALLED copy (Program Files, admin-only: checked in-process
+/// first), never the bundled one from the user-writable app folder.
+pub fn uninstall() -> InstallOutcome {
+    let Some(exe) = paths::installed_exe().filter(|p| p.exists()) else { return InstallOutcome::Missing };
+    if trust::verify_trusted_location(&exe).is_err() {
+        return InstallOutcome::Untrusted;
+    }
     match elevate::run_elevated(&exe, "--uninstall-service", 180_000) {
         Elevated::Exited(0) => InstallOutcome::Done,
         Elevated::Declined => InstallOutcome::Declined,
@@ -331,10 +446,10 @@ impl SecureCtl {
                 return;
             }
             let Some(wake) = WakeEvent::new().map(Arc::new) else { return };
-            let (tx, rx) = channel();
+            let rx = Arc::new(Mutex::new(OutQueue::new()));
             g.armed = true;
             g.connected = false;
-            g.tx = Some(tx);
+            g.q = Some(rx.clone());
             g.wake = Some(wake.clone());
             let gen = self.gen.fetch_add(1, Ordering::SeqCst) + 1;
             drop(g);
@@ -345,13 +460,13 @@ impl SecureCtl {
             if spawned.is_err() {
                 let mut g = self.inner.lock().unwrap();
                 g.armed = false;
-                g.tx = None;
+                g.q = None;
                 g.wake = None;
             }
         } else {
             g.armed = false;
             g.connected = false;
-            g.tx = None; // the manager sees the channel close, sends Disable and exits
+            g.q = None; // the manager sees the channel close, sends Disable and exits
             let wake = g.wake.take();
             drop(g);
             self.gen.fetch_add(1, Ordering::SeqCst);
@@ -367,9 +482,9 @@ impl SecureCtl {
 
     fn send(&self, o: Out) -> bool {
         let g = self.inner.lock().unwrap();
-        match (&g.tx, &g.wake) {
-            (Some(tx), Some(w)) => {
-                let ok = tx.send(o).is_ok();
+        match (&g.q, &g.wake) {
+            (Some(q), Some(w)) => {
+                let ok = q.lock().unwrap().push(o);
                 w.signal();
                 ok
             }
@@ -465,7 +580,7 @@ fn wait_two(a: HANDLE, b: HANDLE, timeout: Duration) {
 fn manager(
     ctl: Arc<SecureCtl>,
     gen: u64,
-    rx: Receiver<Out>,
+    rx: Arc<Mutex<OutQueue>>,
     wake: Arc<WakeEvent>,
     capture: Arc<CaptureState>,
     held: Arc<HeldState>,
@@ -485,7 +600,8 @@ fn manager(
     while ctl.is_current(gen) && t0.elapsed() < CONNECT_WINDOW {
         match client::connect(&pipe_name(), expected_server().as_deref()) {
             Ok(mut c) => {
-                let ack = c.hello().ok().and_then(|_| c.recv(Duration::from_secs(2)).ok().flatten());
+                let nonce = NONCE.lock().unwrap().clone();
+                let ack = c.hello_with(nonce.as_deref()).ok().and_then(|_| c.recv(Duration::from_secs(2)).ok().flatten());
                 match ack {
                     Some(Incoming::Ctrl(HelperMsg::HelloAck { proto, ver, .. })) => {
                         if proto == PROTO && parse_ver(&ver) >= MIN_HELPER_VERSION {
@@ -519,7 +635,7 @@ fn manager(
             let mut g = ctl.inner.lock().unwrap();
             if ctl.gen.load(Ordering::SeqCst) == gen {
                 g.armed = false;
-                g.tx = None;
+                g.q = None;
                 g.wake = None;
             }
         }
@@ -554,7 +670,7 @@ fn manager(
             if ctl.gen.load(Ordering::SeqCst) == gen {
                 g.armed = false;
                 g.connected = false;
-                g.tx = None;
+                g.q = None;
                 g.wake = None;
             }
         }
@@ -566,7 +682,7 @@ fn session(
     ctl: &Arc<SecureCtl>,
     gen: u64,
     conn: &mut Conn,
-    rx: &Receiver<Out>,
+    rx: &Arc<Mutex<OutQueue>>,
     wake: &Arc<WakeEvent>,
     capture: &Arc<CaptureState>,
     held: &Arc<HeldState>,
@@ -582,11 +698,7 @@ fn session(
         }
         // outgoing requests
         loop {
-            let o = match rx.try_recv() {
-                Ok(o) => o,
-                Err(TryRecvError::Empty) => break,
-                Err(TryRecvError::Disconnected) => return End::Disarmed,
-            };
+            let Some(o) = rx.lock().unwrap().pop() else { break };
             let r = match o {
                 Out::Cfg(c) => conn.enable(c),
                 Out::Input(ev) => conn.input(ev),
@@ -680,6 +792,49 @@ mod tests {
         assert_eq!(parse_ver("1.2"), (1, 2, 0));
         assert_eq!(parse_ver("garbage"), (0, 0, 0));
         assert!(parse_ver("0.10.0") > parse_ver("0.9.9"));
+    }
+
+    fn mv() -> Out {
+        Out::Input(InputEvent::MouseMove { x: 0.5, y: 0.5 })
+    }
+    fn up(c: &str) -> Out {
+        Out::Input(InputEvent::KeyUp { code: c.into() })
+    }
+    fn down(c: &str) -> Out {
+        Out::Input(InputEvent::KeyDown { code: c.into() })
+    }
+
+    #[test]
+    fn the_queue_is_bounded_and_drops_mouse_moves_first() {
+        let mut q = OutQueue::new();
+        for _ in 0..QUEUE_SOFT_CAP {
+            assert!(q.push(mv()));
+        }
+        assert!(!q.push(mv()), "a full queue drops the newest mouse move");
+        assert_eq!(q.q.len(), QUEUE_SOFT_CAP);
+        // a key up still gets in: it evicts the oldest droppable item
+        assert!(q.push(up("ShiftLeft")));
+        assert_eq!(q.q.len(), QUEUE_SOFT_CAP);
+        assert!(matches!(q.q.back(), Some(Out::Input(InputEvent::KeyUp { .. }))));
+    }
+
+    #[test]
+    fn key_and_button_ups_are_never_dropped_even_when_everything_is_critical() {
+        let mut q = OutQueue::new();
+        for _ in 0..QUEUE_SOFT_CAP {
+            q.push(up("KeyA"));
+        }
+        // nothing droppable left: a new key DOWN may be refused beyond the hard cap, an UP never
+        for _ in 0..(QUEUE_HARD_CAP - QUEUE_SOFT_CAP) {
+            q.push(down("KeyB"));
+        }
+        assert_eq!(q.q.len(), QUEUE_HARD_CAP);
+        assert!(!q.push(down("KeyC")), "a down beyond the hard cap is dropped");
+        assert!(q.push(up("KeyC")), "an up is always queued");
+        assert!(q.push(Out::Release));
+        assert!(q.push(Out::Sas));
+        assert!(q.q.len() <= QUEUE_HARD_CAP + 3);
+        assert!(matches!(q.pop(), Some(Out::Input(InputEvent::KeyUp { .. }))));
     }
 
     #[test]

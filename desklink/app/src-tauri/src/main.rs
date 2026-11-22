@@ -60,18 +60,25 @@ async fn secure_request_arm(minutes: u32) -> Result<helper_client::ArmOutcome, S
     tauri::async_runtime::spawn_blocking(move || helper_client::request_arm(minutes)).await.map_err(|e| e.to_string())
 }
 
-/// Install the helper service (copy into Program Files + create the service) through a UAC prompt.
+/// Path + SHA-256 of the bundled helper, shown to the person before they confirm the installation.
 #[tauri::command]
-async fn secure_install(unattended: bool, sas_policy: bool, app: tauri::AppHandle) -> Result<helper_client::InstallOutcome, String> {
+async fn secure_helper_info(app: tauri::AppHandle) -> Result<Option<helper_client::HelperInfo>, String> {
     let src = bundled_helper(&app);
-    tauri::async_runtime::spawn_blocking(move || helper_client::install(src, unattended, sas_policy)).await.map_err(|e| e.to_string())
+    tauri::async_runtime::spawn_blocking(move || helper_client::helper_info(src)).await.map_err(|e| e.to_string())
 }
 
-/// Remove the helper service through a UAC prompt.
+/// Install the helper service (copy into Program Files + create the service) through a UAC prompt.
+/// `expect_sha256` is the digest the person confirmed; a changed file is refused ("changed").
 #[tauri::command]
-async fn secure_uninstall(app: tauri::AppHandle) -> Result<helper_client::InstallOutcome, String> {
+async fn secure_install(unattended: bool, sas_policy: bool, expect_sha256: String, app: tauri::AppHandle) -> Result<helper_client::InstallOutcome, String> {
     let src = bundled_helper(&app);
-    tauri::async_runtime::spawn_blocking(move || helper_client::uninstall(src)).await.map_err(|e| e.to_string())
+    tauri::async_runtime::spawn_blocking(move || helper_client::install(src, unattended, sas_policy, &expect_sha256)).await.map_err(|e| e.to_string())
+}
+
+/// Remove the helper service through a UAC prompt (runs the installed, admin-only copy).
+#[tauri::command]
+async fn secure_uninstall() -> Result<helper_client::InstallOutcome, String> {
+    tauri::async_runtime::spawn_blocking(helper_client::uninstall).await.map_err(|e| e.to_string())
 }
 
 /// Start/stop talking to the (already armed) helper. `on_state` gets {ready|desk|sas|err}; `on_frame`
@@ -450,6 +457,7 @@ fn main() {
             restart_app,
             secure_status,
             secure_request_arm,
+            secure_helper_info,
             secure_install,
             secure_uninstall,
             secure_arm,

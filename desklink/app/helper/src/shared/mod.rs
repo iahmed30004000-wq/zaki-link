@@ -4,11 +4,16 @@
 //! Security, Shell).
 #![allow(dead_code)]
 
+pub mod aclcheck;
 pub mod arm;
 #[cfg(windows)]
 pub mod client;
 pub mod ctl;
+#[cfg(windows)]
+pub mod hash;
 pub mod input_event;
 #[cfg(windows)]
 pub mod paths;
 pub mod proto;
+#[cfg(windows)]
+pub mod trust;

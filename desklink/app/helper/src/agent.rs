@@ -33,6 +33,7 @@ use jpeg_encoder::{ColorType, Encoder, SamplingFactor};
 use std::io;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, Ordering};
+use crate::winutil::StopSignal;
 use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError, SyncSender, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -62,6 +63,11 @@ pub struct ServerCfg {
     pub client_image: Option<String>,
     /// the arming window: the agent stops serving when it runs out
     pub expires: Option<Duration>,
+    /// the secret every Hello must carry (given by the app that asked for the arming); None = not required
+    pub nonce: Option<String>,
+    /// service mode: if no verified client has connected within this long, the agent leaves (and the
+    /// service disarms): one consent cannot leave a window open for a process that never shows up
+    pub first_client_within: Option<Duration>,
     /// print `[dev] ...` lines to stderr for every input event / SAS request
     pub log_events: bool,
     pub counters: Arc<Counters>,
@@ -72,7 +78,7 @@ pub fn dev_sddl(sid: &str) -> io::Result<String> {
     if !proto::validate_sid(sid) {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "bad sid"));
     }
-    Ok(format!("D:P(A;;GRGW;;;{sid})"))
+    Ok(format!("D:P(A;;GRGW;;;{sid}){}", proto::PIPE_LABEL_SACL))
 }
 
 /// Why `serve_ext` returned.
@@ -84,10 +90,12 @@ pub enum ServeEnd {
     ClientLeft,
     /// the arming window ran out
     Expired,
+    /// one_shot: nobody (verified) connected in time
+    NoClient,
 }
 
 /// Serve the pipe until `stop` is set. Fails right away if the pipe name is already taken.
-pub fn serve(cfg: &ServerCfg, stop: &AtomicBool) -> io::Result<()> {
+pub fn serve(cfg: &ServerCfg, stop: &StopSignal) -> io::Result<()> {
     serve_ext(cfg, stop).map(|_| ())
 }
 
@@ -111,17 +119,27 @@ fn client_ok(pipe: &ServerPipe, cfg: &ServerCfg) -> bool {
     true
 }
 
-pub fn serve_ext(cfg: &ServerCfg, stop: &AtomicBool) -> io::Result<ServeEnd> {
+pub fn serve_ext(cfg: &ServerCfg, stop: &StopSignal) -> io::Result<ServeEnd> {
     let pipe = ServerPipe::create(&cfg.pipe_name, &cfg.sddl)?;
     let deadline = cfg.expires.map(|d| Instant::now() + d);
+    let first_deadline = cfg.first_client_within.map(|d| Instant::now() + d);
     loop {
-        if stop.load(Ordering::SeqCst) {
+        if stop.is_set() {
             return Ok(ServeEnd::Stopped);
         }
-        if deadline.map(|d| Instant::now() >= d).unwrap_or(false) {
+        let now = Instant::now();
+        if deadline.map(|d| now >= d).unwrap_or(false) {
             return Ok(ServeEnd::Expired);
         }
-        match pipe.connect_until(stop, deadline) {
+        if first_deadline.map(|d| now >= d).unwrap_or(false) {
+            return Ok(ServeEnd::NoClient);
+        }
+        // sleeps on the connect + stop events; wakes only for a client, a stop, or the nearer deadline
+        let wake_at = match (deadline, first_deadline) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        match pipe.connect_signal(Some(stop), wake_at) {
             Ok(()) => {}
             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue, // stop / deadline: decided at the top
             Err(_) => {
@@ -137,14 +155,18 @@ pub fn serve_ext(cfg: &ServerCfg, stop: &AtomicBool) -> io::Result<ServeEnd> {
             pipe.disconnect();
             continue;
         }
-        if catch_unwind(AssertUnwindSafe(|| serve_conn(&pipe, cfg, stop, deadline))).is_err() {
+        let rejected = AtomicBool::new(false);
+        if catch_unwind(AssertUnwindSafe(|| serve_conn(&pipe, cfg, stop, deadline, &rejected))).is_err() {
             eprintln!("zakilink-helper: connection handler panicked; restarting");
         }
         // DisconnectNamedPipe discards unread data: give the peer a moment to read a final Err message
         std::thread::sleep(Duration::from_millis(60));
         pipe.disconnect();
+        if rejected.load(Ordering::SeqCst) {
+            continue; // wrong nonce: not a session, cannot end the arming (and does not extend the first-client wait)
+        }
         if cfg.one_shot {
-            return Ok(if stop.load(Ordering::SeqCst) {
+            return Ok(if stop.is_set() {
                 ServeEnd::Stopped
             } else if deadline.map(|d| Instant::now() >= d).unwrap_or(false) {
                 ServeEnd::Expired
@@ -168,16 +190,18 @@ fn send_msg(pipe: &ServerPipe, m: &HelperMsg) -> io::Result<()> {
     pipe.write_all(&frame, WRITE_TIMEOUT_MS)
 }
 
-fn serve_conn(pipe: &ServerPipe, cfg: &ServerCfg, stop: &AtomicBool, deadline: Option<Instant>) {
+fn serve_conn(pipe: &ServerPipe, cfg: &ServerCfg, stop: &StopSignal, deadline: Option<Instant>, rejected: &AtomicBool) {
     let dead = AtomicBool::new(false);
-    let gate = Mutex::new(Gate::new(now_ms()));
+    let gate = Mutex::new(Gate::with_nonce(now_ms(), cfg.nonce.clone()));
     let (tx, rx) = sync_channel::<Cmd>(256);
     let (dead, gate) = (&dead, &gate);
     std::thread::scope(|sc| {
         let wd = sc.spawn(move || watchdog(pipe, gate, dead, stop, deadline));
         sc.spawn(move || worker_main(pipe, cfg, dead, rx));
-        if catch_unwind(AssertUnwindSafe(|| reader(pipe, cfg, gate, dead, &tx))).is_err() {
-            eprintln!("zakilink-helper: reader panicked");
+        match catch_unwind(AssertUnwindSafe(|| reader(pipe, cfg, gate, dead, &tx))) {
+            Ok(Err("bad_nonce")) => rejected.store(true, Ordering::SeqCst),
+            Ok(_) => {}
+            Err(_) => eprintln!("zakilink-helper: reader panicked"),
         }
         dead.store(true, Ordering::SeqCst);
         drop(tx);
@@ -186,7 +210,7 @@ fn serve_conn(pipe: &ServerPipe, cfg: &ServerCfg, stop: &AtomicBool, deadline: O
     });
 }
 
-fn watchdog(pipe: &ServerPipe, gate: &Mutex<Gate>, dead: &AtomicBool, stop: &AtomicBool, deadline: Option<Instant>) {
+fn watchdog(pipe: &ServerPipe, gate: &Mutex<Gate>, dead: &AtomicBool, stop: &StopSignal, deadline: Option<Instant>) {
     while !dead.load(Ordering::SeqCst) {
         std::thread::park_timeout(Duration::from_millis(1000));
         if dead.load(Ordering::SeqCst) {
@@ -198,7 +222,7 @@ fn watchdog(pipe: &ServerPipe, gate: &Mutex<Gate>, dead: &AtomicBool, stop: &Ato
             (g.tick(now), g.idle_too_long(now, IDLE_DROP_MS))
         };
         let window_over = deadline.map(|d| Instant::now() >= d).unwrap_or(false);
-        if expired || idle || window_over || stop.load(Ordering::SeqCst) {
+        if expired || idle || window_over || stop.is_set() {
             dead.store(true, Ordering::SeqCst);
             pipe.cancel_all();
             pipe.disconnect();
@@ -207,8 +231,8 @@ fn watchdog(pipe: &ServerPipe, gate: &Mutex<Gate>, dead: &AtomicBool, stop: &Ato
     }
 }
 
-fn reader(pipe: &ServerPipe, cfg: &ServerCfg, gate: &Mutex<Gate>, dead: &AtomicBool, tx: &SyncSender<Cmd>) {
-    let _ = reader_loop(pipe, cfg, gate, dead, tx);
+fn reader(pipe: &ServerPipe, cfg: &ServerCfg, gate: &Mutex<Gate>, dead: &AtomicBool, tx: &SyncSender<Cmd>) -> Result<(), &'static str> {
+    reader_loop(pipe, cfg, gate, dead, tx)
 }
 
 fn reader_loop(pipe: &ServerPipe, cfg: &ServerCfg, gate: &Mutex<Gate>, dead: &AtomicBool, tx: &SyncSender<Cmd>) -> Result<(), &'static str> {

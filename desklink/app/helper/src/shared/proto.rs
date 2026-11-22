@@ -125,7 +125,13 @@ pub fn decode_frame(buf: &[u8]) -> Result<(u8, &[u8], usize), ProtoError> {
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 #[serde(tag = "t", deny_unknown_fields)]
 pub enum AppMsg {
-    Hello { proto: u16 },
+    /// `nonce`: the random secret the app was given when an administrator armed the helper (the agent
+    /// started by the service requires it; dev agents do not).
+    Hello {
+        proto: u16,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        nonce: Option<String>,
+    },
     /// Arm the agent (start watching / capturing) with these settings. Sent again to change them.
     Enable { fps: u8, quality: u8, scale_pct: u8 },
     Disable,
@@ -188,6 +194,11 @@ pub fn decode_helper(payload: &[u8]) -> Result<HelperMsg, ProtoError> {
 
 /// Field-level sanity checks that serde cannot express.
 pub fn validate_app(m: &AppMsg) -> Result<(), ProtoError> {
+    if let AppMsg::Hello { nonce: Some(n), .. } = m {
+        if !super::arm::nonce_ok(n) {
+            return Err(ProtoError::InvalidField);
+        }
+    }
     if let AppMsg::Input { ev } = m {
         match ev {
             InputEvent::KeyDown { code } | InputEvent::KeyUp { code } => {
@@ -261,11 +272,17 @@ pub struct Gate {
     win_start: u64,
     win_count: u32,
     last_sas: Option<u64>,
+    /// the nonce a Hello must carry (service-started agents); None = not required (dev / tests)
+    required_nonce: Option<String>,
 }
 
 impl Gate {
     pub fn new(now_ms: u64) -> Gate {
-        Gate { hello: false, armed: false, last_valid: now_ms, created: now_ms, win_start: now_ms, win_count: 0, last_sas: None }
+        Gate::with_nonce(now_ms, None)
+    }
+
+    pub fn with_nonce(now_ms: u64, required_nonce: Option<String>) -> Gate {
+        Gate { hello: false, armed: false, last_valid: now_ms, created: now_ms, win_start: now_ms, win_count: 0, last_sas: None, required_nonce }
     }
 
     pub fn armed(&self) -> bool {
@@ -298,7 +315,13 @@ impl Gate {
         self.tick(now);
         if !self.hello {
             return match msg {
-                AppMsg::Hello { proto } => {
+                AppMsg::Hello { proto, nonce } => {
+                    if let Some(want) = &self.required_nonce {
+                        // a same-user process that learned the image path but not the secret stops here
+                        if nonce.as_deref() != Some(want.as_str()) {
+                            return Action::Violation("bad_nonce");
+                        }
+                    }
                     self.hello = true;
                     self.last_valid = now;
                     if proto == PROTO { Action::Ack } else { Action::AckMismatch }
@@ -397,13 +420,17 @@ pub fn validate_sid(s: &str) -> bool {
     n >= 2
 }
 
+/// Mandatory label (SACL): Medium integrity, no-write-up. A low-integrity (sandboxed) process cannot
+/// open the pipe even though the interactive user's SID is in the DACL.
+pub const PIPE_LABEL_SACL: &str = "S:(ML;;NW;;;ME)";
+
 /// DACL of the agent's pipe: SYSTEM full control + the one interactive user, read/write. Nobody
-/// else (no Everyone, no Authenticated Users, no Network).
+/// else (no Everyone, no Authenticated Users, no Network). Plus the mandatory label above.
 pub fn pipe_sddl(sid: &str) -> Result<String, ProtoError> {
     if !validate_sid(sid) {
         return Err(ProtoError::InvalidField);
     }
-    Ok(format!("D:P(A;;GA;;;SY)(A;;GRGW;;;{sid})"))
+    Ok(format!("D:P(A;;GA;;;SY)(A;;GRGW;;;{sid}){PIPE_LABEL_SACL}"))
 }
 
 /// DACL of the service's SAS pipe: SYSTEM only.

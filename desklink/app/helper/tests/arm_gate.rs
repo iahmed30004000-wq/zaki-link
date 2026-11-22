@@ -6,7 +6,7 @@
 mod common;
 
 use common::*;
-use std::sync::atomic::AtomicBool;
+use zakilink_helper::winutil::StopSignal;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use zakilink_helper::agent::ServeEnd;
@@ -134,11 +134,11 @@ fn a_client_with_the_right_image_is_served() {
 /* ------------------------------------------------------------- SAS truthfulness (fake service) */
 
 /// A fake service pipe that answers every request with `reply` (K = sent, P = policy off ...).
-fn fake_service(reply: u8) -> (String, Arc<AtomicBool>, std::thread::JoinHandle<Vec<u8>>) {
+fn fake_service(reply: u8) -> (String, Arc<StopSignal>, std::thread::JoinHandle<Vec<u8>>) {
     let name = format!("{}-fakesvc", unique_pipe());
     let sid = winutil::current_user_sid().unwrap();
     let pipe = ServerPipe::create(&name, &agent::dev_sddl(&sid).unwrap()).unwrap();
-    let stop = Arc::new(AtomicBool::new(false));
+    let stop = Arc::new(StopSignal::new());
     let st = stop.clone();
     let th = std::thread::spawn(move || {
         let mut seen = Vec::new();
@@ -172,7 +172,7 @@ fn sas_result(reply: u8) -> (bool, (bool, String), Vec<u8>) {
     }
     drop(c);
     drop(srv);
-    stop.store(true, std::sync::atomic::Ordering::SeqCst);
+    stop.set();
     let seen = th.join().unwrap();
     (ready, res.expect("no Sas result"), seen)
 }
@@ -284,7 +284,7 @@ fn pipe_client_identity_reports_the_real_token() {
     let name = format!("{}-id", unique_pipe());
     let sid = winutil::current_user_sid().unwrap();
     let pipe = ServerPipe::create(&name, &agent::dev_sddl(&sid).unwrap()).unwrap();
-    let stop = Arc::new(AtomicBool::new(false));
+    let stop = Arc::new(StopSignal::new());
     let st = stop.clone();
     let th = std::thread::spawn(move || {
         pipe.connect(&st).unwrap();
@@ -332,4 +332,109 @@ fn injector_records_only_valid_keys_caps_the_set_and_releases_everything_on_a_de
     assert_eq!(inj.held_counts(), (0, 0));
     inj.release_all();
     assert_eq!(inj.held_counts(), (0, 0));
+}
+
+/* ------------------------------------------------------------- nonce, first-client window, SACL */
+
+#[test]
+fn a_hello_without_the_arming_nonce_is_refused_and_does_not_end_the_arming() {
+    let nonce = "0123456789abcdef0123456789abcdef".to_string();
+    let n2 = nonce.clone();
+    let srv = TestServer::start_cfg(move |c| {
+        c.one_shot = true;
+        c.nonce = Some(n2);
+        c.expires = Some(Duration::from_secs(60));
+    });
+    // a same-user process that knows the pipe name but not the secret
+    let mut bad = srv.connect();
+    bad.hello().ok();
+    let mut got = None;
+    let end = Instant::now() + Duration::from_secs(4);
+    while Instant::now() < end && got.is_none() {
+        match bad.recv(Duration::from_millis(100)) {
+            Ok(Some(Incoming::Ctrl(HelperMsg::Err { code }))) => got = Some(code),
+            Ok(_) => {}
+            Err(_) => break,
+        }
+    }
+    assert_eq!(got.as_deref(), Some("bad_nonce"));
+    drop(bad);
+    // wrong value too
+    let mut wrong = srv.connect();
+    wrong.hello_with(Some(&"f".repeat(32))).ok();
+    drop(wrong);
+    // the real app still gets in: the failed attempts did not end the arming
+    let mut ok = srv.connect();
+    ok.hello_with(Some(&nonce)).unwrap();
+    match ok.recv(Duration::from_secs(3)).unwrap() {
+        Some(Incoming::Ctrl(HelperMsg::HelloAck { proto, .. })) => assert_eq!(proto, PROTO),
+        other => panic!("expected HelloAck, got {}", describe(&other)),
+    }
+}
+
+#[test]
+fn the_agent_leaves_when_no_verified_client_shows_up_in_time() {
+    let srv = TestServer::start_cfg(|c| {
+        c.one_shot = true;
+        c.expires = Some(Duration::from_secs(60));
+        c.first_client_within = Some(Duration::from_millis(1200));
+    });
+    let t0 = Instant::now();
+    assert_eq!(srv.join_end(Duration::from_secs(10)), Some(ServeEnd::NoClient));
+    assert!(t0.elapsed() < Duration::from_secs(5));
+}
+
+#[test]
+fn rejected_clients_do_not_extend_the_first_client_window() {
+    let srv = TestServer::start_cfg(|c| {
+        c.one_shot = true;
+        c.nonce = Some("0123456789abcdef0123456789abcdef".into());
+        c.first_client_within = Some(Duration::from_millis(2500));
+    });
+    // keep poking with the wrong secret: the window still closes on time
+    let t0 = Instant::now();
+    while t0.elapsed() < Duration::from_millis(1500) {
+        if let Ok(mut c) = client::connect(&srv.name, None) {
+            c.hello().ok();
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(srv.join_end(Duration::from_secs(10)), Some(ServeEnd::NoClient));
+}
+
+#[test]
+fn the_agent_pipe_carries_a_medium_integrity_label() {
+    use zakilink_helper::shared::proto::{pipe_sddl, PIPE_LABEL_SACL};
+    assert_eq!(PIPE_LABEL_SACL, "S:(ML;;NW;;;ME)");
+    assert!(pipe_sddl("S-1-5-21-1-2-3-1001").unwrap().ends_with(PIPE_LABEL_SACL));
+    assert!(agent::dev_sddl("S-1-5-21-1-2-3-1001").unwrap().ends_with(PIPE_LABEL_SACL));
+    // and the pipe really is created with it (the user's own medium-integrity process can still open it)
+    let srv = TestServer::start();
+    let mut c = srv.connect();
+    hello_ack(&mut c);
+}
+
+#[test]
+fn a_connect_wait_does_not_wake_up_periodically() {
+    // an idle one-shot agent waiting for its client sleeps on events: its CPU time stays ~0 over a few seconds
+    use windows::Win32::Foundation::FILETIME;
+    use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
+    fn cpu_100ns() -> u64 {
+        let (mut c, mut e, mut k, mut u) = (FILETIME::default(), FILETIME::default(), FILETIME::default(), FILETIME::default());
+        unsafe {
+            let _ = GetProcessTimes(GetCurrentProcess(), &mut c, &mut e, &mut k, &mut u);
+        }
+        let f = |t: FILETIME| ((t.dwHighDateTime as u64) << 32) | t.dwLowDateTime as u64;
+        f(k) + f(u)
+    }
+    let srv = TestServer::start_cfg(|c| {
+        c.one_shot = true;
+        c.expires = Some(Duration::from_secs(60));
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    let before = cpu_100ns();
+    std::thread::sleep(Duration::from_secs(3));
+    let used_ms = (cpu_100ns() - before) / 10_000;
+    assert!(used_ms < 150, "an idle armed agent used {used_ms} ms of CPU in 3 s");
+    drop(srv);
 }

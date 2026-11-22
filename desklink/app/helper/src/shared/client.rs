@@ -266,7 +266,11 @@ impl Conn {
     }
 
     pub fn hello(&mut self) -> io::Result<()> {
-        self.send(&AppMsg::Hello { proto: proto::PROTO })
+        self.hello_with(None)
+    }
+    /// Hello carrying the arming nonce (required by a service-started agent).
+    pub fn hello_with(&mut self, nonce: Option<&str>) -> io::Result<()> {
+        self.send(&AppMsg::Hello { proto: proto::PROTO, nonce: nonce.map(|n| n.to_string()) })
     }
     pub fn enable(&mut self, cfg: Cfg) -> io::Result<()> {
         self.send(&AppMsg::Enable { fps: cfg.fps, quality: cfg.quality, scale_pct: cfg.scale_pct })

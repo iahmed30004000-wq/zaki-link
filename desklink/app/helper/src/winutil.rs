@@ -206,8 +206,21 @@ pub fn new_named_event(name: &str, sddl: &str) -> io::Result<Handle> {
     let attrs = sd.attributes();
     let w = wide(name);
     unsafe {
-        CreateEventW(Some(&attrs), true, false, PCWSTR(w.as_ptr())).map(Handle).map_err(|e| io::Error::other(e.to_string()))
+        let h = CreateEventW(Some(&attrs), true, false, PCWSTR(w.as_ptr())).map(Handle).map_err(|e| io::Error::other(e.to_string()))?;
+        // the name already existed (somebody pre-created it, or a stale one): never reuse it
+        if windows::Win32::Foundation::GetLastError() == windows::Win32::Foundation::ERROR_ALREADY_EXISTS {
+            return Err(io::Error::new(io::ErrorKind::AlreadyExists, "named event already exists"));
+        }
+        Ok(h)
     }
+}
+
+/// 64 unpredictable bits (RandomState is seeded by the OS).
+pub fn random_u64() -> u64 {
+    use std::hash::{BuildHasher, Hasher};
+    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+    h.write_u64(now_ms());
+    h.finish()
 }
 
 /// Open an existing named event for waiting.
@@ -215,4 +228,38 @@ pub fn open_event_for_wait(name: &str) -> io::Result<Handle> {
     use windows::Win32::System::Threading::{OpenEventW, SYNCHRONIZATION_SYNCHRONIZE};
     let w = wide(name);
     unsafe { OpenEventW(SYNCHRONIZATION_SYNCHRONIZE, false, PCWSTR(w.as_ptr())).map(Handle).map_err(|e| io::Error::other(e.to_string())) }
+}
+
+/// A stop request that can be both polled and waited on (no 250 ms wake-ups): the flag for cheap
+/// checks, a manual-reset event for `WaitForMultipleObjects`.
+pub struct StopSignal {
+    flag: std::sync::atomic::AtomicBool,
+    ev: Handle,
+}
+
+impl StopSignal {
+    pub fn new() -> StopSignal {
+        StopSignal { flag: std::sync::atomic::AtomicBool::new(false), ev: new_event(true).expect("create stop event") }
+    }
+
+    pub fn set(&self) {
+        self.flag.store(true, std::sync::atomic::Ordering::SeqCst);
+        unsafe {
+            let _ = windows::Win32::System::Threading::SetEvent(self.ev.0);
+        }
+    }
+
+    pub fn is_set(&self) -> bool {
+        self.flag.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    pub fn event(&self) -> HANDLE {
+        self.ev.0
+    }
+}
+
+impl Default for StopSignal {
+    fn default() -> Self {
+        StopSignal::new()
+    }
 }

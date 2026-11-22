@@ -4,11 +4,12 @@
 //!
 //! `shared` is also compiled into the Tauri app (via `#[path]`).
 
-pub mod aclcheck;
 pub mod shared;
 
 // the arming state machine and the service-pipe wire formats are shared sources (the app uses them too)
-pub use shared::{arm, ctl};
+pub use shared::{aclcheck, arm, ctl};
+#[cfg(windows)]
+pub use shared::trust;
 
 #[cfg(windows)]
 pub mod agent;
@@ -26,8 +27,6 @@ pub mod sas;
 pub mod service;
 #[cfg(windows)]
 pub mod state;
-#[cfg(windows)]
-pub mod trust;
 #[cfg(windows)]
 pub mod winutil;
 

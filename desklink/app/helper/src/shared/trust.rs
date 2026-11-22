@@ -1,10 +1,10 @@
+//! (Shared with the app, which checks the helper's location in-process before it ever elevates it.)
 //! Windows glue for the trusted-location rule: the helper exe must live in a directory that only
 //! administrators can write, found through the real known-folder API (never `%ProgramFiles%`), and
 //! verified against the REAL DACL (`aclcheck` holds the pure decision logic).
 
-use crate::aclcheck::{check_admin_only, Ace, AclView};
-use crate::shared::paths;
-use crate::winutil::{pwstr_to_string, wide};
+use super::aclcheck::{check_admin_only, Ace, AclView};
+use super::paths;
 use std::io;
 use std::path::{Path, PathBuf};
 use windows::core::{PCWSTR, PWSTR};
@@ -22,10 +22,14 @@ const ACE_DENIED_CALLBACK: u8 = 10;
 const ACE_DENIED_OBJECT: u8 = 6;
 const ACE_DENIED_CALLBACK_OBJECT: u8 = 12;
 
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
 unsafe fn sid_string(sid: PSID) -> Option<String> {
     let mut s = PWSTR::null();
     ConvertSidToStringSidW(sid, &mut s).ok()?;
-    let out = pwstr_to_string(s);
+    let out = s.to_string().unwrap_or_default();
     let _ = LocalFree(Some(HLOCAL(s.0 as *mut _)));
     Some(out)
 }

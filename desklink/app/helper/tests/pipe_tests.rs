@@ -160,7 +160,7 @@ fn half_a_payload_then_vanish() {
 fn wrong_protocol_version_is_told_to_update() {
     let srv = TestServer::start();
     let mut c = srv.connect();
-    c.send(&AppMsg::Hello { proto: PROTO + 7 }).unwrap();
+    c.send(&AppMsg::Hello { proto: PROTO + 7, nonce: None }).unwrap();
     match c.recv(Duration::from_secs(3)).unwrap() {
         Some(Incoming::Ctrl(HelperMsg::HelloAck { proto, .. })) => assert_eq!(proto, PROTO),
         other => panic!("expected HelloAck, got {}", describe(&other)),

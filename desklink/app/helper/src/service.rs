@@ -228,12 +228,15 @@ fn supervise(name: &str, exe: &std::path::Path, stop: HANDLE, wake_ev: HANDLE) {
     let mut failures = 0u32;
     let mut not_before = Instant::now();
     loop {
+        let wall_left_ms: Option<u64>;
         let now = now_ms();
         let console = console_session();
         let desired = {
             let mut a = ARM.lock().unwrap();
-            let changed = a.tick(now) | a.on_console_session(console);
-            let d = a.armed(now).map(|x| (x.session, x.until_ms, x.image.clone()));
+            // both clocks: the monotonic one may not advance while the PC sleeps, the wall one does
+            let changed = a.tick(now) | a.expire_wall(state::now_unix()) | a.on_console_session(console);
+            let d = a.armed(now).map(|x| (x.session, x.until_ms, x.image.clone(), x.nonce.clone()));
+            wall_left_ms = a.remaining_wall_s(state::now_unix()).filter(|_| d.is_some()).map(|s| s.saturating_mul(1000));
             drop(a);
             if changed {
                 publish_status();
@@ -247,15 +250,17 @@ fn supervise(name: &str, exe: &std::path::Path, stop: HANDLE, wake_ev: HANDLE) {
             not_before = Instant::now();
         }
         if let Some(c) = &child {
-            let keep = matches!(&desired, Some((s, u, _)) if *s == c.session && *u == c.until_ms);
+            let keep = matches!(&desired, Some((s, u, _, _)) if *s == c.session && *u == c.until_ms);
             if !keep {
                 stop_child(child.take().unwrap());
             }
         }
         if child.is_none() {
-            if let Some((sess, until, image)) = &desired {
+            if let Some((sess, until, image, nonce)) = &desired {
                 if Instant::now() >= not_before {
-                    match spawn_agent(*sess, name, exe, until.saturating_sub(now), image.as_deref(), *until) {
+                    // the agent's own window is the nearer of the two clocks
+                    let left = until.saturating_sub(now).min(wall_left_ms.unwrap_or(u64::MAX));
+                    match spawn_agent(*sess, name, exe, left, image.as_deref(), nonce.as_deref(), *until) {
                         Ok(c) => child = Some(c),
                         Err(_) => {
                             failures += 1;
@@ -272,8 +277,9 @@ fn supervise(name: &str, exe: &std::path::Path, stop: HANDLE, wake_ev: HANDLE) {
         }
         // sleep until something happens; only an arming deadline or a pending back-off needs a timeout
         let mut timeout = INFINITE;
-        if let Some((_, until, _)) = &desired {
-            timeout = until.saturating_sub(now_ms()).min(u32::MAX as u64 - 2) as u32 + 1;
+        if let Some((_, until, _, _)) = &desired {
+            let mono_left = until.saturating_sub(now_ms());
+            timeout = mono_left.min(wall_left_ms.unwrap_or(u64::MAX)).min(u32::MAX as u64 - 2) as u32 + 1;
             if child.is_none() {
                 let bo = not_before.saturating_duration_since(Instant::now()).as_millis().min(u32::MAX as u128 - 2) as u32 + 1;
                 timeout = timeout.min(bo);
@@ -331,7 +337,7 @@ fn backoff(failures: &mut u32) -> Duration {
     }
 }
 
-fn spawn_agent(session: u32, service_name: &str, exe: &std::path::Path, remaining_ms: u64, image: Option<&str>, until_ms: u64) -> io::Result<Child> {
+fn spawn_agent(session: u32, service_name: &str, exe: &std::path::Path, remaining_ms: u64, image: Option<&str>, nonce: Option<&str>, until_ms: u64) -> io::Result<Child> {
     // the image is re-verified at every start, not only when the service started
     let exe = trust::verify_trusted_location(exe).map_err(io::Error::other)?;
     unsafe {
@@ -361,7 +367,8 @@ fn spawn_agent(session: u32, service_name: &str, exe: &std::path::Path, remainin
         let mut env: *mut c_void = std::ptr::null_mut();
         CreateEnvironmentBlock(&mut env, Some(dup.0), false).map_err(|e| io::Error::other(e.to_string()))?;
 
-        let stop_name = format!("Global\\ZakiLinkHelper-stop-{}-{}", std::process::id(), STOP_SEQ.fetch_add(1, Ordering::SeqCst));
+        // unpredictable name; creation FAILS if the name already exists (nobody can pre-create or reuse it)
+        let stop_name = format!("Global\\ZakiLinkHelper-stop-{}-{}-{:016x}", std::process::id(), STOP_SEQ.fetch_add(1, Ordering::SeqCst), crate::winutil::random_u64());
         let stop_ev = new_named_event(&stop_name, SERVICE_PIPE_SDDL)?; // SYSTEM only
         let expires = (remaining_ms / 1000).max(1);
         let mut cmdline = format!(
@@ -369,9 +376,13 @@ fn spawn_agent(session: u32, service_name: &str, exe: &std::path::Path, remainin
             exe.display(),
             crate::DEFAULT_PIPE
         );
-        if let Some(i) = image {
-            // validated at arm time: no quotes, no control characters, no trailing backslash
-            cmdline.push_str(&format!(" --client-image \"{i}\""));
+        // ONE token each (`--name=value`), re-validated here although the arm path already did: a value
+        // can never be read as a flag, and the mode is always the first argument anyway
+        if let Some(i) = image.filter(|i| crate::arm::image_ok(i)) {
+            cmdline.push_str(&format!(" \"--client-image={i}\""));
+        }
+        if let Some(n) = nonce.filter(|n| crate::arm::nonce_ok(n)) {
+            cmdline.push_str(&format!(" --nonce={n}"));
         }
         let mut cmd = wide(&cmdline);
         let mut desktop = wide("winsta0\\default");
@@ -408,10 +419,9 @@ fn sas_pipe_thread(name: &str) {
     let Ok(pipe) = crate::pipe::ServerPipe::create(name, SERVICE_PIPE_SDDL) else {
         return; // name taken or DACL failed: no Ctrl+Alt+Del, everything else keeps working
     };
-    let never = AtomicBool::new(false);
     let mut last: Option<u64> = None;
     loop {
-        if pipe.connect(&never).is_err() {
+        if pipe.connect_signal(None, None).is_err() {
             std::thread::sleep(Duration::from_millis(500));
             continue;
         }
@@ -436,9 +446,8 @@ fn line_pipe_thread(name: &str, sddl: &'static str, kind: PipeKind) {
     let Ok(pipe) = crate::pipe::ServerPipe::create(name, sddl) else {
         return; // name squatted: the feature is simply unavailable
     };
-    let never = AtomicBool::new(false);
     loop {
-        if pipe.connect(&never).is_err() {
+        if pipe.connect_signal(None, None).is_err() {
             std::thread::sleep(Duration::from_millis(500));
             continue;
         }
@@ -480,7 +489,7 @@ fn handle_line_client(pipe: &crate::pipe::ServerPipe, kind: PipeKind) -> ctl::Ct
         Err(c) => return ctl::CtlResp::error(c),
     };
     let caller = Caller { kind, elevated_admin: id.elevated_admin, session: id.session };
-    let x = Ctx { now_ms: now_ms(), console: console_session(), unattended_enabled: UNATTENDED.load(Ordering::SeqCst), sas_ready: sas::sas_ready() };
+    let x = Ctx { now_ms: now_ms(), unix_s: state::now_unix(), console: console_session(), unattended_enabled: UNATTENDED.load(Ordering::SeqCst), sas_ready: sas::sas_ready() };
     let (resp, changed) = {
         let mut a = ARM.lock().unwrap();
         ctl::dispatch(&mut a, &req, &caller, &x)

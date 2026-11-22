@@ -1,9 +1,8 @@
 //! Server end of a named pipe with overlapped I/O, so reads and writes from different threads never
 //! block each other, writes have a timeout, and a watchdog can cancel everything.
 
-use crate::winutil::{new_event, wide, Handle, SecurityDescriptor};
+use crate::winutil::{new_event, wide, Handle, SecurityDescriptor, StopSignal};
 use std::io;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{ERROR_IO_PENDING, ERROR_PIPE_CONNECTED, HANDLE, WAIT_OBJECT_0};
@@ -14,7 +13,7 @@ use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 use windows::Win32::System::Pipes::{
     ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE,
 };
-use windows::Win32::System::Threading::{ResetEvent, WaitForSingleObject, INFINITE};
+use windows::Win32::System::Threading::{ResetEvent, WaitForMultipleObjects, WaitForSingleObject, INFINITE};
 
 pub const PIPE_BUF: u32 = 64 * 1024;
 
@@ -73,13 +72,15 @@ impl ServerPipe {
         self._sd.dacl_string()
     }
 
-    /// Wait for a client, checking `stop` every 250 ms.
-    pub fn connect(&self, stop: &AtomicBool) -> io::Result<()> {
-        self.connect_until(stop, None)
+    /// Wait for a client until `stop` is set (no polling).
+    pub fn connect(&self, stop: &StopSignal) -> io::Result<()> {
+        self.connect_signal(Some(stop), None)
     }
 
-    /// Like `connect`, but also gives up (Interrupted) once `deadline` has passed.
-    pub fn connect_until(&self, stop: &AtomicBool, deadline: Option<std::time::Instant>) -> io::Result<()> {
+    /// Wait for a client. Sleeps in `WaitForMultipleObjects` on the connect event (and the stop
+    /// event, if any) with an infinite timeout unless there is a deadline: no periodic wake-ups.
+    /// Gives up with `Interrupted` on stop / deadline (the pending connect is cancelled).
+    pub fn connect_signal(&self, stop: Option<&StopSignal>, deadline: Option<std::time::Instant>) -> io::Result<()> {
         unsafe {
             let mut ov = OVERLAPPED { hEvent: self.cn_ev.0, ..Default::default() };
             let _ = ResetEvent(self.cn_ev.0);
@@ -89,18 +90,26 @@ impl ServerPipe {
                 Err(e) if e.code() == ERROR_IO_PENDING.to_hresult() => {}
                 Err(e) => return Err(win_err(e)),
             }
-            loop {
-                if WaitForSingleObject(self.cn_ev.0, 250) == WAIT_OBJECT_0 {
-                    let mut n = 0u32;
-                    return GetOverlappedResult(self.h.0, &ov, &mut n, false).map_err(win_err);
-                }
-                if stop.load(Ordering::SeqCst) || deadline.map(|d| std::time::Instant::now() >= d).unwrap_or(false) {
-                    let _ = CancelIoEx(self.h.0, Some(&ov));
-                    let mut n = 0u32;
-                    let _ = GetOverlappedResult(self.h.0, &ov, &mut n, true);
-                    return Err(io::Error::new(io::ErrorKind::Interrupted, "stopped"));
-                }
+            let mut handles = vec![self.cn_ev.0];
+            if let Some(s) = stop {
+                handles.push(s.event());
             }
+            let timeout = match deadline {
+                Some(d) => d.saturating_duration_since(std::time::Instant::now()).as_millis().min(u32::MAX as u128 - 2) as u32 + 1,
+                None => INFINITE,
+            };
+            let r = WaitForMultipleObjects(&handles, false, timeout);
+            let mut n = 0u32;
+            if r == WAIT_OBJECT_0 {
+                return GetOverlappedResult(self.h.0, &ov, &mut n, false).map_err(win_err);
+            }
+            // stop signalled, deadline reached (or the wait failed): cancel; a client that slipped in
+            // meanwhile still counts as connected (the caller decides what to do next)
+            let _ = CancelIoEx(self.h.0, Some(&ov));
+            if GetOverlappedResult(self.h.0, &ov, &mut n, true).is_ok() {
+                return Ok(());
+            }
+            Err(io::Error::new(io::ErrorKind::Interrupted, "stopped"))
         }
     }
 

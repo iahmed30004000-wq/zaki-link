@@ -19,14 +19,6 @@ pub struct HeldState {
     held: Mutex<HeldSet>,
 }
 
-impl HeldState {
-    /// (keys, buttons) currently held.
-    #[cfg(test)]
-    pub fn counts(&self) -> (usize, usize) {
-        self.held.lock().unwrap().len()
-    }
-}
-
 #[cfg(windows)]
 mod win {
     use super::*;
