@@ -8,3 +8,6 @@ target/
 
 # updater signing key + release upload token: NEVER commit
 /.keys/
+
+# staged secure-desktop helper (built by desklink/app/scripts/build-helper.mjs, bundled into the installer)
+desklink/app/src-tauri/resources/

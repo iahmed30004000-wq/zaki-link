@@ -99,7 +99,8 @@ const S = {
   fails: 0, lockUntil: 0,
   reconnectDelay: 1000, reconnectTimer: null, pingTimer: null, lastPong: 0,
   linkDown: false, downTimer: null,
-  secureArmed: false, secureDesk: false, sasFrom: null,   // host: secure-desktop helper (lock screen / UAC)
+  secureArmed: false, secureDesk: false, secureReady: false, sasFrom: null,   // host: secure-desktop helper (lock screen / UAC)
+  secureMinutes: 60, secureAsking: false,
 };
 
 if (!S.id || !S.key) { S.id = randomId(); S.key = hex(rand(16)); store.set('id', S.id); store.set('key', S.key); }
@@ -457,22 +458,24 @@ async function onAuth(m) {
   $('#incoming-body').textContent = t('incoming_body', { id: fmtId(m.from) });
   $('#perm-control').checked = true; $('#perm-files').checked = true;
   $('#perm-secure').checked = false; $('#perm-secure').disabled = false;   // default OFF, every time
-  $('#perm-secure-wrap').hidden = true; $('#perm-secure-hint').hidden = true;
+  $('#perm-secure-wrap').hidden = true; $('#perm-secure-hint').hidden = true; $('#perm-secure-minutes-wrap').hidden = true;
   try { await appWindow.unminimize(); await appWindow.show(); await appWindow.setFocus(); await appWindow.requestUserAttention(2); } catch { /* ignore */ }
   $('#dlg-incoming').showModal();
   probeSecure(m.from);   // after the dialog is up: it must never be delayed by the helper probe
 }
-// the "lock screen / UAC" permission is only offered when the opt-in helper is installed and answering
+// the "lock screen / UAC" permission is only offered when the opt-in helper is installed, running, in a
+// trusted location and compatible; it is OFF by default every time and never granted automatically
 function probeSecure(from) {
   invoke('secure_status').then((r) => {
     if (incomingFrom !== from || !$('#dlg-incoming').open || !r) return;
     const hint = $('#perm-secure-hint');
     if (r.ok) {
       $('#perm-secure-wrap').hidden = false;
-      hint.textContent = t('allow_secure_hint') + (r.sas_ready ? '' : ' ' + t('secure_sas_not_ready'));
+      $('#perm-secure-minutes-wrap').hidden = false;
+      hint.textContent = t(r.unattended ? 'allow_secure_hint_unatt' : 'allow_secure_hint') + (r.sas_ready ? '' : ' ' + t('secure_sas_not_ready'));
       hint.hidden = false;
-    } else if (r.update_needed) {
-      hint.textContent = t('helper_update_needed');
+    } else if (r.installed) {
+      hint.textContent = t(r.update_needed ? 'helper_update_needed' : !r.trusted ? 'sec_st_untrusted' : 'sec_st_stopped');
       hint.hidden = false;
     }
   }).catch(() => {});
@@ -490,22 +493,27 @@ $('#dlg-incoming').addEventListener('close', () => {
   if (!S.hostPending.has(from)) return;
   if (rv === 'accept') {
     const control = $('#perm-control').checked;
-    acceptIncoming(from, { control, files: $('#perm-files').checked, secure: control && !$('#perm-secure-wrap').hidden && $('#perm-secure').checked });
+    const secure = control && !$('#perm-secure-wrap').hidden && $('#perm-secure').checked;
+    const minutes = [15, 60, 240, 480].includes(Number($('#perm-secure-minutes').value)) ? Number($('#perm-secure-minutes').value) : 60;
+    acceptIncoming(from, { control, files: $('#perm-files').checked, secure }, minutes);
   }
   else { dropHostPending(from, false); send({ t: 'reject', to: from, reason: 'denied' }); }
 });
 
-async function acceptIncoming(from, perms) {
-  perms = { control: !!perms.control, files: !!perms.files, secure: !!(perms.control && perms.secure) };
+async function acceptIncoming(from, perms, secureMinutes = 60) {
+  // the secure grant is NOT part of the accept: it is applied (and announced) only after the person at
+  // this PC has consented through the UAC prompt (grantSecure), so a viewer never believes it has it early
+  const wantSecure = !!(perms.control && perms.secure);
+  perms = { control: !!perms.control, files: !!perms.files, secure: false };
   dropHostPending(from, false);
   if (S.role === 'viewer' || S.sessions.size >= MAX_VIEWERS) return send({ t: 'reject', to: from, reason: 'busy' });
   let screens = [];
   try { screens = await invoke('list_monitors'); } catch (e) { console.error(e); }
   if (S.role === 'viewer' || S.sessions.size >= MAX_VIEWERS) return send({ t: 'reject', to: from, reason: 'busy' }); // changed while we awaited
   const first = S.sessions.size === 0;   // decided after the await: two quick accepts must not start capture twice
-  addSession(from, 'host', { perms, screens, name: '' });
+  const hs = addSession(from, 'host', { perms, screens, name: '' });
+  hs.secureWanted = wantSecure;
   send({ t: 'accept', to: from, perms, screens, name: S.deviceName, caps: myCaps() });
-  syncSecureArm();
   sendDeskTo(from);   // a viewer joining while the lock screen / UAC is up must know
   if (S.h264) probeH264().then(() => applyHostCfg());
   if (first) {
@@ -526,20 +534,26 @@ async function acceptIncoming(from, perms) {
     renderSessions(); renderActive();
   }
   broadcastRoster();
+  if (wantSecure) grantSecure([hs], secureMinutes);
 }
 
 let dropped = false;
-function onHostFrame(ab) {
+// frames of the normal capture (everybody) and of the secure desktop (only viewers granted `secure`)
+function onHostFrame(ab) { distributeFrame(ab, false); }
+function onSecureFrame(ab) { distributeFrame(ab, true); }
+function distributeFrame(ab, secureFrame) {
   // Frames are never queued: if the link is down or backed up the frame is dropped
   // (the stream catches up with the newest picture), so memory and lag stay bounded.
   if (S.role !== 'host') { dropped = true; return; }
+  if (secureFrame && !S.secureDesk) return;              // the helper's picture only counts while the secure desktop is up
   if (!(ab instanceof ArrayBuffer)) ab = new Uint8Array(ab).buffer;
   const head = new Uint8Array(ab, 0, Math.min(6, ab.byteLength));
   const kind = head[4];                                  // Rust pre-fills it: 1 = JPEG, 5 = H.264
   const key = kind !== 5 || (head[5] & 1) === 1;         // JPEG frames are all "key frames"
   const relayOk = !S.linkDown && S.ws?.readyState === WebSocket.OPEN && S.ws.bufferedAmount <= 1_000_000 * Math.max(1, S.sessions.size);
   const direct = [], viaRelay = [];
-  for (const s of S.sessions.values()) {
+  const targets = SecureGate.frameRecipients([...S.sessions.values()], secureFrame);   // lock screen / UAC pixels: grant holders only
+  for (const s of targets) {
     if (s.peerDown || (kind === 5 && !s.caps?.h264)) continue;
     // after any drop an H.264 viewer cannot use P-frames until the next IDR: skip them (and ask for one)
     if (s.needKey && !key) { dropped = true; continue; }
@@ -585,7 +599,6 @@ function arbitrate(s) {
 }
 function onRemoteInput(m, s) {
   if (!s.perms.control) return;
-  if (S.secureDesk && !s.perms.secure) return;   // the lock screen / UAC only listens to viewers granted `secure`
   let ev;
   switch (m.k) {
     case 'mm': ev = { k: 'mm', x: num(m.x, 0, 1), y: num(m.y, 0, 1) }; break;
@@ -597,7 +610,9 @@ function onRemoteInput(m, s) {
   }
   if (ev.k === 'mm') { s.cursor = { x: ev.x, y: ev.y }; scheduleCursors(); }
   if (!arbitrate(s)) return;
-  invoke('inject_input', { ev }).catch(() => {});
+  // the ONE gate lives in Rust (route.rs): while the lock screen / UAC is up it forwards this event to the
+  // helper only if the driving viewer holds the secure grant, and drops it otherwise
+  invoke('inject_input', { ev, secureOk: SecureGate.canDriveSecure(s.perms) }).catch(() => {});
 }
 function onCtrl(m, s) {
   if (m.op === 'cfg') {
@@ -611,41 +626,98 @@ function onCtrl(m, s) {
   else if (m.op === 'refresh') invoke('request_frame');
   else if (m.op === 'release') { if (S.controller === null || S.controller === s.id) invoke('release_all_input'); }
   else if (m.op === 'sas') {
-    // Ctrl+Alt+Del: needs control AND the explicit secure grant, an armed helper, and the input turn
-    if (!s.perms.control || !s.perms.secure || !S.secureArmed) return;
-    if (!arbitrate(s)) return;
+    // Ctrl+Alt+Del: needs control AND the explicit secure grant, a CONNECTED helper, and the input turn.
+    // Every failure is reported back to the viewer: it is never silently lost.
+    if (!SecureGate.hasSecure(s.perms)) return sendSasResult(s.id, false, 'denied');
+    if (!SecureGate.canSendSas(s.perms, S.secureReady)) return sendSasResult(s.id, false, 'unavailable');
+    if (!arbitrate(s)) return sendSasResult(s.id, false, 'denied');
     S.sasFrom = s.id;
-    invoke('secure_sas').catch(() => {});
+    clearTimeout(S.sasTimer);
+    S.sasTimer = setTimeout(() => sendSasResult(s.id, false, 'service'), 8000);   // no answer at all is a failure too
+    invoke('secure_sas').catch((e) => { clearTimeout(S.sasTimer); sendSasResult(s.id, false, String(e || 'unavailable')); });   // queued: the real result arrives via onSecureMsg
   }
 }
 
-/* host: secure-desktop helper (lock screen / UAC / Ctrl+Alt+Del). Armed ONLY while a connected
- * session was granted control + secure; the Rust side drops everything when it is disarmed. */
+/* host: secure-desktop helper (lock screen / UAC / Ctrl+Alt+Del).
+ * The helper is DISARMED by default. A viewer gets the `secure` grant only after the person at this PC
+ * consented through a UAC prompt (grantSecure); the grant ends with the arming (expiry, disconnect, logoff,
+ * a dead helper), and the viewer is told. The Rust side drops everything when it is disarmed. */
 function wantsSecure() {
-  for (const s of S.sessions.values()) if (s.role === 'host' && s.perms.control && s.perms.secure) return true;
+  for (const s of S.sessions.values()) if (s.role === 'host' && SecureGate.hasSecure(s.perms)) return true;
   return false;
 }
 function syncSecureArm() {
   const want = wantsSecure();
   if (want !== S.secureArmed) {
-    S.secureArmed = want;
+    S.secureArmed = want; S.secureReady = false;
     if (want) {
-      const ch = new Channel();
-      ch.onmessage = onSecureMsg;
-      invoke('secure_arm', { on: true, onState: ch }).catch(() => { S.secureArmed = false; renderSecureBanner(); });
+      const st = new Channel(); st.onmessage = onSecureMsg;
+      const fr = new Channel(); fr.onmessage = onSecureFrame;
+      invoke('secure_arm', { on: true, onState: st, onFrame: fr }).catch(() => secureDown('unavailable'));
     } else {
-      invoke('secure_arm', { on: false, onState: new Channel() }).catch(() => {});
+      invoke('secure_arm', { on: false, onState: new Channel(), onFrame: new Channel() }).catch(() => {});
       setSecureDesk(false);
     }
   }
   renderSecureBanner();
 }
+const SECURE_DENY_TEXT = { declined: 'secure_declined_host', unavailable: 'secure_unavailable_host', refused: 'secure_refused_host', failed: 'secure_failed_host' };
+// ask the PC's user for the consent (UAC), then grant `secure` to these sessions
+async function grantSecure(list, minutes) {
+  if (S.secureAsking) return;
+  S.secureAsking = true; S.secureMinutes = minutes;
+  renderSecureBanner();
+  toast(t('secure_uac_wait'));
+  try { await appWindow.setFocus(); } catch { /* ignore */ }
+  let r = 'failed';
+  try { r = await invoke('secure_request_arm', { minutes }); } catch { r = 'failed'; }
+  S.secureAsking = false;
+  const live = list.filter((s) => S.sessions.get(s.id) === s && s.perms.control && !s.peerDown);
+  if (r !== 'armed') {
+    toast(t(SECURE_DENY_TEXT[r] ?? 'secure_failed_host'), true);
+    for (const s of live) send({ t: 'desk', to: s.id, state: 'secure_denied' });
+    renderSecureBanner();
+    return;
+  }
+  if (!live.length) return;   // the viewer left while the prompt was up: the arming ends by itself (nobody connects)
+  toast(t('secure_armed_host'));
+  for (const s of live) { s.perms.secure = true; send({ t: 'desk', to: s.id, state: 'secure_granted' }); }
+  syncSecureArm();
+  for (const s of live) sendDeskTo(s.id, true);
+  renderHostPeers();
+}
+// the helper is gone (expired, disconnected, stale, never reachable): nobody can drive or see the lock
+// screen / UAC any more, and everybody who thought they could is told
+function secureDown(code) {
+  const lost = [];
+  for (const s of S.sessions.values()) if (s.role === 'host' && s.perms.secure) { s.perms.secure = false; lost.push(s); }
+  const msg = { unavailable: 'secure_unavailable_host', handshake: 'secure_unavailable_host', update_needed: 'helper_update_needed', rejected: 'secure_rejected', stale: 'secure_stale', lost: 'secure_lost' }[code] ?? 'secure_lost';
+  if (lost.length || code === 'unavailable' || code === 'handshake') toast(t(msg), true);
+  syncSecureArm();                       // disarms the Rust side, clears the banner, announces the normal desktop
+  for (const s of lost) send({ t: 'desk', to: s.id, state: 'helper_down' });
+  S.secureReady = false;
+  renderSecureBanner(); renderHostPeers();
+}
+function sendSasResult(id, ok, code) {
+  const s = S.sessions.get(id);
+  if (!s || s.role !== 'host' || s.peerDown) return;
+  send({ t: 'desk', to: id, state: ok ? 'sas_ok' : 'sas_fail', code: String(code || '').slice(0, 16) });
+}
+function sasFailText(code) {
+  const k = 'sas_fail_' + String(code || '');
+  return t(I18N.ar[k] ? k : 'sas_unavailable');
+}
 function onSecureMsg(m) {
   if (!m || !S.secureArmed) return;
   if (m.desk) setSecureDesk(m.desk === 'secure');
-  else if (m.err === 'sas_unavailable') { if (S.sasFrom !== null && S.sessions.has(S.sasFrom)) send({ t: 'desk', to: S.sasFrom, state: 'sas_unavailable' }); }
-  else if (m.err === 'update_needed') toast(t('helper_update_needed'), true);
-  else if (m.err === 'lost') toast(t('secure_lost'), true);
+  else if (m.ready) { S.secureReady = true; renderSecureBanner(); }
+  else if (m.sas) {
+    clearTimeout(S.sasTimer);
+    if (S.sasFrom !== null) sendSasResult(S.sasFrom, !!m.sas.ok, m.sas.code);
+    if (!m.sas.ok) toast(sasFailText(m.sas.code), true);
+  }
+  else if (['unavailable', 'handshake', 'update_needed', 'rejected', 'stale', 'lost'].includes(m.err)) secureDown(m.err);
+  else if (m.err) toast(t('secure_failed_host'), true);
 }
 function setSecureDesk(on) {
   if (S.secureDesk === on) return;
@@ -653,24 +725,48 @@ function setSecureDesk(on) {
   for (const s of S.sessions.values()) if (s.role === 'host') sendDeskTo(s.id, true);
   renderSecureBanner();
 }
-// tell a viewer which desktop the host is on (`announceUser`: also say "back to the normal desktop")
+// tell a viewer which desktop the host is on, as THEY may see it: 'secure' only with the grant,
+// otherwise 'protected' (`announceUser`: also say "back to the normal desktop")
 function sendDeskTo(id, announceUser = false) {
   const s = S.sessions.get(id);
   if (!s || s.role !== 'host' || s.peerDown) return;
-  if (S.secureDesk) send({ t: 'desk', to: id, state: 'secure' });
-  else if (announceUser) send({ t: 'desk', to: id, state: 'user' });
+  const state = SecureGate.deskStateFor(s.perms, S.secureDesk);
+  if (state !== 'user' || announceUser) send({ t: 'desk', to: id, state });
 }
 function renderSecureBanner() {
   const el = $('#secure-host-banner');
-  el.hidden = !S.secureArmed;
-  if (S.secureArmed) el.textContent = t('secure_banner_host') + (S.secureDesk ? ' — ' + t('desk_secure') : '');
+  const on = S.secureArmed || S.secureAsking;
+  el.hidden = !on;
+  const rn = $('#secure-renew');
+  const wanting = [...S.sessions.values()].filter((s) => s.role === 'host' && s.secureWanted && s.perms.control && !s.perms.secure && !s.peerDown);
+  rn.hidden = S.secureAsking || S.secureArmed || !wanting.length;
+  if (!on) return;
+  el.textContent = S.secureAsking ? t('secure_uac_wait')
+    : t('secure_banner_host') + (S.secureReady ? '' : ' — ' + t('secure_connecting')) + (S.secureDesk ? ' — ' + t('desk_secure') : '');
 }
-// viewer: the host's input desktop changed (or a Ctrl+Alt+Del request failed)
+$('#secure-renew').addEventListener('click', () => {
+  const list = [...S.sessions.values()].filter((s) => s.role === 'host' && s.secureWanted && s.perms.control && !s.perms.secure && !s.peerDown);
+  if (list.length) grantSecure(list, S.secureMinutes);
+});
+// viewer: the host's input desktop changed, a grant arrived/ended, or a Ctrl+Alt+Del request finished
 function onDesk(m) {
   const a = S.sessions.get(m.from);
   if (!a || a.role !== 'viewer') return;
-  if (m.state === 'sas_unavailable') return toast(t('sas_unavailable'), true);
-  a.deskSecure = m.state === 'secure';
+  const st = String(m.state);
+  if (st === 'sas_ok') return toast(t('sas_done'));
+  if (st === 'sas_fail') return toast(sasFailText(m.code), true);
+  if (st === 'sas_unavailable') return toast(t('sas_unavailable'), true);   // an older host
+  if (st === 'secure_granted') { a.perms.secure = !!a.perms.control; toast(t('secure_granted_viewer')); if (a.id === S.active) renderActive(); return; }
+  if (st === 'secure_denied') return toast(t('secure_denied_viewer'), true);
+  if (st === 'helper_down') {
+    a.perms.secure = false; a.deskState = 'user';
+    toast(t('secure_down_viewer'), true);
+    if (a.id === S.active) renderActive();
+    send({ t: 'ctrl', to: a.id, op: 'refresh' });
+    return;
+  }
+  if (st !== 'secure' && st !== 'user' && st !== 'protected') return;
+  a.deskState = st;
   if (a.id === S.active) renderActive();
   send({ t: 'ctrl', to: a.id, op: 'refresh' });   // a fresh picture of the new desktop
 }
@@ -1022,8 +1118,10 @@ function renderActive() {
   $('#btn-lang').hidden = !a || !a.perms.control;
   $('#btn-sas').hidden = !a || !a.perms.control || !a.perms.secure;
   const badge = $('#desk-badge');
-  badge.hidden = !(viewer && a && a.deskSecure);
-  badge.textContent = t('desk_secure');
+  const ds = viewer && a ? a.deskState : null;
+  badge.hidden = !(ds === 'secure' || ds === 'protected');
+  badge.textContent = t(ds === 'protected' ? 'desk_protected' : 'desk_secure');
+  if (viewer && a) a.canvas.classList.toggle('protected', ds === 'protected');   // never show a stale picture behind the notice
   renderSecureBanner();
   $('#btn-sound').hidden = !a || !audioSupported();
   $('#btn-sound').setAttribute('aria-pressed', String(!!a?.audioOn));
@@ -1213,7 +1311,7 @@ $('#btn-sas').addEventListener('click', () => {
   if (!a || !a.perms.control || !a.perms.secure) return;
   send({ t: 'ctrl', to: a.id, op: 'sas' });
   a.canvas.focus();
-  toast(t('sas_sent'));
+  toast(t('sas_requested'));   // the host answers with the real result (done / why it failed)
 });
 $('#viewonly').addEventListener('change', () => {
   const a = activeViewer(); if (!a) return;
@@ -1755,6 +1853,7 @@ $('#btn-settings').addEventListener('click', async () => {
   const note = $('#h264-note');
   note.hidden = h264Ok && S.vdecOk;
   note.textContent = !h264Ok ? t('h264_unsupported') : t('h264_no_decode');
+  refreshSecureSettings();   // not awaited: the dialog opens at once, the status fills in
   $('#dlg-settings').showModal();
 });
 $('#dlg-settings').addEventListener('close', () => {
@@ -1782,6 +1881,55 @@ $('#dlg-settings').addEventListener('close', () => {
     }).catch(() => {});
   }
 });
+
+/* ---- settings: lock screen / UAC helper (install / uninstall / status). Every change goes through a UAC
+ * prompt started by the helper itself; this app never writes system state. ---- */
+let secBusy = false;
+function secStatusText(r) {
+  if (!r || !r.installed) return t('sec_st_none');
+  const parts = [];
+  if (r.update_needed) parts.push(t('sec_st_old'));
+  else if (!r.running) parts.push(t('sec_st_stopped'));
+  else if (!r.trusted) parts.push(t('sec_st_untrusted'));
+  else parts.push(r.armed ? t('sec_st_armed', { m: Math.max(1, Math.ceil((r.remaining_s || 0) / 60)) }) : t('sec_st_ready'));
+  parts.push(t(r.unattended ? 'sec_mode_unattended' : 'sec_mode_attended'));
+  parts.push(t(r.sas_ready ? 'sec_sas_yes' : 'sec_sas_no'));
+  return parts.join(' ');
+}
+async function refreshSecureSettings() {
+  const el = $('#sec-status');
+  el.textContent = t('sec_checking');
+  let r = null;
+  try { r = await invoke('secure_status'); } catch { r = null; }
+  el.textContent = secStatusText(r);
+  $('#sec-install').textContent = t(r && r.installed ? 'sec_reinstall' : 'sec_install');
+  $('#sec-install').disabled = secBusy || !r || !r.bundled;
+  $('#sec-uninstall').disabled = secBusy || !r || !r.installed;
+  $('#sec-nobundle').hidden = !r || r.bundled;
+}
+async function secRun(kind) {
+  if (secBusy) return;
+  const unattended = $('#sec-unattended').checked;
+  if (kind === 'install' && unattended) {
+    let ok = false;
+    try { ok = window.confirm(t('sec_unattended_confirm')); } catch { ok = false; }
+    if (!ok) return;
+  }
+  secBusy = true; $('#sec-install').disabled = true; $('#sec-uninstall').disabled = true;
+  toast(t('sec_uac_wait'));
+  let r = 'failed';
+  try {
+    r = kind === 'install'
+      ? await invoke('secure_install', { unattended, sasPolicy: $('#sec-sas').checked })
+      : await invoke('secure_uninstall');
+  } catch { r = 'failed'; }
+  secBusy = false;
+  toast(t(r === 'done' ? (kind === 'install' ? 'sec_done_install' : 'sec_done_uninstall') : r === 'declined' ? 'sec_declined' : r === 'missing' ? 'sec_no_bundle' : 'sec_failed'), r !== 'done');
+  refreshSecureSettings();
+}
+$('#sec-install').addEventListener('click', () => secRun('install'));
+$('#sec-uninstall').addEventListener('click', () => secRun('uninstall'));
+$('#sec-refresh').addEventListener('click', () => refreshSecureSettings());
 
 // ---- clipboard sync (plain text, only with peers that hold the control permission) ----
 const CLIP_MAX = 200000;

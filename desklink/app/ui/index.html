@@ -10,6 +10,7 @@
   <script src="i18n.js" defer></script>
   <script src="vdec.js" defer></script>
   <script src="p2p.js" defer></script>
+  <script src="secure-gate.js" defer></script>
   <script src="app.js" defer></script>
 </head>
 <body>
@@ -127,6 +128,7 @@
             <img src="logo.svg" alt="" width="72" height="72" class="host-logo">
             <div class="pulse" aria-hidden="true"></div>
             <p id="secure-host-banner" class="warn" role="status" hidden></p>
+            <button type="button" class="btn small" id="secure-renew" data-i18n="secure_renew" hidden></button>
             <p id="host-msg"></p>
             <h3 id="host-title" class="sub"></h3>
             <ul id="host-peers" class="host-peers"></ul>
@@ -168,6 +170,13 @@
       <label class="check"><input type="checkbox" id="perm-control" checked><span data-i18n="allow_control"></span></label>
       <label class="check"><input type="checkbox" id="perm-files" checked><span data-i18n="allow_files"></span></label>
       <label class="check" id="perm-secure-wrap" hidden><input type="checkbox" id="perm-secure"><span data-i18n="allow_secure"></span></label>
+      <label class="inline" id="perm-secure-minutes-wrap" hidden><span data-i18n="secure_minutes"></span>
+        <select id="perm-secure-minutes">
+          <option value="15" data-i18n="secure_m15"></option>
+          <option value="60" data-i18n="secure_m60" selected></option>
+          <option value="240" data-i18n="secure_m240"></option>
+          <option value="480" data-i18n="secure_m480"></option>
+        </select></label>
       <p class="hint" id="perm-secure-hint" hidden></p>
       <div class="actions">
         <button value="reject" class="btn" autofocus data-i18n="reject"></button>
@@ -210,6 +219,19 @@
       <p class="hint" id="h264-note" hidden></p>
       <label class="check"><input type="checkbox" id="set-lowmem"><span data-i18n="low_mem"></span></label>
       <p class="hint" data-i18n="low_mem_hint"></p>
+      <h3 class="sub" data-i18n="sec_title"></h3>
+      <p class="hint" data-i18n="sec_intro"></p>
+      <p class="hint" id="sec-status" role="status"></p>
+      <p class="hint" id="sec-nobundle" hidden data-i18n="sec_no_bundle"></p>
+      <label class="check"><input type="checkbox" id="sec-unattended"><span data-i18n="sec_unattended"></span></label>
+      <p class="hint danger-hint" data-i18n="sec_unattended_hint"></p>
+      <label class="check"><input type="checkbox" id="sec-sas"><span data-i18n="sec_sas_policy"></span></label>
+      <p class="hint" data-i18n="sec_sas_hint"></p>
+      <div class="sec-actions">
+        <button type="button" class="btn" id="sec-install" disabled></button>
+        <button type="button" class="btn" id="sec-uninstall" disabled data-i18n="sec_uninstall"></button>
+        <button type="button" class="btn" id="sec-refresh" data-i18n="sec_refresh"></button>
+      </div>
       <p class="hint" dir="ltr" id="app-version"></p>
       <div class="actions">
         <button value="cancel" class="btn" formnovalidate data-i18n="cancel"></button>

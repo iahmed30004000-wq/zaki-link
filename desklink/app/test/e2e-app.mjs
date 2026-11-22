@@ -3,7 +3,7 @@
 // faked: a shim answers invoke() and the "host" page's capture channel replays the H.264 stream written by
 // `cargo test h264 -- --ignored` (or synthetic JPEGs when the codec is 0).
 //   node app/test/e2e-app.mjs        (exit code 0 = all passed)
-// Ports: static 18471, relay 18474, DevTools 18475. It only ever kills the processes it spawned.
+// Ports: static 18471, relay 18474, DevTools 18475 (override with PORT / RELAY / CDP). It only ever kills the processes it spawned.
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -14,7 +14,7 @@ import { server } from './serve.mjs';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const EDGE = process.env.EDGE || 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe';
 const WORK = process.env.WORK || 'C:/Users/LOQ/dlt-h264p2p';
-const PORT = 18471, RELAY = 18474, CDP = 18475;
+const PORT = Number(process.env.PORT || 18471), RELAY = Number(process.env.RELAY || 18474), CDP = Number(process.env.CDP || 18475);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const results = { checks: {}, pass: true, failures: [] };
@@ -49,11 +49,12 @@ const shim = (cfg) => `(() => {
     const dv = new DataView(b);
     for (let at = 0; at + 4 <= b.byteLength;) { const n = dv.getUint32(at); frames.push(new Uint8Array(b, at + 4, n)); at += 4 + n; }
   });
-  const H = { ch: null, cfg: null, timer: null, idx: 0, seq: 0, needKey: true, inputs: [], cfgLog: [], sent: { 1: 0, 5: 0 }, released: 0 };
+  const H = { ch: null, cfg: null, timer: null, idx: 0, seq: 0, needKey: true, inputs: [], cfgLog: [], sent: { 1: 0, 5: 0 }, released: 0,
+    injects: [], secArm: [], armCalls: [], sasCalls: 0, secState: null, secFrame: null, secureOn: false, arm: null };
   window.__H = H;
   let jpegN = 0;
   async function tick() {
-    if (!H.ch || !H.cfg) return;
+    if (!H.ch || !H.cfg || H.secureOn) return;   // secureOn: the lock screen is up, the normal capture idles like xcap does
     if (H.cfg.codec === 1) {
       if (H.needKey || H.idx >= 60) { H.idx = 0; H.needKey = false; }
       const msg = new Uint8Array(frames[H.idx++]);                         // a copy: header + Annex-B
@@ -70,6 +71,12 @@ const shim = (cfg) => `(() => {
       H.ch.onmessage(out.buffer);
     }
   }
+  H.emitSecureFrame = async () => {   // what helper_client.rs forwards: [5 reserved, kind=1][JPEG] of the lock screen
+    const cv = new OffscreenCanvas(77, 55); const g = cv.getContext('2d'); g.fillStyle = '#123456'; g.fillRect(0, 0, 77, 55);
+    const jpg = new Uint8Array(await (await cv.convertToBlob({ type: 'image/jpeg', quality: 0.6 })).arrayBuffer());
+    const out = new Uint8Array(5 + jpg.length); out[4] = 1; out.set(jpg, 5);
+    H.secFrame.onmessage(out.buffer);
+  };
   class Channel { constructor() { this.onmessage = null; } }
   const invoke = async (cmd, args = {}) => {
     switch (cmd) {
@@ -79,7 +86,11 @@ const shim = (cfg) => `(() => {
       case 'set_capture': H.cfg = args.cfg; H.cfgLog.push(args.cfg); H.needKey = true; return null;
       case 'request_frame': H.needKey = true; return null;
       case 'stop_capture': clearInterval(H.timer); H.ch = null; return null;
-      case 'inject_input': H.inputs.push(args.ev); return null;
+      case 'inject_input': H.inputs.push(args.ev); H.injects.push({ ev: args.ev, secureOk: args.secureOk }); return null;
+      case 'secure_status': return { ok: true, installed: true, running: true, trusted: true, armed: false, unattended: false, sas_ready: true, ver: '0.4.0', bundled: true };
+      case 'secure_request_arm': H.armCalls.push(args.minutes); return H.arm || 'armed';
+      case 'secure_arm': H.secArm.push({ on: args.on, hasFrame: !!args.onFrame }); if (args.on) { H.secState = args.onState; H.secFrame = args.onFrame; } return null;
+      case 'secure_sas': H.sasCalls++; return null;
       case 'release_all_input': H.released++; return null;
       case 'h264_supported': return true;
       case 'get_low_memory': return false;
@@ -198,6 +209,79 @@ async function scenario(label, on, legacyViewer = false) {
   }
 }
 
+/* the lock-screen / UAC grant, end to end through the REAL UI and relay (only the Tauri side is faked) */
+async function secureScenario() {
+  const L = (x) => `secure: ${x}`;
+  const common = { server: `ws://127.0.0.1:${RELAY}`, pw: 'TESTPW12', direct: false, h264: false };
+  const host = await openPage(`http://localhost:${PORT}/index.html`, { ...common, id: 111111111, key: 'h'.repeat(32), name: 'HOSTPC' });
+  const A = await openPage(`http://127.0.0.1:${PORT}/index.html`, { ...common, id: 222222222, key: 'v'.repeat(32), name: 'VIEWA' });
+  const B = await openPage(`http://127.0.0.1:${PORT}/index.html`, { ...common, id: 333333333, key: 'w'.repeat(32), name: 'VIEWB' });
+  const toastHas = (key) => `[...document.querySelectorAll("#toasts .toast")].some((e) => e.textContent === I18N.ar.${key})`;
+  try {
+    check(L('three pages online'), (await host.until('S.online')) && (await A.until('S.online')) && (await B.until('S.online')));
+    await A.ev('startConnect(111111111, { pw: "TESTPW12" }); 1');
+    await B.ev('startConnect(111111111, { pw: "TESTPW12" }); 1');
+    check(L('two viewers connected'), await host.until('S.sessions.size === 2') && await A.until('S.role === "viewer"') && await B.until('S.role === "viewer"'));
+    const hA = 'S.sessions.get(222222222)', hB = 'S.sessions.get(333333333)', vs = 'S.sessions.get(111111111)';
+    await sleep(500);
+    check(L('nothing is granted or armed by default'), (await host.ev(`!${hA}.perms.secure && !${hB}.perms.secure && !S.secureArmed && __H.secArm.length === 0 && __H.armCalls.length === 0`)) === true);
+    check(L('no viewer has a Ctrl+Alt+Del button without the grant'), (await A.ev('document.querySelector("#btn-sas").hidden')) === true);
+
+    // the PC's user declines the UAC prompt: nobody gets anything, the viewer is told
+    await host.ev('__H.arm = "declined"; grantSecure([' + hB + '], 15); 1');
+    check(L('UAC declined: no grant, viewer told'), await B.until(toastHas('secure_denied_viewer')) && (await host.ev(`${hB}.perms.secure`)) === false && (await host.ev('__H.secArm.length')) === 0);
+
+    // consent given: ONLY the chosen viewer holds the grant
+    await host.ev('__H.arm = null; __H.armCalls.length = 0; grantSecure([' + hA + '], 15); 1');
+    check(L('A holds the grant, B does not'), await host.until(`${hA}.perms.secure === true`) && (await host.ev(`${hB}.perms.secure`)) === false && (await host.ev('__H.armCalls[0]')) === 15);
+    check(L('A is told and sees the Ctrl+Alt+Del button; B does not'), await A.until(`${vs}.perms.secure === true && !document.querySelector("#btn-sas").hidden`) && (await B.ev('document.querySelector("#btn-sas").hidden')) === true);
+    check(L('helper manager started once with a state and a frame channel'), await host.until('__H.secArm.length === 1 && __H.secArm[0].on === true && __H.secArm[0].hasFrame'));
+    check(L('host banner shows while armed, with the connecting note until ready'), await host.until('!document.querySelector("#secure-host-banner").hidden'));
+    await host.ev('__H.secState.onmessage({ ready: true }); 1');
+
+    // the lock screen comes up
+    await host.ev('__H.secureOn = true; __H.secState.onmessage({ desk: "secure" }); 1');
+    check(L('A is told "secure", B "protected"'), await A.until(`${vs}.deskState === "secure"`) && await B.until(`${vs}.deskState === "protected"`));
+    check(L('B sees the protected look (blurred picture + notice)'), (await B.ev(`${vs}.canvas.classList.contains("protected") && !document.querySelector("#desk-badge").hidden && document.querySelector("#desk-badge").textContent === I18N.ar.desk_protected`)) === true);
+    check(L('A sees the secure badge, not blurred'), (await A.ev(`!${vs}.canvas.classList.contains("protected") && document.querySelector("#desk-badge").textContent === I18N.ar.desk_secure`)) === true);
+    await sleep(600);
+    // the secure frame is 77x55, the normal capture 320x180: the canvas size tells which picture a viewer got
+    const b0 = await B.ev(`${vs}.canvas.width`);
+    for (let i = 0; i < 6; i++) { await host.ev('__H.emitSecureFrame()'); await sleep(80); }
+    check(L('secure-desktop frames reach A'), await A.until(`${vs}.canvas.width === 77 && ${vs}.canvas.height === 55`, 4000), await A.ev(`[${vs}.canvas.width, ${vs}.canvas.height]`));
+    await sleep(500);
+    check(L('secure-desktop frames NEVER reach B (no grant)'), (await B.ev(`${vs}.canvas.width`)) === b0 && b0 !== 77, { b0, b1: await B.ev(`${vs}.canvas.width`) });
+
+    // the input gate gets the DRIVING viewer's grant with every event (the one authoritative gate is in Rust)
+    await B.ev(`${vs}.sendIn({ k: "mm", x: 0.3, y: 0.3 }); 1`);
+    check(L('B drives: the event carries secureOk=false'), await host.until('__H.injects.length >= 1') && (await host.ev('__H.injects.at(-1).secureOk')) === false);
+    await host.ev('S.controller = null; 1');
+    await A.ev(`${vs}.sendIn({ k: "mm", x: 0.6, y: 0.6 }); 1`);
+    check(L('A drives: the event carries secureOk=true'), await host.until('__H.injects.length >= 2 && __H.injects.at(-1).secureOk === true'));
+
+    // Ctrl+Alt+Del: A asks, the helper's REAL result comes back to A in Arabic
+    await host.ev('S.controller = null; 1');
+    await A.ev('document.querySelector("#btn-sas").click(); 1');
+    check(L('the SAS request reaches the helper'), await host.until('__H.sasCalls === 1'));
+    await host.ev('__H.secState.onmessage({ sas: { ok: false, code: "policy" } }); 1');
+    check(L('A is told why it failed (policy), in Arabic'), await A.until(toastHas('sas_fail_policy'), 4000));
+    await host.ev('__H.secState.onmessage({ sas: { ok: true, code: "sent" } }); 1');
+    check(L('A is told it was sent when it really was'), await A.until(toastHas('sas_done'), 4000));
+    await B.ev('send({ t: "ctrl", to: 111111111, op: "sas" }); 1');
+    check(L('B (no grant) is refused, helper never called'), await B.until(toastHas('sas_fail_denied'), 4000) && (await host.ev('__H.sasCalls')) === 1);
+
+    // the helper dies / the arming ends: the grant is revoked for everybody and both sides are told
+    await host.ev('__H.secState.onmessage({ err: "lost" }); 1');
+    check(L('A loses the grant and is told'), await A.until(`${vs}.perms.secure === false && ${vs}.deskState === "user" && ${toastHas('secure_down_viewer')}`, 4000));
+    check(L('host: banner gone, helper disarmed, nobody holds the grant'), await host.until(`document.querySelector("#secure-host-banner").hidden && !S.secureArmed && !${hA}.perms.secure && __H.secArm.at(-1).on === false`));
+    check(L('the Ctrl+Alt+Del button is gone for A'), await A.until('document.querySelector("#btn-sas").hidden'));
+    await host.ev('__H.secureOn = false; 1');
+    check(L('no page errors'), host.logs.length === 0 && A.logs.length === 0 && B.logs.length === 0, [host.logs, A.logs, B.logs]);
+  } finally {
+    await host.close(); await A.close(); await B.close();
+  }
+}
+
 /* ---------------------------------------------------------------- main */
 await new Promise((r) => server.listen(PORT, '127.0.0.1', r));
 const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zl-e2e-'));
@@ -212,6 +296,7 @@ try {
   await scenario('toggles ON', true);
   await scenario('toggles OFF (default)', false);
   await scenario('host ON + legacy 0.4.0 viewer', true, true);
+  await secureScenario();
   results.edge = (await (await fetch(`http://127.0.0.1:${CDP}/json/version`)).json()).Browser;
   console.log(JSON.stringify(results, null, 1));
   code = results.pass ? 0 : 1;

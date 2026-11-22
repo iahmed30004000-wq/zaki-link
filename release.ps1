@@ -1,5 +1,7 @@
 # Publish the already-built, signed installer to the relay's update feed.
-#   1) cd desklink\app; $env:CARGO_TARGET_DIR='C:/Users/LOQ/dlt'; $env:TAURI_SIGNING_PRIVATE_KEY='E:/zaki-link/.keys/zakilink-updater.key'; npx tauri build -- -j 2
+#   1) cd desklink\app; $env:CARGO_TARGET_DIR='C:/Users/LOQ/dlt'; $env:TAURI_SIGNING_PRIVATE_KEY='E:/zaki-link/.keys/zakilink-updater.key'
+#      npm run build:helper     # builds helper\ (release) and stages src-tauri\resources\zakilink-helper.exe (fails if missing)
+#      npx tauri build --config src-tauri/tauri.helper.conf.json -- -j 2     # ships it in the installer (npm run build does both)
 #   2) powershell -File release.ps1 -Notes "what changed"
 # Installed apps pick it up within 6 hours (or 15 s after they start) and show an "update now" banner.
 param(
@@ -13,6 +15,12 @@ $ver = $conf.version
 $token = (Get-Content "$PSScriptRoot\.keys\update-token.txt" -Raw).Trim()
 $src = Join-Path $Bundle "Zaki Link_${ver}_x64-setup.exe"
 if (-not (Test-Path $src)) { throw "missing $src - build first" }
+# the installer must ship the secure-desktop helper: it has to exist, look like a real exe, and the
+# installer must have been built AFTER it was staged (otherwise it was built without the resource)
+$helper = "$PSScriptRoot\desklink\app\src-tauri\resources\zakilink-helper.exe"
+if (-not (Test-Path $helper)) { throw "missing $helper - run 'npm run build:helper' in desklink\app, then rebuild the installer with --config src-tauri/tauri.helper.conf.json" }
+if ((Get-Item $helper).Length -lt 200KB) { throw "$helper is too small to be the helper - rebuild it" }
+if ((Get-Item $src).LastWriteTime -lt (Get-Item $helper).LastWriteTime) { throw "the installer is older than $helper: it was built without (or with an older) helper - rebuild with --config src-tauri/tauri.helper.conf.json" }
 if (-not (Test-Path "$src.sig")) { throw "missing signature $src.sig - build with TAURI_SIGNING_PRIVATE_KEY set" }
 $name = "ZakiLink_${ver}_x64-setup.exe"
 $sig = (Get-Content "$src.sig" -Raw).Trim()
