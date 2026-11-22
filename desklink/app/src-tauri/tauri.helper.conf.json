@@ -3,6 +3,11 @@
   "bundle": {
     "resources": {
       "resources/zakilink-helper.exe": "zakilink-helper.exe"
+    },
+    "windows": {
+      "nsis": {
+        "installerHooks": "installer-hooks.nsh"
+      }
     }
   }
 }

@@ -1903,28 +1903,43 @@ async function refreshSecureSettings() {
   try { r = await invoke('secure_status'); } catch { r = null; }
   el.textContent = secStatusText(r);
   $('#sec-install').textContent = t(r && r.installed ? 'sec_reinstall' : 'sec_install');
-  $('#sec-install').disabled = secBusy || !r || !r.bundled;
-  $('#sec-uninstall').disabled = secBusy || !r || !r.installed;
+  // no install button when this build does not ship the helper; no uninstall button when nothing is installed
+  $('#sec-install').hidden = !r || !r.bundled;
+  $('#sec-uninstall').hidden = !r || !r.installed;
+  $('#sec-install').disabled = secBusy;
+  $('#sec-uninstall').disabled = secBusy;
   $('#sec-nobundle').hidden = !r || r.bundled;
 }
 async function secRun(kind) {
   if (secBusy) return;
   const unattended = $('#sec-unattended').checked;
-  if (kind === 'install' && unattended) {
+  let info = null;
+  if (kind === 'install') {
+    // the bundled helper sits in a user-writable folder: show WHAT will be run as administrator (path +
+    // SHA-256) and let the person confirm it; the elevated process then verifies the same digest
+    try { info = await invoke('secure_helper_info'); } catch { info = null; }
+    if (!info) return toast(t('sec_no_bundle'), true);
     let ok = false;
-    try { ok = window.confirm(t('sec_unattended_confirm')); } catch { ok = false; }
+    try { ok = window.confirm(t('sec_install_confirm', { path: info.path, sha: info.sha256 })); } catch { ok = false; }
     if (!ok) return;
+    if (unattended) {
+      ok = false;
+      try { ok = window.confirm(t('sec_unattended_confirm')); } catch { ok = false; }
+      if (!ok) return;
+    }
   }
   secBusy = true; $('#sec-install').disabled = true; $('#sec-uninstall').disabled = true;
   toast(t('sec_uac_wait'));
   let r = 'failed';
   try {
     r = kind === 'install'
-      ? await invoke('secure_install', { unattended, sasPolicy: $('#sec-sas').checked })
+      ? await invoke('secure_install', { unattended, sasPolicy: $('#sec-sas').checked, expectSha256: info.sha256 })
       : await invoke('secure_uninstall');
   } catch { r = 'failed'; }
   secBusy = false;
-  toast(t(r === 'done' ? (kind === 'install' ? 'sec_done_install' : 'sec_done_uninstall') : r === 'declined' ? 'sec_declined' : r === 'missing' ? 'sec_no_bundle' : 'sec_failed'), r !== 'done');
+  const key = r === 'done' ? (kind === 'install' ? 'sec_done_install' : 'sec_done_uninstall')
+    : { declined: 'sec_declined', missing: 'sec_no_bundle', untrusted: 'sec_st_untrusted', changed: 'sec_changed' }[r] ?? 'sec_failed';
+  toast(t(key), r !== 'done');
   refreshSecureSettings();
 }
 $('#sec-install').addEventListener('click', () => secRun('install'));

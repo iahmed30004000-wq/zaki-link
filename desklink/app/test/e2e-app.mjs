@@ -87,7 +87,7 @@ const shim = (cfg) => `(() => {
       case 'request_frame': H.needKey = true; return null;
       case 'stop_capture': clearInterval(H.timer); H.ch = null; return null;
       case 'inject_input': H.inputs.push(args.ev); H.injects.push({ ev: args.ev, secureOk: args.secureOk }); return null;
-      case 'secure_status': return { ok: true, installed: true, running: true, trusted: true, armed: false, unattended: false, sas_ready: true, ver: '0.4.0', bundled: true };
+      case 'secure_status': return { ok: true, installed: !H.notInstalled, running: true, trusted: true, armed: false, unattended: false, sas_ready: true, ver: '0.4.0', bundled: !H.notBundled };
       case 'secure_request_arm': H.armCalls.push(args.minutes); return H.arm || 'armed';
       case 'secure_arm': H.secArm.push({ on: args.on, hasFrame: !!args.onFrame }); if (args.on) { H.secState = args.onState; H.secFrame = args.onFrame; } return null;
       case 'secure_sas': H.sasCalls++; return null;
@@ -226,6 +226,16 @@ async function secureScenario() {
     await sleep(500);
     check(L('nothing is granted or armed by default'), (await host.ev(`!${hA}.perms.secure && !${hB}.perms.secure && !S.secureArmed && __H.secArm.length === 0 && __H.armCalls.length === 0`)) === true);
     check(L('no viewer has a Ctrl+Alt+Del button without the grant'), (await A.ev('document.querySelector("#btn-sas").hidden')) === true);
+
+    // settings: install is offered only when the build ships the helper, uninstall only when it is installed
+    const vis = async () => (await host.ev('JSON.stringify([!document.querySelector("#sec-install").hidden, !document.querySelector("#sec-uninstall").hidden])'));
+    await host.ev('refreshSecureSettings(); 1'); await sleep(400);
+    check(L('settings: bundled + installed -> both buttons shown'), (await vis()) === '[true,true]', await vis());
+    await host.ev('__H.notBundled = true; refreshSecureSettings(); 1'); await sleep(400);
+    check(L('settings: not bundled -> no install button'), (await vis()) === '[false,true]', await vis());
+    await host.ev('__H.notBundled = false; __H.notInstalled = true; refreshSecureSettings(); 1'); await sleep(400);
+    check(L('settings: not installed -> no uninstall button'), (await vis()) === '[true,false]', await vis());
+    await host.ev('__H.notInstalled = false; 1');
 
     // the PC's user declines the UAC prompt: nobody gets anything, the viewer is told
     await host.ev('__H.arm = "declined"; grantSecure([' + hB + '], 15); 1');

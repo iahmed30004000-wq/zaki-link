@@ -140,6 +140,7 @@
       case 'accept': onAccept(m); break;
       case 'reject': if (S.pending && m.from === S.pending.to) failPending(t(P.rejectKey(m.reason)), false); break;
       case 'bye': onBye(m); break;
+      case 'desk': onDesk(m); break;
       case 'chat': onChat(m); break;
       case 'clip': onClip(m); break;
       case 'file': if (m.op === 'offer' && S.sess && m.from === S.sess.id) { send({ t: 'file', to: m.from, op: 'cancel', tid: Number(m.tid) >>> 0 }); toast(t('file_declined')); } break;
@@ -317,8 +318,20 @@
   }
   function renderNote() {
     const n = $('#note'), s = S.sess;
-    const msg = !s ? '' : S.linkDown ? t('link_down') : s.peerDown ? t('peer_down') : !s.perms.control ? t('view_only_note') : '';
+    const msg = !s ? '' : S.linkDown ? t('link_down') : s.peerDown ? t('peer_down') : s.protectedDesk ? t('desk_protected') : !s.perms.control ? t('view_only_note') : '';
     n.hidden = !msg; n.textContent = msg;
+    cv.classList.toggle('protected', !!(s && s.protectedDesk));   // never show a stale picture behind the notice
+  }
+  // The host is on its lock screen / UAC prompt. This client never holds the secure-desktop grant, so
+  // it receives no pixels of it: say so instead of leaving a frozen picture.
+  function onDesk(m) {
+    const s = S.sess;
+    if (!s || m.from !== s.id) return;
+    const st = String(m.state);
+    if (st === 'secure' || st === 'protected') s.protectedDesk = true;
+    else if (st === 'user' || st === 'helper_down') s.protectedDesk = false;
+    else return;
+    renderNote();
   }
 
   /* ------------------------------------------------------------------ video */

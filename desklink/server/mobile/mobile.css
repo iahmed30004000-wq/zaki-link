@@ -18,6 +18,8 @@
 html, body { margin: 0; height: 100%; background: var(--bg); color: var(--ink); overflow: hidden; overscroll-behavior: none;
   font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Tahoma, "Noto Naskh Arabic", sans-serif; }
 [hidden] { display: none !important; }
+/* the host shows its lock screen / UAC: blur whatever picture is left */
+#cv.protected { filter: blur(14px) brightness(.45); }
 button { font: inherit; color: inherit; }
 
 /* ---------- connect screen ---------- */
