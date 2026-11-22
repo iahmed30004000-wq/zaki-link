@@ -11,6 +11,12 @@
 //! software one later without touching `capture.rs`: `encode_into` takes RGBA
 //! and appends one Annex-B access unit.
 //!
+//! Colour: the NV12 is BT.709 limited range, but the Microsoft MFT writes a VUI WITHOUT a colour
+//! description (measured: video_signal_type_present_flag = 0, and it ignores the MF_MT_VIDEO_PRIMARIES /
+//! TRANSFER / YUV_MATRIX attributes and exposes no codec-API knob for it). The viewer therefore
+//! declares BT.709 itself in the VideoDecoder config (ui/vdec.js), so SD-sized (scaled-down) pictures
+//! are not decoded as BT.601.
+//!
 //! Output guarantees: Annex-B byte stream, no B-frames (low latency), every IDR
 //! carries SPS+PPS (cached and re-inserted when the MFT left them out), and the
 //! key flag is derived from the NAL types rather than trusted from the MFT.
@@ -203,7 +209,8 @@ mod win {
         w: u32,
         h: u32,
         fps: u32,
-        frame: u64,
+        /// presentation time of the next sample (hns); advances by the CURRENT frame duration
+        ts: i64,
         _rt: Runtime,
     }
 
@@ -319,7 +326,7 @@ mod win {
                     w,
                     h,
                     fps,
-                    frame: 0,
+                    ts: 0,
                     _rt: rt,
                 })
             }
@@ -330,6 +337,18 @@ mod win {
         }
         pub fn fps(&self) -> u32 {
             self.fps
+        }
+
+        /// Follow a change of the capture rate without rebuilding the encoder (a rebuild would force an IDR
+        /// for every viewer): sample durations use the new rate and the bitrate target is updated through
+        /// the codec API (both are dynamic on the Microsoft MFT; a refusal just keeps the old target).
+        pub fn set_rate(&mut self, fps: u32, kbps: u32) {
+            self.fps = fps.clamp(1, 60);
+            let kbps = kbps.clamp(500, 50_000);
+            unsafe {
+                set_codec(&self.codec, &CODECAPI_AVEncCommonMaxBitRate, var_u32(kbps * 1500));
+                set_codec(&self.codec, &CODECAPI_AVEncCommonMeanBitRate, var_u32(kbps * 1000));
+            }
         }
 
         /// Encode one RGBA frame (must be exactly `w*h*4` bytes). Appends the Annex-B access unit
@@ -370,9 +389,9 @@ mod win {
                 let sample = MFCreateSample().map_err(e("MFCreateSample"))?;
                 sample.AddBuffer(&buf).map_err(e("AddBuffer"))?;
                 let dur = HNS / self.fps as i64;
-                sample.SetSampleTime(self.frame as i64 * dur).map_err(e("SetSampleTime"))?;
+                sample.SetSampleTime(self.ts).map_err(e("SetSampleTime"))?;
                 sample.SetSampleDuration(dur).map_err(e("SetSampleDuration"))?;
-                self.frame += 1;
+                self.ts += dur;
                 self.transform.ProcessInput(0, &sample, 0).map_err(e("ProcessInput"))?;
             }
             self.drain(out)
@@ -582,6 +601,110 @@ mod tests {
         assert_eq!(order, vec![NAL_SPS, NAL_PPS]);
     }
 
+    struct Bits<'a> {
+        d: &'a [u8],
+        pos: usize,
+    }
+    impl Bits<'_> {
+        fn bit(&mut self) -> Option<u32> {
+            let b = *self.d.get(self.pos / 8)?;
+            self.pos += 1;
+            Some(((b >> (7 - (self.pos - 1) % 8)) & 1) as u32)
+        }
+        fn u(&mut self, n: u32) -> Option<u32> {
+            let mut v = 0;
+            for _ in 0..n {
+                v = (v << 1) | self.bit()?;
+            }
+            Some(v)
+        }
+        fn ue(&mut self) -> Option<u32> {
+            let mut zeros = 0;
+            while self.bit()? == 0 {
+                zeros += 1;
+                if zeros > 31 {
+                    return None;
+                }
+            }
+            Some((1u32 << zeros) - 1 + self.u(zeros)?)
+        }
+    }
+
+    /// Minimal SPS reader (High profile without scaling lists, as the MFT emits): the VUI colour
+    /// description (primaries, transfer, matrix) when the stream carries one.
+    fn sps_colour(annexb: &[u8]) -> Option<(u32, u32, u32)> {
+        let mut raw: Option<Vec<u8>> = None;
+        for_each_nal(annexb, |t, s, e| {
+            if t == NAL_SPS && raw.is_none() {
+                if let Some(p) = annexb[s..e].iter().position(|&b| b == 1) {
+                    raw = Some(annexb[s + p + 2..e].to_vec()); // after the start code and the NAL header byte
+                }
+            }
+        });
+        // drop emulation-prevention bytes (00 00 03)
+        let mut d = Vec::new();
+        for &b in raw?.iter() {
+            let n = d.len();
+            if b == 3 && n >= 2 && d[n - 1] == 0 && d[n - 2] == 0 {
+                continue;
+            }
+            d.push(b);
+        }
+        let mut r = Bits { d: &d, pos: 0 };
+        let profile = r.u(8)?;
+        r.u(16)?; // constraint flags + level
+        r.ue()?; // sps id
+        if [100, 110, 122, 244, 44, 83, 86, 118, 128].contains(&profile) {
+            if r.ue()? == 3 {
+                r.u(1)?;
+            }
+            r.ue()?;
+            r.ue()?;
+            r.u(1)?;
+            if r.u(1)? == 1 {
+                return None; // scaling matrices: not produced by this MFT
+            }
+        }
+        r.ue()?; // log2_max_frame_num - 4
+        match r.ue()? {
+            0 => {
+                r.ue()?;
+            }
+            1 => return None,
+            _ => {}
+        }
+        r.ue()?; // max_num_ref_frames
+        r.u(1)?;
+        r.ue()?;
+        r.ue()?;
+        if r.u(1)? == 0 {
+            r.u(1)?;
+        }
+        r.u(1)?;
+        if r.u(1)? == 1 {
+            for _ in 0..4 {
+                r.ue()?;
+            }
+        }
+        if r.u(1)? == 0 {
+            return None; // no VUI at all
+        }
+        if r.u(1)? == 1 && r.u(8)? == 255 {
+            r.u(32)?;
+        }
+        if r.u(1)? == 1 {
+            r.u(1)?;
+        }
+        if r.u(1)? == 0 {
+            return None; // no video_signal_type
+        }
+        r.u(4)?; // video_format + full_range
+        if r.u(1)? == 0 {
+            return None; // no colour_description
+        }
+        Some((r.u(8)?, r.u(8)?, r.u(8)?))
+    }
+
     // ---- real encoder (Windows Media Foundation): cargo test h264 -- --ignored --nocapture ----
 
     #[cfg(windows)]
@@ -622,7 +745,9 @@ mod tests {
         }
 
         fn run(w: u32, h: u32, fps: u32, kbps: u32, name: &str, frames: usize) -> Stats {
-            let dir = std::path::Path::new("C:/Users/LOQ/dlt-h264p2p/out");
+            // the streams are consumed by app/test/run-edge.mjs (H264_OUT defaults to the same folder)
+            let dir_buf = std::env::temp_dir().join("zakilink-h264-out");
+            let dir = dir_buf.as_path();
             std::fs::create_dir_all(dir).unwrap();
             let mut enc = H264Encoder::new(w, h, fps, kbps).expect("encoder");
             let mut rgba = Vec::new();
@@ -650,6 +775,7 @@ mod tests {
                     assert!(types.contains(&NAL_SPS), "first access unit has no SPS: {types:?}");
                     assert!(types.contains(&NAL_PPS), "first access unit has no PPS: {types:?}");
                     assert!(types.contains(&NAL_IDR), "first access unit is not an IDR: {types:?}");
+                    println!("[h264 {name}] SPS VUI colour description (primaries, transfer, matrix): {:?} (1,1,1 = BT.709)", super::sps_colour(&au));
                     first_ok = true;
                 }
                 if key {

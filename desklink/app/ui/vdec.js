@@ -11,12 +11,18 @@
  *   - gap in seq, or before 1st key    -> non-key frames are discarded until the next IDR
  *   - decoder backed up (queue > 3)    -> non-key frames discarded until the next IDR
  *   - decoder error                    -> decoder closed and recreated, wait for an IDR
- * Whenever it needs a key frame it calls onNeedKey(), at most once per second. */
+ * Whenever it needs a key frame it calls onNeedKey(), at most once per second.
+ * Memory: a configured VideoDecoder holds buffers, so one that has seen no H.264 frame for IDLE_CLOSE_MS
+ * (the host went back to JPEG) is closed; the next key frame reopens it. */
 (function () {
   const HEADER = 10;
   const PROBE = 'avc1.640028';
   const MAX_QUEUE = 3;
   const NEED_KEY_GAP_MS = 1000;
+  const IDLE_CLOSE_MS = 10000;
+  const IDLE_CHECK_MS = 2500;
+  // the MFT encoder writes no colour description into the SPS: say it ourselves (what the host's NV12 is)
+  const COLOR = { primaries: 'bt709', transfer: 'bt709', matrix: 'bt709', fullRange: false };
 
   const hex2 = (n) => n.toString(16).padStart(2, '0');
 
@@ -37,8 +43,10 @@
       this.haveKey = false;     // a key frame was fed since the last discontinuity
       this.closed = false;
       this.lastAsk = -Infinity;
+      this.lastPush = 0;
+      this.idleTimer = null;
       // counters, used by the test harness and the stats line
-      this.stats = { pushed: 0, decoded: 0, closed: 0, errors: 0, dropped: 0, keys: 0, reconfigs: 0 };
+      this.stats = { pushed: 0, decoded: 0, closed: 0, errors: 0, dropped: 0, keys: 0, reconfigs: 0, idleClosed: 0 };
     }
 
     /** Can this WebView decode H.264 at all? (does not create a decoder) */
@@ -102,7 +110,7 @@
       });
       this.dec = dec;
       try {
-        dec.configure({ codec, optimizeForLatency: true });   // no `description`: Annex-B in-band SPS/PPS
+        dec.configure({ codec, optimizeForLatency: true, colorSpace: COLOR });   // no `description`: Annex-B in-band SPS/PPS
       } catch {
         this._failed(dec);
         return false;
@@ -110,10 +118,22 @@
       this.sps = sps.slice();
       this.codec = codec;
       this.stats.reconfigs++;
+      if (this.idleTimer === null) this.idleTimer = globalThis.setInterval(() => this._idleTick(), IDLE_CHECK_MS);
       return true;
     }
 
+    /** Close a decoder nobody has fed for a while (the host is sending JPEG again). */
+    _idleTick() {
+      if (this.closed || !this.dec || this.now() - this.lastPush < IDLE_CLOSE_MS) return;
+      this.stats.idleClosed++;
+      this._shut();
+      this.sps = null;
+      this.haveKey = false;
+      this.last = -1;
+    }
+
     _shut() {
+      if (this.idleTimer !== null) { globalThis.clearInterval(this.idleTimer); this.idleTimer = null; }
       const d = this.dec;
       this.dec = null;
       if (d) { try { d.close(); } catch { /* already closed */ } }
@@ -147,6 +167,7 @@
       const m = H264Viewer.parse(buf);
       if (!m) return;
       this.stats.pushed++;
+      this.lastPush = this.now();
       // late / duplicate frames (serial-number comparison so a u32 wrap is harmless)
       if (this.last >= 0) {
         const delta = (m.seq - this.last) >>> 0;

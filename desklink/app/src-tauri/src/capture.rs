@@ -259,10 +259,17 @@ fn emit(lp: &mut Loop, cfg: &CaptureCfg, channel: &Channel<InvokeResponseBody>, 
 
     if want_h264 {
         let fps = cfg.fps.clamp(1, 60);
+        // only a different picture size needs a new encoder; a rate change (a viewer tab going to the
+        // background, a quality switch) just retunes it, so nobody gets a forced IDR for it
         let fresh = match &lp.h264 {
-            Some(e) => e.size() != (ow, oh) || e.fps() != fps,
+            Some(e) => e.size() != (ow, oh),
             None => true,
         };
+        if let Some(e) = lp.h264.as_mut() {
+            if !fresh && e.fps() != fps {
+                e.set_rate(fps, h264::bitrate_kbps(ow, oh, fps));
+            }
+        }
         if fresh {
             lp.h264 = None; // release the old one before creating the new one
             match H264Encoder::new(ow, oh, fps, h264::bitrate_kbps(ow, oh, fps)) {

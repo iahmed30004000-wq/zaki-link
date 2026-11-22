@@ -270,7 +270,7 @@ function handleBinary(ws, data) {
     if (data.length < 10) return;
     const key = (data[5] & 1) === 1;
     if (peer.bufferedAmount > MAX_VIDEO_BUFFER) { s.stale = true; s.waitKey = true; return; }
-    if (s.waitKey && !key) return;
+    if (s.waitKey && !key) { s.stale = true; return; }   // re-arm: if the single refresh was lost the 250 ms timer asks again
     if (key) s.waitKey = false;
   }
   // Audio is real-time too: a backed-up viewer skips sound instead of hearing it seconds late.

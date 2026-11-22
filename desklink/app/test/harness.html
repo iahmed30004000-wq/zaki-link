@@ -89,6 +89,22 @@ async function decodeTests() {
     v.close();
     check(g, 'close() is idempotent', (v.close(), true));
   }
+  // idle: a decoder nobody feeds is closed (the host went back to JPEG); the next IDR reopens it
+  {
+    const frames = await loadFrames('test640.frames');
+    let now = 0;
+    const { v } = newViewer({ now: () => now });
+    for (let i = 0; i < 5; i++) { while (v.dec && v.dec.decodeQueueSize > 1) await sleep(1); v.push(frames[i]); }
+    await v.flush();
+    const before = v.stats.reconfigs;
+    now = 5000; v._idleTick();
+    check(g, 'idle: decoder kept while frames are recent', v.dec !== null);
+    now = 12000; v._idleTick();
+    check(g, 'idle: decoder closed after 10 s without H.264 frames', v.dec === null && v.stats.idleClosed === 1 && v.idleTimer === null, v.stats);
+    v.push(frames[0]); await v.flush();
+    check(g, 'idle: the next key frame reopens it', v.dec !== null && v.stats.reconfigs === before + 1, v.stats);
+    v.close();
+  }
   // garbage never throws
   {
     const { v } = newViewer();
@@ -108,14 +124,16 @@ class MockDC {
 class MockPC {
   constructor(cfg) { this.cfg = cfg; this.closed = false; this.added = []; this.channels = []; MockPC.all.push(this); }
   createDataChannel(l) { const c = new MockDC(l); this.channels.push(c); return c; }
-  createOffer() { return Promise.resolve({ type: 'offer', sdp: 'v=0 mock-offer' }); }
-  createAnswer() { return Promise.resolve({ type: 'answer', sdp: 'v=0 mock-answer' }); }
+  createOffer() { return Promise.resolve({ type: 'offer', sdp: SDP }); }
+  createAnswer() { return Promise.resolve({ type: 'answer', sdp: SDP }); }
   setLocalDescription(d) { this.localDescription = d; return Promise.resolve(); }
   setRemoteDescription(d) { this.remote = d; return Promise.resolve(); }
   addIceCandidate(c) { this.added.push(c); return Promise.resolve(); }
   close() { this.closed = true; }
 }
 MockPC.all = [];
+const NL = String.fromCharCode(13, 10);
+const SDP = ['v=0', 'm=application 9 UDP/DTLS/SCTP webrtc-datachannel', ''].join(NL);
 class FailPC extends MockPC { createOffer() { return Promise.reject(new Error('boom')); } }
 function fakeTimers() {
   const q = []; let id = 0;
@@ -139,11 +157,31 @@ async function mockTests() {
     const d = new D({ role: 'viewer', RTCPeerConnection: FailPC, timers: tm, now: () => 0, signal: (o) => signals.push(o), onState: (s) => states.push(s) });
     d.start(); await flushMicro();
     const delays = [];
-    for (let i = 0; i < 5; i++) { const ms = tm.runRetry(); if (ms === null) break; delays.push(ms); await flushMicro(); }
-    check(g, 'retry backoff 30s, 2min, 5min then stops', JSON.stringify(delays) === JSON.stringify([30000, 120000, 300000]), delays);
+    for (let i = 0; i < 6; i++) { const ms = tm.runRetry(); if (ms === null) break; delays.push(ms); await flushMicro(); }
+    check(g, 'retry backoff 30s, 2min, 5min, then a 5 min cool-down and a fresh round from 30s', JSON.stringify(delays) === JSON.stringify([30000, 120000, 300000, 300000, 30000, 120000]), delays);
     check(g, 'state is relay after the last failure', d.state === 'relay', d.state);
-    check(g, 'no retry timer left', tm.q.every((x) => x.ms < 30000 || x.kind !== 't'), tm.q.map((x) => x.ms));
     d.teardown();
+    check(g, 'teardown cancels the pending retry', tm.q.every((x) => x.kind !== 't'), tm.q.map((x) => x.ms));
+  }
+  // --- retryNow() (caps changed) restarts an exhausted viewer, but not twice within 5 s
+  {
+    const tm = fakeTimers(); let now = 0; const before = MockPC.all.length;
+    const d = new D({ role: 'viewer', RTCPeerConnection: FailPC, timers: tm, now: () => now });
+    d.start(); await flushMicro();
+    now = 10000; d.retryNow(); await flushMicro();
+    const a = MockPC.all.length - before;
+    now = 11000; d.retryNow(); await flushMicro();
+    check(g, 'retryNow starts a new attempt, rate limited to one per 5 s', a === 2 && MockPC.all.length - before === 2, { a, all: MockPC.all.length - before });
+    d.teardown();
+  }
+  // --- SDP that is not data-channel-only is refused on both sides
+  {
+    const tm = fakeTimers(); const sigs = []; const registry = { count: 0 };
+    const h = new D({ role: 'host', RTCPeerConnection: MockPC, timers: tm, now: () => 0, registry, signal: (o) => sigs.push(o) });
+    const before = MockPC.all.length;
+    h.handleSignal({ op: 'offer', n: 1, sdp: ['v=0', 'm=audio 9 UDP/TLS/RTP/SAVPF 111', 'm=application 9 UDP/DTLS/SCTP webrtc-datachannel', ''].join(NL) });
+    check(g, 'host refuses an offer with an audio m-line (no PC created)', MockPC.all.length === before && h.state === 'relay' && sigs.some((x) => x.op === 'end' && x.reason === 'bad-sdp'), sigs);
+    h.teardown();
   }
   // --- canRetry gate (session gone / toggle off): the retry fires but nothing is created
   {
@@ -162,7 +200,7 @@ async function mockTests() {
     const h = mk();
     h.handleSignal({ op: 'offer', n: 1, sdp: 'x'.repeat(16 * 1024 + 1) });
     check(g, 'host ignores an SDP over 16 KB', h.state === 'relay' && registry.count === 0, registry);
-    h.handleSignal({ op: 'offer', n: 1, sdp: 'v=0 ok' }); await flushMicro();
+    h.handleSignal({ op: 'offer', n: 1, sdp: SDP }); await flushMicro();
     check(g, 'host accepts a normal offer and answers', h.state === 'connecting' && signals.some((s) => s.op === 'answer' && s.n === 1), signals);
     const pc = MockPC.all[MockPC.all.length - 1];
     for (let i = 0; i < 60; i++) h.handleSignal({ op: 'ice', n: 1, c: { candidate: 'candidate:' + i, sdpMid: '0', sdpMLineIndex: 0 } });
@@ -172,9 +210,9 @@ async function mockTests() {
     h.handleSignal({ op: 'ice', n: 2, c: { candidate: 'candidate:stale' } });
     check(g, 'oversized / stale-attempt candidates are ignored', pc.added.length === 40);
     const created = MockPC.all.length;
-    now += 1000; h.handleSignal({ op: 'offer', n: 2, sdp: 'v=0 again' });
+    now += 1000; h.handleSignal({ op: 'offer', n: 2, sdp: SDP });
     check(g, 'a 2nd offer within 5 s is ignored', MockPC.all.length === created);
-    now += 5000; h.handleSignal({ op: 'offer', n: 3, sdp: 'v=0 again' }); await flushMicro();
+    now += 5000; h.handleSignal({ op: 'offer', n: 3, sdp: SDP }); await flushMicro();
     check(g, 'a later offer replaces the attempt', MockPC.all.length === created + 1 && pc.closed === true && registry.count === 1, { all: MockPC.all.length - created, closed: pc.closed, count: registry.count });
     // channels: only ctl and media
     const pc2 = MockPC.all[MockPC.all.length - 1];
@@ -193,11 +231,16 @@ async function mockTests() {
     const hosts = [h, mk(), mk(), mk()];
     const sig4 = [];
     hosts[3].signal = (o) => sig4.push(o);
-    hosts[1].handleSignal({ op: 'offer', n: 1, sdp: 'v=0' });
-    hosts[2].handleSignal({ op: 'offer', n: 1, sdp: 'v=0' });
-    hosts[3].handleSignal({ op: 'offer', n: 1, sdp: 'v=0' }); await flushMicro();
+    hosts[1].handleSignal({ op: 'offer', n: 1, sdp: SDP });
+    hosts[2].handleSignal({ op: 'offer', n: 1, sdp: SDP });
+    hosts[3].handleSignal({ op: 'offer', n: 1, sdp: SDP }); await flushMicro();
     check(g, 'a 4th PC (over the 3-PC cap) is refused', registry.count === 3 && hosts[3].state === 'relay' && sig4.some((s) => s.op === 'end' && s.reason === 'busy'), { count: registry.count, sig4 });
+    // a replaced attempt that cannot restart (host full) must not leave state 'direct' without a pc
+    now += 6000;
+    const full = mk(); full.handleSignal({ op: 'offer', n: 1, sdp: SDP }); await flushMicro();
+    check(g, 'busy answer leaves the instance in relay with no pc', full.state === 'relay' && full.pc === null);
     for (const x of hosts) x.teardown();
+    full.teardown();
     check(g, 'teardown releases every PC slot', registry.count === 0, registry);
     check(g, 'teardown closed every mock PC', MockPC.all.every((p) => p.closed));
   }
@@ -218,6 +261,12 @@ async function mockTests() {
     const n = media.sent.length;
     check(g, 'over the buffer limit: the whole frame is dropped (no partial fragments)', d.sendMedia(frame) === false && media.sent.length === n);
     media.bufferedAmount = 0;
+    const ctl = pc.channels[0];
+    ctl.bufferedAmount = 300 * 1024;
+    const c0 = ctl.sent.length;
+    check(g, 'ctl backed up: pointer moves and cursor lists are dropped (handled, not sent)', d.sendCtl({ t: 'input', k: 'mm' }) === true && d.sendCtl({ t: 'cursors', list: [] }) === true && ctl.sent.length === c0);
+    check(g, 'ctl backed up: key/button ups are still queued', d.sendCtl({ t: 'input', k: 'ku', code: 'KeyA' }) === true && d.sendCtl({ t: 'input', k: 'mu', b: 0 }) === true && ctl.sent.length === c0 + 2);
+    ctl.bufferedAmount = 0;
     media.send = () => { throw new Error('closed'); };
     check(g, 'a send error is a dropped frame, not an exception', d.sendMedia(frame) === false);
     d.teardown();

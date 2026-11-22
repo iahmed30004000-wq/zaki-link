@@ -12,12 +12,12 @@
  * or not at all; the bufferedAmount gate is checked once, before the first fragment.
  *
  * Receive-side trust: only the two known channel labels are accepted, text is capped at 64 KB,
- * reassembly holds one frame at most, and nothing a peer says changes who it is (the app stamps
+ * reassembly holds one frame at most (8 MB, viewer only: a host ignores inbound media), and nothing a peer says changes who it is (the app stamps
  * `from` itself). Host-side signaling limits: max 3 PCs, 1 offer / 5 s, SDP <= 16 KB, <= 40 ICE
  * candidates. Everything time-related is injectable so the logic is testable with a fake clock. */
 (function () {
   const FRAG = 16 * 1024;
-  const MAX_FRAME = 16 * 1024 * 1024;    // one reassembled frame (JPEG at 4K quality is a few MB)
+  const MAX_FRAME = 8 * 1024 * 1024;     // one reassembled frame a viewer accepts (JPEG at 4K quality is a few MB)
   const MAX_TEXT = 64 * 1024;
   const MAX_SDP = 16 * 1024;
   const MAX_CANDS = 40;
@@ -28,6 +28,11 @@
   const DEAD_MS = 8000;
   const MEDIA_HIGH = 1024 * 1024;        // do not start a frame while more than this is still buffered
   const RETRY_MS = [30000, 120000, 300000];
+  const COOLDOWN_MS = 300000;            // after the last retry failed: try again from scratch this much later
+  const MIN_RESTART_MS = 5000;           // retryNow() (a caps change) is ignored when an attempt started this recently
+  const CTL_HIGH = 256 * 1024;           // above this much queued on ctl, cursor/move messages are dropped
+  const CTL_STALL_MS = 3000;             // ...and if it stays above for this long the direct path is declared dead
+  const MAX_EXTRA_CHANNELS = 4;          // channels a peer may open beyond ctl/media before we give up on it
   const STABLE_MS = 120000;              // a direct link that lived this long earns fresh retries
   const LABELS = new Set(['ctl', 'media']);
 
@@ -40,6 +45,16 @@
 
   /** Hosts share this: at most MAX_HOST_PCS live PCs per device. */
   const sharedRegistry = { count: 0 };
+
+  /** Our SDP only ever has an SCTP data-channel section: refuse audio/video (or any other) m-lines. */
+  function dataOnlySdp(sdp) {
+    let sections = 0;
+    for (const line of sdp.split(/\r?\n/)) {
+      if (!line.startsWith('m=')) continue;
+      if (!line.startsWith('m=application ') || ++sections > 1) return false;
+    }
+    return sections === 1;
+  }
 
   function validCandidate(c) {
     return c && typeof c === 'object' && typeof c.candidate === 'string' && c.candidate.length <= 512
@@ -97,7 +112,10 @@
       this.rx = { parts: null, size: 0 };
       this.scratch = new Uint8Array(1 + FRAG);
       this.lastRetryDelay = 0;
-      this.stats = { framesSent: 0, framesDropped: 0, framesRecv: 0, ctlSent: 0, ctlRecv: 0, fails: 0 };
+      this.lastAttemptAt = -Infinity;
+      this.ctlStallSince = 0;
+      this.extraChannels = 0;
+      this.stats = { framesSent: 0, framesDropped: 0, framesRecv: 0, ctlSent: 0, ctlRecv: 0, ctlDropped: 0, fails: 0 };
     }
 
     static supported() { return typeof globalThis.RTCPeerConnection === 'function'; }
@@ -123,9 +141,19 @@
       this._attempt();
     }
 
+    /** Viewer: something changed (e.g. the peer toggled its settings): forget the failed attempts and try now. */
+    retryNow() {
+      if (this.dead || this.role !== 'viewer' || this.pc || !this.PC) return;
+      if (this.now() - this.lastAttemptAt < MIN_RESTART_MS) return;
+      this.timers.clearTimeout(this.retryTimer);
+      this.attempts = 0;
+      this._attempt();
+    }
+
     _attempt() {
       this.retryTimer = null;
       if (this.dead || this.pc || !this.canRetry()) return;
+      this.lastAttemptAt = this.now();
       this.attempts++;
       this.n++;
       this._setState('connecting');
@@ -161,6 +189,8 @@
       this.remoteSet = false;
       this.answered = false;
       this.candsSeen = 0;
+      this.extraChannels = 0;
+      this.ctlStallSince = 0;
       pc.onicecandidate = (ev) => {
         if (this.pc !== pc || !ev.candidate) return;
         const c = ev.candidate;
@@ -169,14 +199,17 @@
       const bad = () => { if (this.pc === pc) this._fail('ice'); };
       pc.onconnectionstatechange = () => { if (pc.connectionState === 'failed' || pc.connectionState === 'closed') bad(); };
       pc.oniceconnectionstatechange = () => { if (pc.iceConnectionState === 'failed' || pc.iceConnectionState === 'closed') bad(); };
-      if (this.role === 'host') {
-        pc.ondatachannel = (ev) => {
-          const ch = ev.channel;
-          if (this.pc !== pc || !LABELS.has(ch.label) || this[ch.label]) { try { ch.close(); } catch { /* ignore */ } return; }
-          this[ch.label] = ch;
-          this._wireChannel(ch);
-        };
-      }
+      pc.ondatachannel = (ev) => {
+        const ch = ev.channel;
+        // the viewer creates both channels itself and accepts none; the host accepts exactly one ctl and one media
+        if (this.pc !== pc || this.role !== 'host' || !LABELS.has(ch.label) || this[ch.label]) {
+          try { ch.close(); } catch { /* ignore */ }
+          if (this.pc === pc && ++this.extraChannels > MAX_EXTRA_CHANNELS) this._fail('too-many-channels');
+          return;
+        }
+        this[ch.label] = ch;
+        this._wireChannel(ch);
+      };
       return pc;
     }
 
@@ -232,8 +265,14 @@
       const t = this.now();
       if (t - this.lastOfferAt < OFFER_GAP_MS) return;          // 1 offer / 5 s per session
       this.lastOfferAt = t;
+      // data-channel-only: an offer that asks for audio/video m-lines is not ours (and would allocate media machinery)
+      if (!dataOnlySdp(m.sdp)) { this.signal({ op: 'end', n: m.n, reason: 'bad-sdp' }); return; }
       if (this.pc) this._closePc();                              // a new attempt replaces the old one
-      if (this.registry.count >= this.maxHostPcs) { this.signal({ op: 'end', n: m.n, reason: 'busy' }); return; }
+      if (this.registry.count >= this.maxHostPcs) {
+        this._setState('relay');                                  // the replaced pc is gone: do not stay 'direct' without one
+        this.signal({ op: 'end', n: m.n, reason: 'busy' });
+        return;
+      }
       this.n = m.n;
       this._setState('connecting');
       let pc;
@@ -254,6 +293,7 @@
     _onAnswer(m) {
       const pc = this.pc;
       if (!pc || m.n !== this.n || typeof m.sdp !== 'string' || m.sdp.length > MAX_SDP || this.answered) return;
+      if (!dataOnlySdp(m.sdp)) { this._fail('bad-sdp'); return; }
       this.answered = true;
       pc.setRemoteDescription({ type: 'answer', sdp: m.sdp })
         .then(() => { if (this.pc !== pc) return; this.remoteSet = true; this._flushIce(pc); })
@@ -295,7 +335,8 @@
     }
 
     _onMedia(data) {
-      if (!(data instanceof ArrayBuffer) || data.byteLength < 2) return;
+      // only a viewer consumes media; a host never expects any, so a peer pushing frames at it costs nothing
+      if (this.role !== 'viewer' || !(data instanceof ArrayBuffer) || data.byteLength < 2) return;
       this.lastRx = this.now();
       const u8 = new Uint8Array(data);
       const part = u8[0];
@@ -328,6 +369,15 @@
       if (!this.open) return false;
       const text = JSON.stringify(obj);
       if (text.length > MAX_TEXT) return false;
+      if (this.ctl.bufferedAmount > CTL_HIGH) {
+        // the direct path is backed up: pointer moves and cursor lists are worthless late, so drop them
+        // (answering true: the message was handled, it must NOT also go over the relay). Key/button ups,
+        // key downs and everything else are kept so nothing can stay held; a path that stays backed up falls back.
+        const t = this.now();
+        if (!this.ctlStallSince) this.ctlStallSince = t;
+        if (t - this.ctlStallSince > CTL_STALL_MS) { this._fail('ctl-stalled'); return false; }
+        if (obj.t === 'cursors' || (obj.t === 'input' && obj.k === 'mm')) { this.stats.ctlDropped++; return true; }
+      } else this.ctlStallSince = 0;
       const ok = this._ctlSend(text);
       if (ok) this.stats.ctlSent++;
       return ok;
@@ -365,7 +415,7 @@
       this.timers.clearInterval(this.pingTimer); this.pingTimer = null;
       const pc = this.pc, ctl = this.ctl, media = this.media;
       this.pc = null; this.ctl = null; this.media = null;
-      this.pendingIce = []; this.remoteSet = false; this.rx = { parts: null, size: 0 };
+      this.pendingIce = []; this.remoteSet = false; this.rx = { parts: null, size: 0 }; this.ctlStallSince = 0;
       for (const ch of [ctl, media]) {
         if (!ch) continue;
         ch.onopen = ch.onclose = ch.onerror = ch.onmessage = null;
@@ -387,10 +437,12 @@
       if (!quiet) this.signal({ op: 'end', n: this.n, reason });
       this._closePc();
       this._setState('relay');
-      if (this.role !== 'viewer' || reason === 'busy') return;
-      // attempts counts every try; the first try plus 3 retries at most
-      if (this.attempts - 1 >= RETRY_MS.length) return;
-      const delay = RETRY_MS[Math.max(0, this.attempts - 1)];
+      if (this.role !== 'viewer') return;
+      // attempts counts every try; the first try plus 3 retries, then one long cool-down and a fresh round
+      // (a full host is treated the same way: wait the cool-down, then ask again)
+      const exhausted = reason === 'busy' || this.attempts - 1 >= RETRY_MS.length;
+      if (exhausted) this.attempts = 0;
+      const delay = exhausted ? COOLDOWN_MS : RETRY_MS[Math.max(0, this.attempts - 1)];
       this.lastRetryDelay = delay;
       this.timers.clearTimeout(this.retryTimer);
       this.retryTimer = this.timers.setTimeout(() => this._attempt(), delay);

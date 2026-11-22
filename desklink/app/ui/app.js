@@ -122,6 +122,8 @@ function sendBin(kind, payload, peer) {
 const rtcSupported = () => typeof window.ZLDirect === 'function' && window.ZLDirect.supported();
 const myCaps = () => ({ v: 1, h264: S.vdecOk, rtc: rtcSupported() && S.direct });
 const normCaps = (c) => ({ h264: !!c && c.h264 === true, rtc: !!c && c.rtc === true });
+// s.caps stays null ("pending") until the peer's hello/accept/caps says what it can do
+function setCaps(s, c) { clearTimeout(s.capsTimer); s.capsTimer = null; s.caps = normCaps(c); }
 const CTL_TYPES = new Set(['input', 'ctrl', 'cursors']);
 // input / ctrl / cursors take the direct channel when it is open (never both paths); everything else,
 // and every fallback, goes over the relay.
@@ -375,7 +377,7 @@ function onAccepted(m) {
   const screens = Array.isArray(m.screens) ? m.screens : [];
   const name = String(m.name ?? '').slice(0, 60);
   const s = addSession(m.from, 'viewer', { perms: { control: !!m.perms?.control, files: !!m.perms?.files }, screens, name });
-  s.caps = normCaps(m.caps);
+  setCaps(s, m.caps);
   rememberRecent(m.from, name);
   const saved = contacts().find((c) => c.id === m.from);
   if (pend.save) {
@@ -486,7 +488,7 @@ async function acceptIncoming(from, perms) {
     invoke('keep_awake', { on: true }).catch(() => {}); // the host PC must not sleep mid-session
     showView('session');
   } else {
-    applyHostCfg();                                      // a viewer we know nothing about yet: JPEG for everybody until its hello
+    applyHostCfg();                                      // its caps are unknown until its hello: the codec stays as it is
     invoke('request_frame').catch(() => {});             // the newcomer needs a picture right away
     renderSessions(); renderActive();
   }
@@ -503,20 +505,27 @@ function onHostFrame(ab) {
   const kind = head[4];                                  // Rust pre-fills it: 1 = JPEG, 5 = H.264
   const key = kind !== 5 || (head[5] & 1) === 1;         // JPEG frames are all "key frames"
   const relayOk = !S.linkDown && S.ws?.readyState === WebSocket.OPEN && S.ws.bufferedAmount <= 1_000_000 * Math.max(1, S.sessions.size);
-  const targets = [...S.sessions.values()].filter((s) => !s.peerDown && (kind !== 5 || s.caps?.h264));
-  const send1 = (s, buf) => {
-    new DataView(buf).setUint32(0, s.id);                // every viewer needs its own copy: the peer id lives in the frame header
-    if (s.rtc?.state === 'direct') return s.rtc.sendMedia(buf);   // whole frame or nothing (never also over the relay: the paths would reorder)
-    if (!relayOk) return false;
-    S.ws.send(buf);
-    return true;
-  };
-  targets.forEach((s, i) => {
+  const direct = [], viaRelay = [];
+  for (const s of S.sessions.values()) {
+    if (s.peerDown || (kind === 5 && !s.caps?.h264)) continue;
     // after any drop an H.264 viewer cannot use P-frames until the next IDR: skip them (and ask for one)
-    if (s.needKey && !key) { dropped = true; return; }
-    const buf = i === targets.length - 1 ? ab : ab.slice(0);
-    if (send1(s, buf)) { if (key) s.needKey = false; }
+    if (s.needKey && !key) { dropped = true; continue; }
+    (s.rtc?.state === 'direct' ? direct : viaRelay).push(s);
+  }
+  const done = (s, ok) => {
+    if (ok) { if (key) s.needKey = false; }
     else { dropped = true; if (kind === 5) s.needKey = true; }
+  };
+  // the peer id lives in the frame header, so every viewer needs its own id in it. A direct send reads
+  // the buffer synchronously (whole frame or nothing; never also over the relay: the paths would reorder),
+  // so those share the one buffer; only relay targets get a private copy, and only when the relay can take it.
+  for (const s of direct) { new DataView(ab).setUint32(0, s.id); done(s, s.rtc.sendMedia(ab)); }
+  viaRelay.forEach((s, i) => {
+    if (!relayOk) return done(s, false);
+    const buf = i === viaRelay.length - 1 ? ab : ab.slice(0);
+    new DataView(buf).setUint32(0, s.id);
+    S.ws.send(buf);
+    done(s, true);
   });
 }
 setInterval(() => {
@@ -573,6 +582,9 @@ function onCtrl(m, s) {
 function hostCodec() {
   if (!S.h264 || S.h264Sup !== true || S.role !== 'host') return 0;
   const live = [...S.sessions.values()].filter((x) => !x.peerDown);
+  // a viewer whose hello has not arrived yet has unknown caps (null, not "no H.264"): change nothing
+  // until it says what it can decode, so a joiner never makes the existing H.264 viewers rebuild the encoder
+  if (live.some((x) => !x.caps)) return S.codecApplied;
   return live.length && live.every((x) => x.caps?.h264) ? 1 : 0;
 }
 async function probeH264() {
@@ -603,9 +615,11 @@ function onHello(m) {
   const s = S.sessions.get(m.from);
   if (!s || S.role !== 'host') return;
   s.name = String(m.name ?? '').slice(0, 60);
-  s.caps = normCaps(m.caps);
+  setCaps(s, m.caps);
   renderHostPeers(); renderSessionBar(); broadcastRoster();
   applyHostCfg();
+  // the newcomer was left out of the H.264 stream until now: it needs an IDR to start
+  if (S.codecApplied === 1 && s.caps.h264) { s.needKey = true; invoke('request_frame').catch(() => {}); }
 }
 function broadcastRoster() {
   if (S.role !== 'host') return;
@@ -704,7 +718,9 @@ function closeDirect(s, notify) {
   const d = s.rtc;
   if (!d) return;
   s.rtc = null;
+  s.rtcClosing = true;   // teardown's own final 'relay' state change must not release keys or send anything
   try { d.teardown({ notify }); } catch { /* already closed */ }
+  s.rtcClosing = false;
 }
 // relay: the peer's signaling
 function onRtc(m) {
@@ -720,11 +736,14 @@ function onRtc(m) {
 function onCaps(m) {
   const s = S.sessions.get(m.from);
   if (!s) return;
-  s.caps = normCaps(m.caps);
+  const hadRtc = !!s.caps?.rtc;
+  setCaps(s, m.caps);
   if (!s.caps.rtc) closeDirect(s, false);
-  else maybeStartDirect(s);
+  else if (!s.rtc) maybeStartDirect(s);
+  else if (!hadRtc) s.rtc.retryNow();   // the peer just enabled direct: an exhausted viewer starts over now instead of waiting out its cool-down
   if (S.role === 'host') applyHostCfg();
 }
+window.addEventListener('online', () => { for (const s of S.sessions.values()) s.rtc?.retryNow(); });   // a different network may allow what the last one did not
 function broadcastCaps() {
   for (const s of S.sessions.values()) send({ t: 'caps', to: s.id, caps: myCaps() });
 }
@@ -746,10 +765,16 @@ function onPeerMedia(s, buf) {
 }
 function onRouteChange(s, st, prev) {
   if (S.sessions.get(s.id) !== s) return;
-  if ((st === 'direct') !== (prev === 'direct')) {
-    // the path changed under the stream: nothing may stay held, and everybody needs a clean picture
-    if (S.role === 'host') { s.needKey = true; invoke('release_all_input').catch(() => {}); invoke('request_frame').catch(() => {}); }
-    else { sendTo(s, { t: 'ctrl', op: 'release' }); sendTo(s, { t: 'ctrl', op: 'refresh' }); }
+  // only a real flip of a live session counts: not the teardown of one that is being closed / dropped
+  if (!s.rtcClosing && !s.peerDown && (st === 'direct') !== (prev === 'direct')) {
+    // the path changed under the stream: the picture must restart cleanly...
+    if (S.role === 'host') {
+      s.needKey = true;
+      // ...and what THIS viewer holds must not stay held. Windows has one keyboard/pointer shared by every viewer,
+      // so nothing is released unless this session is the one driving it right now.
+      if (S.controller === s.id) invoke('release_all_input').catch(() => {});
+      invoke('request_frame').catch(() => {});
+    } else if (!S.linkDown) { sendTo(s, { t: 'ctrl', op: 'release' }); sendTo(s, { t: 'ctrl', op: 'refresh' }); }
   }
   renderHostPeers(); renderRoute();
 }
@@ -761,7 +786,7 @@ function addSession(id, role, init) {
   const used = new Set([...S.sessions.values()].map((x) => x.color));
   const s = {
     id, role, perms: init.perms, screens: init.screens ?? [], name: init.name ?? '', peerDown: false,
-    caps: { h264: false, rtc: false }, rtc: null, needKey: false,
+    caps: null, capsTimer: null, rtc: null, rtcClosing: false, needKey: false,
     chat: [], unread: 0,
     color: PALETTE.find((c) => !used.has(c)) ?? PALETTE[S.sessions.size % PALETTE.length],
   };
@@ -773,12 +798,17 @@ function addSession(id, role, init) {
       roster: new Map(), ghosts: new Map(), lastCursors: [], ctl: null,
     });
     createViewerDom(s);
-  } else { s.cursor = null; s.cfg = null; }
+  } else {
+    s.cursor = null; s.cfg = null;
+    // a peer that never sends its hello (a very old build) counts as "no extra caps" after a few seconds
+    s.capsTimer = setTimeout(() => { s.capsTimer = null; if (!s.caps && S.sessions.get(id) === s) { s.caps = normCaps(null); applyHostCfg(); } }, 5000);
+  }
   S.sessions.set(id, s);
   S.role = role;
   return s;
 }
 function disposeSession(s) {
+  clearTimeout(s.capsTimer); s.capsTimer = null;
   closeDirect(s, true);
   if (s.role === 'viewer') { try { s.vdec?.close(); } catch { /* closed */ } s.vdec = null; }
   if (s.role === 'viewer') { try { s.dec?.close(); } catch { /* closed */ } s.dec = null; s.latest = null; s.canvas?.remove(); s.layer?.remove(); s.canvas = null; s.layer = null; }
@@ -997,7 +1027,7 @@ function renderRoute() {
   const a = activeViewer();
   const b = $('#route-badge');
   b.hidden = !a || a.waiting;
-  if (!b.hidden) { b.textContent = t(a.rtc?.state === 'direct' ? 'route_direct' : 'route_relay'); b.classList.toggle('host', a.rtc?.state === 'direct'); }
+  if (!b.hidden) { b.textContent = t(a.rtc?.state === 'direct' ? 'route_direct' : 'route_relay'); b.classList.toggle('direct', a.rtc?.state === 'direct'); }
 }
 
 function sendCfg(s, fps) {
@@ -1453,6 +1483,13 @@ $('#btn-settings').addEventListener('click', async () => {
   $('#set-rotate').checked = S.rotate; $('#set-unattended').checked = S.unattended; $('#set-clip').checked = S.clipSync;
   $('#set-direct').checked = S.direct; $('#set-h264').checked = S.h264;
   $('#set-direct').disabled = !rtcSupported();
+  // H.264 needs an encoder on this PC (Windows N without the Media Feature Pack has none) and, to watch it, WebCodecs H.264
+  const h264Ok = await probeH264();
+  $('#set-h264').disabled = !h264Ok;
+  if (!h264Ok) $('#set-h264').checked = false;
+  const note = $('#h264-note');
+  note.hidden = h264Ok && S.vdecOk;
+  note.textContent = !h264Ok ? t('h264_unsupported') : t('h264_no_decode');
   $('#dlg-settings').showModal();
 });
 $('#dlg-settings').addEventListener('close', () => {

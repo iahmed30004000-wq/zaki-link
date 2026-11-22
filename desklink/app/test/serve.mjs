@@ -1,15 +1,16 @@
 // Static server for the browser harness (not bundled into the app).
 //   node app/test/serve.mjs            -> http://127.0.0.1:18471/harness.html
 // Serves ../ui (vdec.js, p2p.js under test), this folder, and /out/* from H264_OUT
-// (default C:/Users/LOQ/dlt-h264p2p/out: the streams written by `cargo test h264 -- --ignored`).
+// (default <temp dir>/zakilink-h264-out: the streams written by `cargo test h264 -- --ignored`).
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const ui = path.resolve(here, '../ui');
-const out = path.resolve(process.env.H264_OUT || 'C:/Users/LOQ/dlt-h264p2p/out');
+const out = path.resolve(process.env.H264_OUT || path.join(os.tmpdir(), 'zakilink-h264-out'));
 const PORT = Number(process.env.PORT || 18471);
 const types = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.json': 'application/json' };
 

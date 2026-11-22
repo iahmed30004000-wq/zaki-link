@@ -226,6 +226,8 @@ const mk = (flags, marker) => { const b = Buffer.alloc(10 + 64, 0); b.writeUInt3
 const isMarker = (marker) => (m) => m.bin && m.bin[4] === 5 && m.bin[10] === 0xe0 + marker;
 host.ws.send(mk(0, 1));                                   // P-frame after a drop: must be skipped
 assert.ok(await viewer3.quiet(isMarker(1), 400));
+// the single refresh may have been lost: a dropped P-frame re-arms the 250 ms timer, so the host is asked again
+assert.equal((await host.next((m) => m.t === 'ctrl' && m.op === 'refresh', 2000)).from, viewer3.id);
 host.ws.send(mk(1, 2));                                   // key frame: passes and re-opens the stream
 assert.ok(await viewer3.next(isMarker(2)));
 host.ws.send(mk(0, 3));                                   // P-frames flow again
