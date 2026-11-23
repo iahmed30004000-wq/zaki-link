@@ -73,14 +73,24 @@ where
 }
 
 impl Audio {
-    /// Returns an error string when the PC has no usable output device.
-    pub fn start(self: &Arc<Self>, on_pcm: Channel<InvokeResponseBody>) -> Result<(), String> {
+    /// Returns an error string when the PC has no usable output device. On success the bool says
+    /// whether this app's own sound is left out of the capture (`exclude_self`, needed while a voice
+    /// chat is open so the other side does not hear their own voice back); false = normal capture.
+    pub fn start(self: &Arc<Self>, on_pcm: Channel<InvokeResponseBody>, exclude_self: bool) -> Result<bool, String> {
         let gen = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         let me = self.clone();
-        let (tx, rx) = std::sync::mpsc::channel::<Result<(), String>>();
+        let (tx, rx) = std::sync::mpsc::channel::<Result<bool, String>>();
         std::thread::Builder::new()
             .name("zakilink-audio".into())
             .spawn(move || {
+                if exclude_self {
+                    let alive = || me.generation.load(Ordering::SeqCst) == gen;
+                    let txr = tx.clone();
+                    if crate::audio_excl::run(on_pcm.clone(), alive, move || { let _ = txr.send(Ok(true)); }).is_ok() {
+                        return;
+                    }
+                    // could not isolate (older Windows, API refused): fall through to the normal capture
+                }
                 // cpal streams are not Send: the thread that builds one also owns it.
                 let host = cpal::default_host();
                 let built = (|| {
@@ -101,7 +111,7 @@ impl Audio {
                 })();
                 match built {
                     Ok(stream) => {
-                        let _ = tx.send(Ok(()));
+                        let _ = tx.send(Ok(false));
                         while me.generation.load(Ordering::SeqCst) == gen {
                             std::thread::sleep(Duration::from_millis(100));
                         }

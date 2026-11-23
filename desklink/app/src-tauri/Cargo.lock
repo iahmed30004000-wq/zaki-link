@@ -6084,7 +6084,7 @@ dependencies = [
 
 [[package]]
 name = "zakilink"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "cpal",
  "jpeg-encoder",
@@ -6094,6 +6094,7 @@ dependencies = [
  "tauri-build",
  "tauri-plugin-updater",
  "windows 0.61.3",
+ "windows-core 0.61.2",
  "xcap",
 ]
 

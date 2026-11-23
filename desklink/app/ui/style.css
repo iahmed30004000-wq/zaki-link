@@ -85,6 +85,15 @@ svg { width: 20px; height: 20px; flex: none; }
 .btn:disabled { opacity: .5; cursor: not-allowed; }
 .icon-btn { inline-size: 38px; block-size: 38px; padding: 0; position: relative; }
 .icon-btn[aria-pressed="true"] { background: var(--brand); color: var(--on-brand); }
+.icon-btn.live { inline-size: auto; padding-inline: 10px; gap: 6px; font-size: 13px; font-weight: 600; }
+.icon-btn.live[hidden] { display: none; }
+.voice-ask { position: fixed; inset-block-start: 14px; inset-inline: 0; margin-inline: auto; inline-size: min(92vw, 460px); z-index: 20; background: var(--surface); color: var(--text);
+  border: 2px solid var(--brand); border-radius: var(--radius); padding: 16px 18px; box-shadow: 0 10px 36px rgb(0 0 0 / .35); }
+.voice-ask[hidden] { display: none; }
+.voice-ask h2 { margin: 0 0 6px; font-size: 17px; }
+.voice-ask p { margin: 0 0 12px; line-height: 1.6; }
+.voice-ask .row { display: flex; gap: 10px; }
+.host-peers .voice-btns { display: inline-flex; gap: 6px; }
 :is(button, input, select, canvas, [tabindex]):focus-visible { outline: 3px solid var(--brand); outline-offset: 2px; }
 
 .input, select { font: inherit; color: var(--text); background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 9px 12px; }

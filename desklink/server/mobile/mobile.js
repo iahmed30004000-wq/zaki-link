@@ -143,6 +143,7 @@
       case 'desk': onDesk(m); break;
       case 'chat': onChat(m); break;
       case 'clip': onClip(m); break;
+      case 'voice': onVoiceMsg(m); break;
       case 'file': if (m.op === 'offer' && S.sess && m.from === S.sess.id) { send({ t: 'file', to: m.from, op: 'cancel', tid: Number(m.tid) >>> 0 }); toast(t('file_declined')); } break;
       default: break;   // hello / roster / cursors / audio / ctrl: nothing to do on the phone
     }
@@ -152,6 +153,7 @@
     const u8 = new Uint8Array(buf);
     if (new DataView(buf).getUint32(0) !== S.sess.id) return;
     if (u8[4] === 1) onVideo(buf);    // kinds 2 (file), 3 (audio), 4 (clipboard image) are not supported here
+    else if (u8[4] === 6 && V.eng && V.call?.active) V.eng.onPacket(vsess(), buf);   // voice chat
   }
 
   function onRegistered(m) {
@@ -276,6 +278,7 @@
     S.sess = null; S.linkDown = false;
     clearTimeout(S.downTimer);
     sstore.del('sess');
+    voiceReset();
     unlockScreen();
     kb.blur();
     try { if (document.fullscreenElement) document.exitFullscreen(); } catch { /* ignore */ }
@@ -313,6 +316,7 @@
     const down = m.state === 'down';
     if (down === S.sess.peerDown) return;
     S.sess.peerDown = down;
+    if (down) V.call?.stop();   // a peer that reconnects starts with voice off: never leave our mic open towards nobody
     renderNote();
     if (!down) { sendCfg(document.hidden ? BG_FPS : undefined); if (!document.hidden) send({ t: 'ctrl', to: S.sess.id, op: 'refresh' }); }
   }
@@ -592,6 +596,7 @@
     const ctl = !!s && s.perms.control;
     for (const id of ['#b-mode', '#b-kb', '#b-keys', '#b-lang']) $(id).hidden = !ctl;
     $('#b-full').hidden = !document.fullscreenEnabled;
+    renderVoice();
     placePtr();
   }
   let panel = null;
@@ -622,6 +627,75 @@
     try { if (document.fullscreenElement) document.exitFullscreen(); else document.documentElement.requestFullscreen({ navigationUI: 'hide' }); } catch { /* ignore */ }
   });
   $('#b-end').addEventListener('click', () => endSession(t('ended'), { toast: true }));
+
+  /* ---- voice chat (either side asks, the other must say yes; see voice.js) ---- */
+  const V = { call: null, eng: null };
+  const voiceOk = () => !!window.ZLVoice && window.ZLVoice.supported();
+  const vsess = () => ({ id: S.sess.id, voice: V.call });
+  function vcall() {
+    if (!V.call) V.call = new window.ZLVoice.Call({ send: (o) => { if (S.sess) send({ t: 'voice', to: S.sess.id, ...o }); }, emit: onVoiceEvent });
+    return V.call;
+  }
+  function veng() {
+    if (!V.eng) V.eng = new window.ZLVoice.Engine({
+      sessions: () => (S.sess && V.call ? [vsess()] : []),
+      sendBin: (s, buf) => { const ws = S.ws; if (S.linkDown || !ws || ws.readyState !== WebSocket.OPEN || ws.bufferedAmount > 128 * 1024) return; ws.send(buf); },
+      onMicError: (e) => {
+        const n = e && e.name;
+        toast(t(n === 'NotAllowedError' || n === 'SecurityError' ? 'voice_err_perm' : n === 'NotFoundError' || n === 'OverconstrainedError' ? 'voice_err_none' : 'voice_err_other'), true);
+        V.call?.stop();
+      },
+    });
+    return V.eng;
+  }
+  function onVoiceMsg(m) {
+    if (!S.sess || m.from !== S.sess.id) return;
+    if (!voiceOk()) { if (m.op === 'req') send({ t: 'voice', to: S.sess.id, op: 'no' }); return; }   // this browser cannot do it: decline, never leave the asker waiting
+    vcall().onMessage(m);
+  }
+  function onVoiceEvent(ev) {
+    const key = { start: 'voice_started', stopped: 'voice_stopped', denied: 'voice_denied', timeout: 'voice_timeout', missed: 'voice_missed' }[ev];
+    if (key) toast(t(key), ev === 'denied' || ev === 'timeout');
+    if (ev === 'peer-mute' && V.call?.peerMuted) toast(t('voice_peer_muted'));
+    voiceSync();
+  }
+  function voiceSync() {
+    if (voiceOk() && (V.call?.active || V.eng)) veng().sync().then(renderVoice).catch(() => {});
+    renderVoice();
+  }
+  function voiceReset() {
+    V.call?.dispose(); V.call = null;
+    if (V.eng) { V.eng.sync().catch(() => {}); }
+    renderVoice();
+  }
+  function renderVoice() {
+    const ok = voiceOk() && !!S.sess;
+    const st = V.call?.state ?? 'off';
+    $('#b-voice').hidden = !ok;
+    $('#b-voice').setAttribute('aria-pressed', String(st === 'on' || st === 'asking'));
+    const live = ok && st === 'on';
+    $('#b-mute').hidden = !live;
+    const muted = !!V.eng?.muted;
+    $('#b-mute').setAttribute('aria-pressed', String(!muted));
+    $('#mute-txt').textContent = t(muted ? 'voice_muted' : 'voice_live');
+    $('#v-ask').hidden = !(ok && st === 'ringing');
+    if (st === 'ringing') $('#v-ask-body').textContent = t('voice_ask_body', { name: S.sess.name || fmtId(S.sess.id) });
+  }
+  $('#b-voice').addEventListener('click', () => {
+    if (!S.sess) return;
+    if (!voiceOk()) return toast(t('voice_unsupported'), true);
+    const c = vcall();
+    veng()._ctx();   // created inside the tap, so the browser lets it play
+    if (c.state === 'off') { c.request(); if (c.state === 'asking') toast(t('voice_asking')); }
+    else if (c.state === 'ringing') c.accept();
+    else c.stop();
+  });
+  $('#b-mute').addEventListener('click', () => {
+    const eng = V.eng; if (!eng || !V.call) return;
+    eng.setMuted(!eng.muted); V.call.setMuted(eng.muted); renderVoice();
+  });
+  $('#v-accept').addEventListener('click', () => { if (V.call?.state === 'ringing') { veng()._ctx(); V.call.accept(); } });
+  $('#v-reject').addEventListener('click', () => { V.call?.reject(); });
 
   /* ---- chat ---- */
   function addChat(text, mine, who) {

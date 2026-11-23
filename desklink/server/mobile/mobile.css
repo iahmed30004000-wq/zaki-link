@@ -88,3 +88,7 @@ button:disabled { opacity: .6; }
 #toasts { position: fixed; inset-inline: 0; bottom: max(70px, env(safe-area-inset-bottom)); display: flex; flex-direction: column; align-items: center; gap: 6px; pointer-events: none; z-index: 10; }
 .toast { background: rgba(10, 30, 40, .92); color: #fff; padding: 8px 14px; border-radius: 10px; max-width: 90%; font-size: .9rem; }
 .toast.err { background: var(--danger); }
+
+.vask h2 { margin: 0 0 4px; font-size: 1rem; }
+.vask .row { display: flex; gap: 8px; }
+.vask .row button { flex: 1; }

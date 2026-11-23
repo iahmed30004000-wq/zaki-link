@@ -135,6 +135,21 @@ assert.equal(got5.readUInt32BE(6), 77);
 assert.equal(got5.length, h264.length);
 console.log('ok  kind-5 (H.264) frame relayed, peer id rewritten');
 
+// voice chat: JSON consent messages and kind-6 mic frames flow BOTH ways, with the peer id rewritten
+viewer.send({ t: 'voice', to: host.id, op: 'req' });
+const vreq = await host.next((m) => m.t === 'voice');
+assert.deepEqual([vreq.from, vreq.op], [viewer.id, 'req']);
+host.send({ t: 'voice', to: viewer.id, op: 'ok' });
+assert.deepEqual([(await viewer.next((m) => m.t === 'voice')).op], ['ok']);
+for (const [from, to] of [[host, viewer], [viewer, host]]) {
+  const v6 = Buffer.alloc(5 + 80, 7); v6.writeUInt32BE(to.id, 0); v6[4] = 6;
+  from.ws.send(v6);
+  const got6 = (await to.next((m) => m.bin && m.bin[4] === 6)).bin;
+  assert.equal(got6.readUInt32BE(0), from.id);
+  assert.equal(got6.length, v6.length);
+}
+console.log('ok  voice chat: consent messages + kind-6 frames relayed both ways');
+
 // rtc signaling: forwarded with from set and to stripped; oversized and floods are dropped
 viewer.send({ t: 'rtc', to: host.id, op: 'offer', sdp: 'v=0' });
 const rtc1 = await host.next((m) => m.t === 'rtc');

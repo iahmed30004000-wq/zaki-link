@@ -36,6 +36,8 @@
 
 <div id="session" hidden>
   <header id="bar">
+    <button id="b-voice" type="button" data-i18n-label="voice_toggle" aria-label="" aria-pressed="false" hidden><span aria-hidden="true">🎙</span></button>
+    <button id="b-mute" type="button" data-i18n-label="voice_mute" aria-label="" aria-pressed="true" hidden><span aria-hidden="true">🎙</span><small id="mute-txt"></small></button>
     <button id="b-quality" type="button" data-i18n-label="quality" aria-label=""><span aria-hidden="true">⚡</span><small id="q-text"></small></button>
     <button id="b-mode" type="button" data-i18n-label="touch_mode" aria-label=""><span aria-hidden="true">👆</span><small id="m-text"></small></button>
     <button id="b-kb" type="button" data-i18n-label="keyboard" aria-label=""><span aria-hidden="true">⌨</span></button>
@@ -53,6 +55,14 @@
     <p id="wait" class="overlay" data-i18n="waiting_screen"></p>
     <p id="note" class="overlay top" hidden></p>
   </div>
+  <section id="v-ask" class="panel vask" role="alertdialog" aria-labelledby="v-ask-title" hidden>
+    <h2 id="v-ask-title" data-i18n="voice_ask_title"></h2>
+    <p id="v-ask-body" class="hint small"></p>
+    <div class="row">
+      <button id="v-accept" type="button" class="primary" data-i18n="accept"></button>
+      <button id="v-reject" type="button" data-i18n="reject"></button>
+    </div>
+  </section>
   <section id="keys" class="panel" hidden>
     <div class="row" id="keys-mods"></div>
     <div class="row" id="keys-main"></div>
@@ -89,6 +99,7 @@
 <script src="i18n-ar.js"></script>
 <script src="proto.js"></script>
 <script src="gestures.js"></script>
+<script src="voice.js"></script>
 <script src="mobile.js"></script>
 </body>
 </html>

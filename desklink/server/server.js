@@ -18,7 +18,7 @@
 //   text frames   : JSON  { t: <type>, to: <id>, ... }   -> forwarded with `from`
 //   binary frames : [u32 BE peerId][u8 kind][payload]    -> peerId is rewritten
 //                   to the sender's id before forwarding
-//                   kind 1 = video frame (JPEG), 2 = file chunk, 3 = audio (Opus),
+//                   kind 1 = video frame (JPEG), 2 = file chunk, 3 = audio (Opus), 6 = voice chat (mic, Opus),
 //                   4 = clipboard image, 5 = video frame (H.264, flags byte bit0 = key frame)
 //   rtc signaling : {t:'rtc', op:'offer'|'answer'|'ice'|'end', ...} is forwarded like any other
 //                   text message once the session is active (size + rate limited here). The
@@ -120,6 +120,7 @@ const MOBILE_FILES = new Map([
   ['mobile.js', ['text/javascript; charset=utf-8', NOCACHE]],
   ['proto.js', ['text/javascript; charset=utf-8', NOCACHE]],
   ['gestures.js', ['text/javascript; charset=utf-8', NOCACHE]],
+  ['voice.js', ['text/javascript; charset=utf-8', NOCACHE]],
   ['i18n-ar.js', ['text/javascript; charset=utf-8', NOCACHE]],
   ['mobile.css', ['text/css; charset=utf-8', NOCACHE]],
   ['manifest.webmanifest', ['application/manifest+json; charset=utf-8', NOCACHE]],
@@ -326,7 +327,8 @@ function handleBinary(ws, data) {
     if (key) s.waitKey = false;
   }
   // Audio is real-time too: a backed-up viewer skips sound instead of hearing it seconds late.
-  if (data[4] === 3 && peer.bufferedAmount > MAX_AUDIO_BUFFER) return;
+  // Voice chat (kind 6, mic Opus) is real-time as well, and only flows over the relay.
+  if ((data[4] === 3 || data[4] === 6) && peer.bufferedAmount > MAX_AUDIO_BUFFER) return;
   data.writeUInt32BE(ws.id, 0);
   peer.send(data, { binary: true });
 }

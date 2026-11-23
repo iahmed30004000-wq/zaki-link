@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod audio;
+mod audio_excl;
 mod capture;
 mod clipboard;
 mod elevate;
@@ -106,8 +107,8 @@ fn keep_awake(on: bool, state: State<AppState>) {
 }
 
 #[tauri::command]
-fn audio_start(on_pcm: Channel<InvokeResponseBody>, state: State<AppState>) -> Result<(), String> {
-    state.audio.start(on_pcm)
+fn audio_start(on_pcm: Channel<InvokeResponseBody>, exclude_self: Option<bool>, state: State<AppState>) -> Result<bool, String> {
+    state.audio.start(on_pcm, exclude_self.unwrap_or(false))
 }
 
 #[tauri::command]

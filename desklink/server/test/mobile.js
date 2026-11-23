@@ -42,7 +42,7 @@ r = await get('/m'); assert.equal(r.status, 302); assert.equal(r.headers.get('lo
 r = await get('/m/?x=1'); assert.equal(r.status, 200);
 
 // the assets, with the right content types
-const types = { 'mobile.js': /javascript/, 'proto.js': /javascript/, 'gestures.js': /javascript/, 'i18n-ar.js': /javascript/,
+const types = { 'mobile.js': /javascript/, 'proto.js': /javascript/, 'gestures.js': /javascript/, 'voice.js': /javascript/, 'i18n-ar.js': /javascript/,
   'mobile.css': /text\/css/, 'manifest.webmanifest': /^application\/manifest\+json/, 'logo.svg': /image\/svg\+xml/,
   'icon-192.png': /image\/png/, 'icon-512.png': /image\/png/ };
 for (const [name, re] of Object.entries(types)) {
@@ -140,6 +140,11 @@ console.log('ok  health / update / 404 unchanged');
   assert.match(src, /case 'desk': onDesk\(m\)/, 'the phone handles desk messages');
   assert.match(src, /protectedDesk/, 'protected-desktop state');
   assert.ok(/#cv\.protected/.test(fs.readFileSync(new URL('../mobile/mobile.css', import.meta.url), 'utf8')), 'blur style for the protected desktop');
+  // voice chat: the phone ships the very same consent logic as the desktop app (one source of truth)
+  assert.equal(fs.readFileSync(new URL('../mobile/voice.js', import.meta.url), 'utf8'), fs.readFileSync(new URL('../../app/ui/voice.js', import.meta.url), 'utf8'),
+    'server/mobile/voice.js must be a byte-identical copy of app/ui/voice.js (cp ../app/ui/voice.js mobile/voice.js)');
+  assert.match(src, /case 'voice': onVoiceMsg\(m\)/, 'the phone handles voice messages');
+  assert.match(src, /if \(!voiceOk\(\)\) \{ if \(m\.op === 'req'\)/, 'an unsupported browser declines a voice request instead of leaving the asker waiting');
   console.log('ok  phone client guarantees');
 }
 

@@ -217,6 +217,7 @@ function onPeerState(m) {
   if (S.role === 'host') { hostAudioSync(); applyHostCfg(); }
   if (down) {
     failLiveTransfers(s.id);
+    s.voice?.stop();   // a peer that reconnects starts with voice off: never leave our mic open towards nobody
     if (S.controller === s.id) { S.controller = null; invoke('release_all_input').catch(() => {}); }
   }
   renderLink(); renderHostPeers();
@@ -271,6 +272,7 @@ function onText(m) {
     case 'chat': onChat(m); break;
     case 'clip': onClip(m); break;
     case 'audio': onAudioMsg(m); break;
+    case 'voice': onVoiceMsg(m); break;
     case 'file': onFileMsg(m); break;
   }
 }
@@ -292,6 +294,7 @@ function onBinary(buf) {
   else if (kind === 2) onFileChunk(buf, from);
   else if (kind === 3 && s.role === 'viewer') onAudioPacket(s, buf);
   else if (kind === 5 && s.role === 'viewer') onH264(s, buf);
+  else if (kind === 6) onVoicePacket(s, buf);
   else if (kind === 4) onClipImage(s, buf).catch(() => {});
 }
 
@@ -1001,6 +1004,7 @@ function addSession(id, role, init) {
   return s;
 }
 function disposeSession(s) {
+  s.voice?.dispose(); VOICE.eng?.dropRx(s.id);
   clearTimeout(s.capsTimer); s.capsTimer = null;
   closeDirect(s, true);
   if (s.role === 'viewer') { try { s.vdec?.close(); } catch { /* closed */ } s.vdec = null; }
@@ -1025,6 +1029,7 @@ function endSession(id, msg, { notify = true, error = false } = {}) {
   closeDirect(s, false);   // the peer learns the session is over from `bye`, no separate rtc end needed
   disposeSession(s);
   S.sessions.delete(id);
+  voiceSync();
   if (s.role === 'host') { hostAudioSync(); syncSecureArm(); }
   if (S.controller === id) { S.controller = null; if (S.role === 'host') invoke('release_all_input').catch(() => {}); }
   if (S.sessions.size === 0) {
@@ -1125,6 +1130,7 @@ function renderActive() {
   renderSecureBanner();
   $('#btn-sound').hidden = !a || !audioSupported();
   $('#btn-sound').setAttribute('aria-pressed', String(!!a?.audioOn));
+  renderVoice();
   $('#btn-sendfile').disabled = viewer ? !a?.perms.files : ![...S.sessions.values()].some((s) => s.perms.files);
   if (a) {
     const sel = $('#monitor');
@@ -1171,7 +1177,8 @@ function renderHostPeers() {
     const kick = document.createElement('button');
     kick.type = 'button'; kick.className = 'btn danger small'; kick.textContent = t('kick');
     kick.onclick = () => endSession(s.id, t('ended'));
-    li.append(dot, nm, chip, kick);
+    const vb = hostVoiceBtn(s);
+    li.append(dot, nm, chip, ...(vb ? [vb] : []), kick);
     return li;
   }));
 }
@@ -2107,7 +2114,7 @@ async function onClipImage(s, buf) {
 /* ------------------------------------------------------------------ audio */
 // Host: WASAPI loopback (native) -> 20 ms PCM -> Opus (WebCodecs) -> relay kind 3, only to viewers that switched sound on.
 // Viewer: relay kind 3 -> Opus decoder -> small jitter buffer -> speakers. Sound is off until the viewer asks for it.
-const AUDIO = { enc: null, on: false, busy: false, again: false, ts: 0 };
+const AUDIO = { enc: null, on: false, busy: false, again: false, ts: 0, excl: false };
 const A = { ctx: null, gain: null, next: 0, played: 0 };
 const audioSupported = () => typeof AudioEncoder !== 'undefined' && typeof AudioDecoder !== 'undefined' && typeof AudioContext !== 'undefined';
 
@@ -2119,16 +2126,21 @@ function stopHostAudio() {
 async function hostAudioSync() {
   if (AUDIO.busy) { AUDIO.again = true; return; }
   const want = S.role === 'host' && audioSupported() && [...S.sessions.values()].some((s) => s.audio && !s.peerDown);
-  if (want === AUDIO.on) return;
+  // while a voice chat is open the capture must leave this app's own sound out, or the other side would hear
+  // their own voice come back inside the PC's audio: that needs a restart of the capture when it changes
+  const excl = want && voiceLive();
+  if (want === AUDIO.on && (!want || excl === AUDIO.excl)) return;
   AUDIO.busy = true;
   try {
     if (want) {
+      if (AUDIO.on) stopHostAudio();
       const enc = new AudioEncoder({ output: onOpusChunk, error: () => stopHostAudio() });
       enc.configure({ codec: 'opus', sampleRate: 48000, numberOfChannels: 2, bitrate: 64000 });
       const ch = new Channel();
       ch.onmessage = (ab) => encodePcm(enc, ab);
-      await invoke('audio_start', { onPcm: ch });
-      AUDIO.enc = enc; AUDIO.on = true; AUDIO.ts = 0;
+      const isolated = await invoke('audio_start', { onPcm: ch, excludeSelf: excl });
+      AUDIO.enc = enc; AUDIO.on = true; AUDIO.ts = 0; AUDIO.excl = excl;
+      if (excl && isolated === false) voiceHeadphonesNote();
     } else stopHostAudio();
   } catch {
     stopHostAudio();
@@ -2201,6 +2213,107 @@ function playAudio(ad) {
     A.played++;
   } finally { ad.close(); }
 }
+
+/* ------------------------------------------------------------------ voice chat */
+// Two-way talk, either side may ask, the other side must say yes (see voice.js). Mic -> Opus -> relay kind 6.
+// Nothing opens before consent, the microphone is closed the moment the last call ends, and "mic open /
+// muted" is always visible in the session bar.
+const VOICE = { eng: null, noteShown: false };
+const voiceOk = () => !!window.ZLVoice && window.ZLVoice.supported();
+const voiceLive = () => [...S.sessions.values()].some((s) => s.voice?.active);
+function voiceOf(s) {
+  if (!s.voice) {
+    s.voice = new window.ZLVoice.Call({
+      send: (o) => { if (S.sessions.get(s.id) === s) sendTo(s, { t: 'voice', ...o }); },
+      emit: (ev) => onVoiceEvent(s, ev),
+    });
+  }
+  return s.voice;
+}
+function voiceEngine() {
+  if (!VOICE.eng) {
+    VOICE.eng = new window.ZLVoice.Engine({
+      sessions: () => S.sessions.values(),
+      sendBin: (s, buf) => {   // voice never queues: late sound is worse than none
+        const ws = S.ws;
+        if (S.linkDown || !ws || ws.readyState !== WebSocket.OPEN || ws.bufferedAmount > 128 * 1024) return;
+        ws.send(buf);
+      },
+      onMicError: voiceMicError,
+    });
+  }
+  return VOICE.eng;
+}
+function onVoiceMsg(m) {
+  const s = S.sessions.get(m.from);
+  if (!s) return;
+  if (!voiceOk()) { if (m.op === 'req') sendTo(s, { t: 'voice', op: 'no' }); return; }   // cannot do voice here: decline instead of leaving the asker hanging
+  voiceOf(s).onMessage(m);
+}
+function onVoicePacket(s, buf) { if (VOICE.eng && s.voice?.active) VOICE.eng.onPacket(s, buf); }
+function onVoiceEvent(s, ev) {
+  const key = { start: 'voice_started', stopped: 'voice_stopped', denied: 'voice_denied', timeout: 'voice_timeout', missed: 'voice_missed' }[ev];
+  if (key) toast(t(key), ev === 'denied' || ev === 'timeout');
+  if (ev === 'peer-mute' && s.voice?.peerMuted) toast(t('voice_peer_muted'));
+  voiceSync();
+}
+function voiceMicError(e) {
+  const n = e?.name;
+  toast(t(n === 'NotAllowedError' || n === 'SecurityError' ? 'voice_err_perm' : n === 'NotFoundError' || n === 'OverconstrainedError' ? 'voice_err_none' : 'voice_err_other'), true);
+  for (const s of S.sessions.values()) s.voice?.stop();
+}
+function voiceHeadphonesNote() { if (!VOICE.noteShown) { VOICE.noteShown = true; toast(t('voice_headphones'), true); } }
+// open or close the microphone and the capture isolation to match the calls that are on
+function voiceSync() {
+  if (voiceOk() && (voiceLive() || VOICE.eng)) voiceEngine().sync().then(renderVoice).catch(() => {});
+  if (S.role === 'host') hostAudioSync();
+  renderVoice();
+}
+function voiceToggle(s) {
+  if (!voiceOk()) return toast(t('voice_unsupported'), true);
+  const v = voiceOf(s);
+  if (v.state === 'off') { voiceEngine()._ctx(); v.request(); if (v.state === 'asking') toast(t('voice_asking')); }
+  else if (v.state === 'ringing') { voiceEngine()._ctx(); v.accept(); }
+  else v.stop();
+}
+function hostVoiceBtn(s) {
+  if (!voiceOk()) return null;
+  const v = voiceOf(s);
+  const b = document.createElement('button');
+  b.type = 'button'; b.className = 'btn small';
+  b.textContent = t(v.state === 'on' ? 'voice_end' : v.state === 'asking' ? 'voice_waiting' : 'voice_start');
+  b.setAttribute('aria-pressed', String(v.state === 'on'));
+  b.onclick = () => voiceToggle(s);
+  return b;
+}
+function renderVoice() {
+  const ok = voiceOk();
+  const a = S.role === 'viewer' ? activeViewer() : null;
+  const b = $('#btn-voice');
+  b.hidden = !(ok && a);
+  const st = a?.voice?.state ?? 'off';
+  b.setAttribute('aria-pressed', String(st === 'on' || st === 'asking'));
+  const live = ok && voiceLive();
+  const m = $('#btn-mute');
+  m.hidden = !live;
+  const muted = !!VOICE.eng?.muted;
+  m.setAttribute('aria-pressed', String(!muted));
+  $('#mute-txt').textContent = t(muted ? 'voice_muted' : 'voice_live');
+  const ringing = ok ? [...S.sessions.values()].find((s) => s.voice?.state === 'ringing') : null;
+  $('#voice-ask').hidden = !ringing;
+  if (ringing) $('#voice-ask-body').textContent = t('voice_ask_body', { name: peerLabel(ringing) });
+  renderHostPeers();
+}
+$('#btn-voice').addEventListener('click', () => { const a = activeViewer(); if (a) voiceToggle(a); });
+$('#btn-mute').addEventListener('click', () => {
+  const eng = VOICE.eng; if (!eng) return;
+  eng.setMuted(!eng.muted);
+  for (const s of S.sessions.values()) s.voice?.setMuted(eng.muted);
+  renderVoice();
+});
+const ringingVoice = () => [...S.sessions.values()].find((s) => s.voice?.state === 'ringing');
+$('#voice-accept').addEventListener('click', () => { const s = ringingVoice(); if (s) voiceToggle(s); });
+$('#voice-reject').addEventListener('click', () => { ringingVoice()?.voice.reject(); });
 
 /* ------------------------------------------------------------------ auto update */
 // The relay serves a signed update feed; the native updater verifies the signature before installing.

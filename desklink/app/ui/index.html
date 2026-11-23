@@ -11,6 +11,7 @@
   <script src="vdec.js" defer></script>
   <script src="p2p.js" defer></script>
   <script src="secure-gate.js" defer></script>
+  <script src="voice.js" defer></script>
   <script src="app.js" defer></script>
 </head>
 <body>
@@ -21,6 +22,7 @@
     <symbol id="i-chat" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M4 5h16v11H9l-5 4z"/></symbol>
     <symbol id="i-file" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M6 3h8l4 4v14H6zM14 3v4h4"/></symbol>
     <symbol id="i-lang" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.6 3.8 5.6 3.8 9s-1.3 6.4-3.8 9c-2.5-2.6-3.8-5.6-3.8-9S9.5 5.6 12 3z"/></g></symbol>
+    <symbol id="i-mic" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3"/></g></symbol>
     <symbol id="i-sound" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5z"/><path d="M15.5 9a4 4 0 0 1 0 6M18 6.5a8 8 0 0 1 0 11"/></g></symbol>
     <symbol id="i-full" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></symbol>
     <symbol id="i-power" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M12 3v9M6.3 6.8a8 8 0 1 0 11.4 0"/></symbol>
@@ -111,6 +113,8 @@
         <label class="inline" id="viewonly-wrap"><input type="checkbox" id="viewonly"><span data-i18n="view_only"></span></label>
         <button type="button" class="icon-btn" id="btn-side" data-i18n-label="chat" data-i18n-title="chat" aria-pressed="false"><svg><use href="#i-chat"/></svg><span id="unread" class="unread" hidden></span></button>
         <button type="button" class="icon-btn" id="btn-sound" aria-pressed="false" data-i18n-label="audio_toggle" data-i18n-title="audio_toggle" hidden><svg><use href="#i-sound"/></svg></button>
+        <button type="button" class="icon-btn" id="btn-voice" aria-pressed="false" data-i18n-label="voice_toggle" data-i18n-title="voice_toggle" hidden><svg><use href="#i-mic"/></svg></button>
+        <button type="button" class="icon-btn live" id="btn-mute" aria-pressed="true" data-i18n-label="voice_mute" data-i18n-title="voice_mute" hidden><svg><use href="#i-mic"/></svg><span id="mute-txt"></span></button>
         <button type="button" class="icon-btn" id="btn-lang" data-i18n-label="kbd_lang" data-i18n-title="kbd_lang" hidden><svg><use href="#i-lang"/></svg></button>
         <button type="button" class="icon-btn" id="btn-sas" data-i18n-label="sas_btn" data-i18n-title="sas_btn" hidden><svg><use href="#i-sas"/></svg></button>
         <button type="button" class="icon-btn" id="btn-full" data-i18n-label="fullscreen" data-i18n-title="fullscreen"><svg><use href="#i-full"/></svg></button>
@@ -163,6 +167,15 @@
   <div id="toasts" class="toasts" role="status" aria-live="polite"></div>
 
   <!-- ============ النوافذ المنبثقة ============ -->
+  <section id="voice-ask" class="voice-ask" role="alertdialog" aria-labelledby="voice-ask-title" aria-describedby="voice-ask-body" hidden>
+    <h2 id="voice-ask-title" data-i18n="voice_ask_title"></h2>
+    <p id="voice-ask-body"></p>
+    <div class="row">
+      <button type="button" class="btn primary" id="voice-accept" data-i18n="accept"></button>
+      <button type="button" class="btn" id="voice-reject" data-i18n="reject"></button>
+    </div>
+  </section>
+
   <dialog id="dlg-incoming" aria-labelledby="dlg-incoming-title">
     <form method="dialog">
       <h2 id="dlg-incoming-title" data-i18n="incoming_title"></h2>
