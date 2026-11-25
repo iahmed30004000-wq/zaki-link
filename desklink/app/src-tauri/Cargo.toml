@@ -1,6 +1,6 @@
 [package]
 name = "zakilink"
-version = "0.8.3"
+version = "0.9.0"
 description = "Zaki Link remote desktop"
 edition = "2021"
 

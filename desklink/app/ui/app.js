@@ -120,7 +120,7 @@ const S = {
   recall: new Map(),           // viewer: id -> { pw, triedAt }, passwords that worked, memory only (automatic reconnect)
   retryTimer: null,
   lastInputAt: 0,              // viewer: last mouse / keyboard event sent (big transfers slow down around it)
-  deskLocked: false, capAge: 0, captureRestartAt: 0,   // host: lock screen / UAC up, capture health
+  deskLocked: false, capAge: 0, captureRestartAt: 0, captureStartedAt: 0,   // host: lock screen / UAC up, capture health
   serverRtt: null, pingAt: 0,  // time to the relay and back
 };
 
@@ -598,6 +598,7 @@ async function acceptIncoming(from, perms, secureMinutes = 60) {
 }
 
 async function startHostCapture() {
+  S.captureStartedAt = Date.now();
   const ch = new Channel();
   ch.onmessage = onHostFrame;
   const q = QUALITY.balanced;
@@ -626,7 +627,7 @@ async function pollDesk() {
   // two answers in a row: a desktop switch in progress can look locked for a moment
   lockedSeen = r.locked ? lockedSeen + 1 : 0;
   setDeskLocked(lockedSeen >= 2);
-  const stalled = !r.locked && !S.secureDesk && (!r.running || r.age_ms > CAPTURE_STALL_MS);
+  const stalled = !r.locked && !S.secureDesk && (!r.running || r.age_ms > CAPTURE_STALL_MS) && Date.now() - S.captureStartedAt > 4000;
   if (stalled && Date.now() - S.captureRestartAt > CAPTURE_RESTART_GAP_MS) {
     S.captureRestartAt = Date.now();
     logEvent('capture-restart', `running=${r.running} age=${r.age_ms}`);
@@ -1281,7 +1282,8 @@ function onEcho(m, s) {
 }
 // is this viewer session still alive? A still screen sends no picture, so silence alone proves nothing.
 function watchViewer(s, now) {
-  if (S.linkDown || s.peerDown || s.deskState === 'protected') { s.lastFrameAt = s.echoAt = now; s.probes = 0; return; }   // nothing can be expected now
+  const myLineDead = Date.now() - S.lastPong > 35_000;   // no pong for two rounds (sleep, half-open socket): our silence, not theirs
+  if (S.linkDown || myLineDead || s.peerDown || s.deskState === 'protected') { s.lastFrameAt = s.echoAt = now; s.probes = 0; return; }   // nothing can be expected now
   if (s.stalled) return;
   if (s.caps?.echo) {
     sendTo(s, { t: 'ctrl', op: 'echo', ts: now });

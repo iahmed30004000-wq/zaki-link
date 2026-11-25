@@ -137,7 +137,10 @@ must((await C.ev('__installed')) === 0, 'installed during a session');
 must(await C.ev(`document.querySelector('#btn-update').disabled`), 'update button enabled during a session');
 ok('no install while a session is open');
 await C.ev(`(() => { for (const id of [...S.sessions.keys()]) endSession(id, null); })()`);
-await C.until('__installed === 1', 'auto install after the session ends', 25000);
+await sleep(6000);
+must((await C.ev('__installed')) === 0, 'installed right after the session (a full quiet minute is required)');
+await C.ev(`S.lastBusyAt = Date.now() - 61000`);   // skip the quiet minute
+await C.until('__installed === 1', 'auto install after the quiet minute', 15000);
 ok('automatic install runs once the app is idle');
 console.log('\nMULTI-SESSION E2E PASSED');
 process.exit(0);
