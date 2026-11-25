@@ -113,6 +113,7 @@ const S = {
   lastBusyAt: Date.now(),      // last time a session or handshake started / ended (an automatic install waits)
   recall: new Map(),           // viewer: id -> { pw, triedAt }, passwords that worked, memory only (automatic reconnect)
   retryTimer: null,
+  lastInputAt: 0,              // viewer: last mouse / keyboard event sent (big transfers slow down around it)
 };
 
 if (!S.id || !S.key) { S.id = randomId(); S.key = hex(rand(16)); store.set('id', S.id); store.set('key', S.key); }
@@ -141,8 +142,8 @@ function sendBin(kind, payload, peer) {
  * caps ride as extra fields in accept/hello/caps messages; a 0.4.0 peer ignores them, which is
  * exactly "no h264, no direct". */
 const rtcSupported = () => typeof window.ZLDirect === 'function' && window.ZLDirect.supported();
-const myCaps = () => ({ v: 2, h264: S.vdecOk, rtc: rtcSupported() && S.direct, echo: true, fa: true });
-const normCaps = (c) => ({ h264: !!c && c.h264 === true, rtc: !!c && c.rtc === true, echo: !!c && c.echo === true, fa: !!c && c.fa === true });
+const myCaps = () => ({ v: 2, h264: S.vdecOk, rtc: rtcSupported() && S.direct, echo: true, fa: true, ci: !!window.ZLBulk });
+const normCaps = (c) => ({ h264: !!c && c.h264 === true, rtc: !!c && c.rtc === true, echo: !!c && c.echo === true, fa: !!c && c.fa === true, ci: !!c && c.ci === true });
 // s.caps stays null ("pending") until the peer's hello/accept/caps says what it can do
 function setCaps(s, c) {
   clearTimeout(s.capsTimer); s.capsTimer = null; s.caps = normCaps(c);
@@ -304,6 +305,7 @@ function onText(m) {
     case 'audio': onAudioMsg(m); break;
     case 'voice': onVoiceMsg(m); break;
     case 'file': onFileMsg(m); break;
+    case 'blob': onBlobMsg(m); break;
   }
 }
 
@@ -325,6 +327,7 @@ function onBinary(buf) {
   else if (kind === 3 && s.role === 'viewer') onAudioPacket(s, buf);
   else if (kind === 5 && s.role === 'viewer') onH264(s, buf);
   else if (kind === 6) onVoicePacket(s, buf);
+  else if (kind === 7) s.blobIn?.onChunk(new Uint8Array(buf, 5));
   else if (kind === 4) onClipImage(s, buf).catch(() => {});
 }
 
@@ -1086,6 +1089,7 @@ function disposeSession(s) {
   s.voice?.dispose(); VOICE.eng?.dropRx(s.id);
   clearTimeout(s.capsTimer); s.capsTimer = null;
   closeDirect(s, true);
+  s.blobOut?.cancel(false); s.blobOut = null; s.blobIn?.drop(); s.blobIn = null;
   if (s.role === 'viewer') { try { s.vdec?.close(); } catch { /* closed */ } s.vdec = null; }
   if (s.role === 'viewer') { try { s.dec?.close(); } catch { /* closed */ } s.dec = null; s.latest = null; s.canvas?.remove(); s.layer?.remove(); s.canvas = null; s.layer = null; }
 }
@@ -1461,7 +1465,7 @@ $('#monitor').addEventListener('change', () => { const a = activeViewer(); if (!
 function wireCanvas(s) {
   const cv = s.canvas;
   const can = () => s.perms.control && !s.viewonly;
-  const sendIn = (o) => { if (can()) sendTo(s, { t: 'input', ...o }); };
+  const sendIn = (o) => { if (can()) { S.lastInputAt = Date.now(); sendTo(s, { t: 'input', ...o }); } };
   s.sendIn = sendIn;
   const norm = (e) => {
     const r = imageRect(cv);
@@ -1854,9 +1858,9 @@ function onFileChunk(buf, from) {
   tr.queue = tr.queue.then(() => invoke(tr.set ? 'fileset_write' : 'file_write_chunk', chunk, { headers: { 'x-id': String(tid) } }))
     .then(() => {
       tr.done += chunk.byteLength; updateProgress(tr);
-      // acknowledge every ~512 KB: the sender keeps at most WINDOW bytes in flight,
+      // acknowledge every ~128 KB: the sender keeps at most WINDOW bytes in flight,
       // so neither the relay nor this machine ever buffers a whole file in RAM
-      if (!tr.finished && tr.done - (tr.ackedSent ?? 0) >= 512 * 1024) { tr.ackedSent = tr.done; send({ t: 'file', to: tr.peer, op: 'ack', tid, done: tr.done }); }
+      if (!tr.finished && tr.done - (tr.ackedSent ?? 0) >= 128 * 1024) { tr.ackedSent = tr.done; send({ t: 'file', to: tr.peer, op: 'ack', tid, done: tr.done }); }
     })
     .catch(() => { if (!tr.finished) { tr.finished = true; transfers.delete(tid); discardIncoming(tr); setTransferState(tr, 'file_failed'); send({ t: 'file', to: tr.peer, op: 'cancel', tid }); } });
 }
@@ -1893,13 +1897,15 @@ async function finishIncoming(tr) {
   tr.queue = null;
 }
 
-const WINDOW = 4 * 1024 * 1024; // max un-acknowledged bytes in flight
+const WINDOW = 1024 * 1024;            // max un-acknowledged bytes in flight (a receiver acknowledges every 128 KB; older ones every 512 KB)
+const FILE_SOCKET_MAX = 128 * 1024;    // keep the shared socket short so mouse and keyboard pass quickly
 async function streamFile(tr) {
   setTransferState(tr, 'file_sending');
   tr.acked = 0;
   try {
     for (let off = 0; off < tr.size && !tr.cancelled; off += CHUNK) {
-      while ((S.ws?.bufferedAmount > 1_000_000 || off - tr.acked > WINDOW) && !tr.cancelled) { await sleep(8); }
+      while ((S.ws?.bufferedAmount > FILE_SOCKET_MAX || off - tr.acked > WINDOW) && !tr.cancelled) { await sleep(8); }
+      if (recentInput()) await sleep(20);   // the person is moving the mouse: leave room for it
       if (tr.cancelled || !S.sessions.has(tr.peer)) return;
       let data;
       if (tr.set) {   // the native side streams the copied files back-to-back
@@ -2351,7 +2357,8 @@ async function onClip(m) {
 // ---- clipboard images: host/viewer copy a picture -> BMP (native) -> PNG/JPEG <= 1.5 MB -> relay kind 4 -> DIB (native) ----
 const CLIP_IMG_MAX = 1_500_000;            // the relay caps a frame at 2 MB
 const CLIP_IMG_PIXELS = 12_000_000;        // keeps the DIB under the 48 MB native cap
-async function clipEncodeImage(bmp) {
+const CLIP_IMG_LEGACY = 400_000;           // to a peer without chunked transfer: one message, so keep it small
+async function clipEncodeImage(bmp, max = CLIP_IMG_MAX) {
   const bitmap = await createImageBitmap(new Blob([bmp], { type: 'image/bmp' }));
   try {
     let w = bitmap.width, h = bitmap.height;
@@ -2362,9 +2369,9 @@ async function clipEncodeImage(bmp) {
       g.fillStyle = '#fff'; g.fillRect(0, 0, w, h);          // a clipboard bitmap has no meaningful alpha
       g.drawImage(bitmap, 0, 0, w, h);
       let b = await cv.convertToBlob({ type: 'image/png' });
-      if (b.size <= CLIP_IMG_MAX) return b;
+      if (b.size <= max) return b;
       b = await cv.convertToBlob({ type: 'image/jpeg', quality: 0.85 });
-      if (b.size <= CLIP_IMG_MAX) return b;
+      if (b.size <= max) return b;
       w = Math.max(1, Math.round(w * 0.7)); h = Math.max(1, Math.round(h * 0.7));
     }
     return null;
@@ -2374,15 +2381,47 @@ async function clipSendImage() {
   const targets = clipTargets();
   if (!targets.length || S.linkDown || S.ws?.readyState !== WebSocket.OPEN) return;
   const bmp = await invoke('clip_get_image');
-  const blob = await clipEncodeImage(bmp);
-  if (!blob) return;
-  const body = new Uint8Array(await blob.arrayBuffer());
   for (const s of targets) {
+    const chunked = !!s.caps?.ci && !!window.ZLBulk;
+    const blob = await clipEncodeImage(bmp, chunked ? CLIP_IMG_MAX : CLIP_IMG_LEGACY);
+    if (!blob) continue;
+    const body = new Uint8Array(await blob.arrayBuffer());
+    if (S.sessions.get(s.id) !== s) continue;
+    if (chunked) { bulkSendBytes(s, body, 'clipimg'); continue; }
     const buf = new Uint8Array(5 + body.length);
     new DataView(buf.buffer).setUint32(0, s.id); buf[4] = 4;
     buf.set(body, 5);
     S.ws.send(buf);
   }
+}
+
+/* ---- big data in small acknowledged pieces (bulk.js), always over the relay socket ---- */
+const BULK_SOCKET_MAX = 64 * 1024;         // do not add to a socket that still holds more than this
+const INPUT_RECENT_MS = 120;
+const recentInput = () => Date.now() - S.lastInputAt < INPUT_RECENT_MS;
+function bulkSendBytes(s, bytes, kind) {
+  s.blobOut?.cancel(true);
+  const sender = new window.ZLBulk.Sender({
+    sendJson: (m) => send({ ...m, to: s.id }),
+    sendChunk: (msg) => sendBin(7, msg, s.id),
+    blocked: () => S.linkDown || S.ws?.readyState !== WebSocket.OPEN || S.ws.bufferedAmount > BULK_SOCKET_MAX,
+    recentInput,
+  }, newTid(), bytes, kind, () => { if (s.blobOut === sender) s.blobOut = null; });
+  s.blobOut = sender.done ? null : sender;
+  return sender;
+}
+function onBlobMsg(m) {
+  const s = S.sessions.get(m.from);
+  if (!s || !window.ZLBulk) return;
+  if (m.op === 'ack') { if (s.blobOut?.x === m.x) s.blobOut.onAck(m.got); return; }
+  if (m.op === 'cancel' && s.blobOut?.x === m.x) return s.blobOut.cancel(false);
+  s.blobIn ||= new window.ZLBulk.Receiver({
+    sendJson: (x) => send({ ...x, to: s.id }),
+    // same gate as a clipboard picture: sync on, control allowed, and the peer I currently share the clipboard with
+    accept: () => S.clipSync && s.perms.control && clipPeer()?.id === s.id,
+    deliver: (kind, bytes) => { if (kind === 'clipimg' && S.clipSync && clipPeer()?.id === s.id) imageToClipboard(new Blob([bytes]), false).catch(() => {}); },
+  }, { clipimg: CLIP_IMG_MAX });
+  s.blobIn.onMessage(m);
 }
 async function onClipImage(s, buf) {
   if (!S.clipSync || !s.perms.control || clipPeer()?.id !== s.id || buf.byteLength < 16 || buf.byteLength > CLIP_IMG_MAX + 8) return;

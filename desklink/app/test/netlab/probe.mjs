@@ -60,6 +60,9 @@ await V.ev(`(() => {
   if (${REFRESH}) setInterval(() => sendTo(s, { t: 'ctrl', op: 'refresh' }), ${REFRESH ? 1000 / REFRESH : 1000});
   setInterval(() => { seq++; __P.inSent.push([Date.now(), seq]); sendTo(s, { t: 'input', k: 'mm', x: seq / 1e6, y: 0.5 }); }, ${1000 / INPUT});
 })()`);
+// clipimg=<sec>: the viewer sends a 1.5 MB "copied picture" in pieces (bulk.js). The host's clipboard is never touched.
+if (opt.clipimg !== undefined) await H.ev(`(() => { S.clipSync = true; clipTargets = () => []; imageToClipboard = async (b) => { window.__got = b.size; window.__gotAt = Date.now(); return true; }; })()`);
+const CLIP = () => V.ev(`(() => { const s=[...S.sessions.values()][0]; const b = new Uint8Array(1500000); crypto.getRandomValues(b.subarray(0, 60000)); window.__clipAt = Date.now(); bulkSendBytes(s, b, 'clipimg'); return true; })()`);
 const BLOB = (x) => x.ev(`(() => { const s=[...S.sessions.values()][0]; const b = new Uint8Array(5 + 1500000); crypto.getRandomValues(b.subarray(5, 60000)); new DataView(b.buffer).setUint32(0, s.id); b[4] = 4; S.ws.send(b); return S.ws.bufferedAmount; })()`);
 
 const pct = (a, p) => (a.length ? a.slice().sort((x, y) => x - y)[Math.min(a.length - 1, Math.floor(a.length * p))] : 0);
@@ -75,6 +78,7 @@ for (let sec = 5; sec <= SECS; sec += 5) {
   if (N('minimize', -1) >= sec - 5 && N('minimize', -1) < sec) { hostWindow(6); console.log(`  -- host window minimized at ~${sec - 5}s`); }
   if (N('restore', -1) >= sec - 5 && N('restore', -1) < sec) { hostWindow(9); console.log(`  -- host window restored at ~${sec - 5}s`); }
   if (N('blobV', -1) >= sec - 5 && N('blobV', -1) < sec) console.log(`  -- viewer sent a 1.5 MB message, its socket buffer: ${Math.round(await BLOB(V) / 1024)} KB`);
+  if (N('clipimg', -1) >= sec - 5 && N('clipimg', -1) < sec) { await CLIP(); console.log('  -- viewer started a 1.5 MB chunked picture'); }
   if (N('blobH', -1) >= sec - 5 && N('blobH', -1) < sec) console.log(`  -- host sent a 1.5 MB message, its socket buffer: ${Math.round(await BLOB(H) / 1024)} KB`);
   await sleep(Math.max(0, 5000 - (Date.now() - t0)));
   const h = await H.ev(`(() => { const p = __P; const o = { sends: p.sends, prod: p.prod, bufMax: p.bufMax, inputs: p.inputs, sentBytes: p.sentBytes, ws: S.wsState, link: S.linkDown, route: [...S.sessions.values()][0]?.rtc?.state || 'relay', n: S.sessions.size }; p.sends = []; p.prod = 0; p.bufMax = 0; p.inputs = []; return o; })()`);
@@ -97,5 +101,6 @@ for (let sec = 5; sec <= SECS; sec += 5) {
   prevSent = h.sentBytes; worstGap = 0;
 }
 console.log(`TOTAL frames matched=${all.fl.length} lat p50=${pct(all.fl, .5)} p95=${pct(all.fl, .95)} max=${all.fl.length ? Math.max(...all.fl) : '-'} ms | inputs=${all.il.length} lat p50=${pct(all.il, .5)} p95=${pct(all.il, .95)} max=${all.il.length ? Math.max(...all.il) : '-'} ms | frames never arrived=${lostFrames} inputs never arrived=${lostInputs + inPending.size}`);
+if (opt.clipimg !== undefined) { const g = await H.ev('[window.__got ?? 0, window.__gotAt ?? 0]'); const st = await V.ev('window.__clipAt ?? 0'); console.log(`chunked picture: host got ${g[0]} bytes after ${g[1] ? ((g[1] - st) / 1000).toFixed(1) : '-'} s`); }
 await V.ev(`(() => { for (const id of [...S.sessions.keys()]) endSession(id, null); })()`);
 process.exit(0);

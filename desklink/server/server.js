@@ -18,7 +18,7 @@
 //   text frames   : JSON  { t: <type>, to: <id>, ... }   -> forwarded with `from`
 //   binary frames : [u32 BE peerId][u8 kind][payload]    -> peerId is rewritten
 //                   to the sender's id before forwarding
-//                   kind 1 = video frame (JPEG), 2 = file chunk, 3 = audio (Opus), 6 = voice chat (mic, Opus),
+//                   kind 1 = video frame (JPEG), 2 = file chunk, 3 = audio (Opus), 6 = voice chat (mic, Opus), 7 = piece of a big transfer,
 //                   4 = clipboard image, 5 = video frame (H.264, flags byte bit0 = key frame)
 //   rtc signaling : {t:'rtc', op:'offer'|'answer'|'ice'|'end', ...} is forwarded like any other
 //                   text message once the session is active (size + rate limited here). The
