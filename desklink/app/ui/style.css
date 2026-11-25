@@ -108,6 +108,7 @@ svg { width: 20px; height: 20px; flex: none; }
 .home { flex: 1; display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 20px; padding: 24px; align-content: start; overflow: auto; max-inline-size: 1100px; inline-size: 100%; margin-inline: auto; }
 .update-bar { grid-column: 1 / -1; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 18px; border-radius: var(--radius); background: var(--surface2); border: 1px solid var(--brand); font-weight: 600; }
 .update-bar[hidden] { display: none; }
+.app-foot { grid-column: 1 / -1; display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 10px; font-size: 13px; }
 .card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 24px; box-shadow: 0 1px 2px rgb(0 0 0 / .05); }
 .card h2 { margin: 0 0 18px; font-size: 18px; }
 .field { margin-block-end: 18px; }
@@ -190,6 +191,11 @@ textarea.input { resize: vertical; font: inherit; }
 .chat-log { list-style: none; margin: 0; padding: 0; flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; }
 .chat-log li { max-inline-size: 85%; padding: 7px 12px; border-radius: 14px; background: var(--surface2); user-select: text; overflow-wrap: anywhere; }
 .chat-log li.me { align-self: flex-end; background: var(--brand); color: var(--on-brand); }
+.chat-log li { display: flex; align-items: flex-start; gap: 8px; }
+.chat-log .msg { min-inline-size: 0; white-space: pre-wrap; }
+.chat-log .msg-copy { flex: none; display: inline-grid; place-items: center; inline-size: 26px; block-size: 26px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: inherit; opacity: .6; cursor: pointer; }
+.chat-log .msg-copy:hover, .chat-log .msg-copy:focus-visible { opacity: 1; background: rgb(127 127 127 / .22); }
+.chat-log .msg-copy svg { inline-size: 15px; block-size: 15px; }
 .chat-form { display: flex; gap: 8px; }
 .chat-form input { flex: 1; min-inline-size: 0; font: inherit; padding: 8px 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--surface); color: var(--text); }
 .pane-actions { display: flex; }

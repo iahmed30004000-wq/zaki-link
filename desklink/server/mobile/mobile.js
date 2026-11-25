@@ -703,8 +703,10 @@
     const li = document.createElement('li');
     if (mine) li.className = 'me';
     const b = document.createElement('b'); b.textContent = mine ? t('me') : who;
-    const p = document.createElement('span'); p.textContent = text;
-    li.append(b, p);
+    const p = document.createElement('span'); p.textContent = text; p.dir = 'auto';
+    const c = document.createElement('button'); c.type = 'button'; c.className = 'msg-copy'; c.textContent = '📋'; c.setAttribute('aria-label', t('copy'));
+    c.onclick = async () => { try { await navigator.clipboard.writeText(text); toast(t('copied')); } catch { toast(t('copy_failed'), true); } };
+    li.append(b, p, c);
     list.append(li);
     while (list.children.length > 300) list.firstChild.remove();
     list.scrollTop = list.scrollHeight;

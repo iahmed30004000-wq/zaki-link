@@ -92,3 +92,5 @@ button:disabled { opacity: .6; }
 .vask h2 { margin: 0 0 4px; font-size: 1rem; }
 .vask .row { display: flex; gap: 8px; }
 .vask .row button { flex: 1; }
+
+#chat-list .msg-copy { min-width: 34px; min-height: 34px; margin-inline-start: 6px; padding: 0; background: transparent; border-color: transparent; vertical-align: middle; opacity: .75; }

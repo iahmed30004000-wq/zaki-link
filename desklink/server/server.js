@@ -297,6 +297,8 @@ function connect(ws, m) {
   const host = online.get(to);
   if (!host) return sendJson(ws, { t: 'offline', to });
   const existing = findSession(ws.id, to);
+  // the target is already connected TO the caller: "replacing" it would silently cut that session
+  if (existing && existing.viewer !== ws.id) return sendJson(ws, { t: 'reject', from: to, reason: 'busy' });
   if (existing) endSession(existing, 'replaced', false);
   const pending = sessionsOf(ws.id).filter((s) => s.viewer === ws.id && !s.active);
   if (pending.length >= MAX_PENDING_PER_VIEWER) return sendJson(ws, { t: 'error', code: 'rate_limited' });

@@ -88,9 +88,16 @@ const S = {
   ice: [],                              // STUN/TURN list pushed by the relay in `registered` (default none)
   vdecOk: false, h264Sup: null, codecApplied: 0,
   deviceName: 'PC',
-  role: null,            // null | 'host' | 'viewer' (all sessions of a device have the same role)
-  sessions: new Map(),   // peer id -> session (see addSession)
-  active: null,          // viewer: peer id of the tab being shown
+  sessions: new Map(),   // peer id -> session (see addSession); every session has its OWN role, so this PC can be
+                         // shared with some devices and control others at the same time
+  active: null,          // the tab being shown: a viewer session's peer id, or HOST_TAB (this PC is shared)
+  // the role of the page on screen (UI only: logic that belongs to the sharing side must ask isHosting() / s.role)
+  get role() {
+    const tab = this.sessions.get(this.active);
+    if (tab?.role === 'viewer') return 'viewer';
+    const all = [...this.sessions.values()];
+    return all.some((s) => s.role === 'host') ? 'host' : all.length ? 'viewer' : null;
+  },
   view: 'home',          // 'home' | 'session'
   room: { chat: [], unread: 0 },   // host: one shared chat room with all viewers
   controller: null, controllerAt: 0, hostMonitor: 0,  // host: who may drive the real mouse/keyboard
@@ -106,7 +113,12 @@ const S = {
 if (!S.id || !S.key) { S.id = randomId(); S.key = hex(rand(16)); store.set('id', S.id); store.set('key', S.key); }
 if (!S.pw) { S.pw = randomPassword(); store.set('pw', S.pw); }
 
-const activeViewer = () => (S.role === 'viewer' ? S.sessions.get(S.active) ?? null : null);
+const HOST_TAB = 'host';
+const sessionsAs = (role) => [...S.sessions.values()].filter((s) => s.role === role);
+const hostSessions = () => sessionsAs('host');       // devices connected to this PC
+const viewerSessions = () => sessionsAs('viewer');   // devices this PC is connected to
+const isHosting = () => hostSessions().length > 0;
+const activeViewer = () => { const a = S.sessions.get(S.active); return a?.role === 'viewer' ? a : null; };
 const peerLabel = (s) => { const n = deviceName(s.id, s.name); return fmtId(s.id) + (n ? ` · ${n}` : ''); };
 
 /* ------------------------------------------------------------------ network */
@@ -165,7 +177,7 @@ function scheduleReconnect() {
   clearTimeout(S.reconnectTimer);
   const jitter = Math.random() * 300;
   S.reconnectTimer = setTimeout(connectWs, S.reconnectDelay + jitter);
-  S.reconnectDelay = Math.min(S.reconnectDelay * 1.6, S.role ? 3000 : 15000);
+  S.reconnectDelay = Math.min(S.reconnectDelay * 1.6, S.sessions.size ? 3000 : 15000);
 }
 function startPing() {
   clearInterval(S.pingTimer);
@@ -188,7 +200,7 @@ function onLinkDown() {
   S.linkDown = true;
   failLiveTransfers();
   for (const x of S.sessions.values()) closeDirect(x, false);   // signaling is gone: the next restore starts a fresh attempt
-  if (S.role === 'host') invoke('release_all_input').catch(() => {});
+  if (isHosting()) invoke('release_all_input').catch(() => {});
   renderLink();
   clearTimeout(S.downTimer);
   S.downTimer = setTimeout(() => endAll(t('err_conn_lost'), { notify: false, error: true }), 125000);
@@ -202,10 +214,10 @@ function onLinkRestored() {
   refreshStream();
 }
 function refreshStream() {
-  if (S.role === 'host') { invoke('release_all_input').catch(() => {}); invoke('request_frame').catch(() => {}); broadcastRoster(); for (const s of S.sessions.values()) sendDeskTo(s.id); }
-  else if (S.role === 'viewer') {
+  if (isHosting()) { invoke('release_all_input').catch(() => {}); invoke('request_frame').catch(() => {}); broadcastRoster(); for (const s of hostSessions()) sendDeskTo(s.id); }
+  if (viewerSessions().length) {
     applyCfgAll();
-    for (const s of S.sessions.values()) { sendTo(s, { t: 'ctrl', op: 'refresh' }); maybeStartDirect(s); }
+    for (const s of viewerSessions()) { sendTo(s, { t: 'ctrl', op: 'refresh' }); maybeStartDirect(s); }
   }
 }
 function onPeerState(m) {
@@ -214,7 +226,7 @@ function onPeerState(m) {
   const down = m.state === 'down';
   if (down === s.peerDown) return;
   s.peerDown = down;
-  if (S.role === 'host') { hostAudioSync(); applyHostCfg(); }
+  if (s.role === 'host') { hostAudioSync(); applyHostCfg(); }
   if (down) {
     failLiveTransfers(s.id);
     s.voice?.stop();   // a peer that reconnects starts with voice off: never leave our mic open towards nobody
@@ -222,7 +234,7 @@ function onPeerState(m) {
   }
   renderLink(); renderHostPeers();
   if (!down) {
-    if (S.role === 'host') { invoke('request_frame').catch(() => {}); broadcastRoster(); sendDeskTo(s.id); }
+    if (s.role === 'host') { invoke('request_frame').catch(() => {}); broadcastRoster(); sendDeskTo(s.id); }
     else { sendCfg(s, s.id === S.active && S.view === 'session' ? undefined : BACKGROUND_FPS); sendTo(s, { t: 'ctrl', op: 'refresh' }); }
   }
 }
@@ -264,8 +276,9 @@ function onText(m) {
     case 'hello': onHello(m); break;
     case 'roster': onRoster(m); break;
     case 'cursors': onCursors(m); break;
-    case 'input': { const s = S.sessions.get(m.from); if (S.role === 'host' && s) onRemoteInput(m, s); break; }
-    case 'ctrl': { const s = S.sessions.get(m.from); if (S.role === 'host' && s) onCtrl(m, s); break; }
+    // ONLY a device connected to this PC may drive it - never one this PC is viewing
+    case 'input': { const s = S.sessions.get(m.from); if (s?.role === 'host') onRemoteInput(m, s); break; }
+    case 'ctrl': { const s = S.sessions.get(m.from); if (s?.role === 'host') onCtrl(m, s); break; }
     case 'desk': onDesk(m); break;
     case 'rtc': onRtc(m); break;
     case 'caps': onCaps(m); break;
@@ -311,9 +324,10 @@ function startConnect(rawId, opts = {}) {
   if (!/^\d{9}$/.test(String(id))) return toast(t('err_invalid_id'), true);
   if (id === S.id) return toast(t('err_self'), true);
   if (!S.online) return toast(t('err_not_connected'), true);
-  if (S.role === 'host') return toast(t('busy_hosting'), true);
-  if (S.sessions.has(id)) { S.active = id; showView('session'); return; }   // already open: just show it
-  if (S.sessions.size >= MAX_VIEW_SESSIONS) return toast(t('err_max_sessions'), true);
+  const have = S.sessions.get(id);
+  if (have?.role === 'viewer') { S.active = id; showView('session'); return; }   // already open: just show it
+  if (have || S.hostPending.has(id)) return toast(t('err_reverse'), true);      // one session per pair of devices
+  if (viewerSessions().length >= MAX_VIEW_SESSIONS) return toast(t('err_max_sessions'), true);
   if (S.pending) return;
   // opts.pw: saved password of a contact -> no password dialog (quick connect)
   S.pending = { to: id, nonce: null, pw: opts.pw || null, pwUsed: false, save: false, savePw: false, typedPw: null,
@@ -398,6 +412,7 @@ function onAccepted(m) {
   S.active = s.id;
   showView('session');
   maybeStartDirect(s);
+  hostAudioSync();   // sharing sound while viewing too: our own playback must not leak into it
 }
 function onRejected(m) {
   const reasons = { bad_password: 'err_bad_password', busy: 'err_busy', locked: 'err_locked', denied: 'err_denied' };
@@ -413,7 +428,7 @@ function onRejected(m) {
 
 /* ------------------------------------------------------------------ host: incoming */
 function onIncoming(from) {
-  const busy = S.role === 'viewer' || S.pending || (S.role === 'host' && S.sessions.size >= MAX_VIEWERS && !S.sessions.has(from));
+  const busy = cannotShareWith(from);
   if (busy || Date.now() < S.lockUntil || !S.online) {
     send({ t: 'reject', to: from, reason: busy ? 'busy' : 'locked' });
     return;
@@ -427,6 +442,9 @@ function onIncoming(from) {
   S.hostPending.set(from, { nonce, timer, authed: false });
   send({ t: 'challenge', to: from, nonce });
 }
+// busy only with the same device the other way round (or one we are dialling right now), or when full
+const cannotShareWith = (from) => S.pending?.to === from || S.sessions.get(from)?.role === 'viewer'
+  || (hostSessions().length >= MAX_VIEWERS && S.sessions.get(from)?.role !== 'host');
 function dropHostPending(from, notify) {
   const p = S.hostPending.get(from);
   if (!p) return;
@@ -509,11 +527,11 @@ async function acceptIncoming(from, perms, secureMinutes = 60) {
   const wantSecure = !!(perms.control && perms.secure);
   perms = { control: !!perms.control, files: !!perms.files, secure: false };
   dropHostPending(from, false);
-  if (S.role === 'viewer' || S.sessions.size >= MAX_VIEWERS) return send({ t: 'reject', to: from, reason: 'busy' });
+  if (cannotShareWith(from)) return send({ t: 'reject', to: from, reason: 'busy' });
   let screens = [];
   try { screens = await invoke('list_monitors'); } catch (e) { console.error(e); }
-  if (S.role === 'viewer' || S.sessions.size >= MAX_VIEWERS) return send({ t: 'reject', to: from, reason: 'busy' }); // changed while we awaited
-  const first = S.sessions.size === 0;   // decided after the await: two quick accepts must not start capture twice
+  if (cannotShareWith(from)) return send({ t: 'reject', to: from, reason: 'busy' }); // changed while we awaited
+  const first = !isHosting();   // decided after the await: two quick accepts must not start capture twice
   const hs = addSession(from, 'host', { perms, screens, name: '' });
   hs.secureWanted = wantSecure;
   send({ t: 'accept', to: from, perms, screens, name: S.deviceName, caps: myCaps() });
@@ -530,7 +548,8 @@ async function acceptIncoming(from, perms, secureMinutes = 60) {
       await invoke('start_capture', { cfg: { monitor: primary, fps: q.fps, quality: q.quality, scale: q.scale, codec: S.codecApplied }, onFrame: ch });
     } catch (e) { console.error(e); toast(t('err_capture'), true); }
     invoke('keep_awake', { on: true }).catch(() => {}); // the host PC must not sleep mid-session
-    showView('session');
+    if (S.view === 'session' && activeViewer()) { toast(t('host_started')); renderSessions(); renderActive(); }   // do not yank the person away from the device they are working on
+    else { S.active = HOST_TAB; showView('session'); }
   } else {
     applyHostCfg();                                      // its caps are unknown until its hello: the codec stays as it is
     invoke('request_frame').catch(() => {});             // the newcomer needs a picture right away
@@ -547,15 +566,15 @@ function onSecureFrame(ab) { distributeFrame(ab, true); }
 function distributeFrame(ab, secureFrame) {
   // Frames are never queued: if the link is down or backed up the frame is dropped
   // (the stream catches up with the newest picture), so memory and lag stay bounded.
-  if (S.role !== 'host') { dropped = true; return; }
+  if (!isHosting()) { dropped = true; return; }
   if (secureFrame && !S.secureDesk) return;              // the helper's picture only counts while the secure desktop is up
   if (!(ab instanceof ArrayBuffer)) ab = new Uint8Array(ab).buffer;
   const head = new Uint8Array(ab, 0, Math.min(6, ab.byteLength));
   const kind = head[4];                                  // Rust pre-fills it: 1 = JPEG, 5 = H.264
   const key = kind !== 5 || (head[5] & 1) === 1;         // JPEG frames are all "key frames"
-  const relayOk = !S.linkDown && S.ws?.readyState === WebSocket.OPEN && S.ws.bufferedAmount <= 1_000_000 * Math.max(1, S.sessions.size);
+  const relayOk = !S.linkDown && S.ws?.readyState === WebSocket.OPEN && S.ws.bufferedAmount <= 1_000_000 * Math.max(1, hostSessions().length);
   const direct = [], viaRelay = [];
-  const targets = SecureGate.frameRecipients([...S.sessions.values()], secureFrame);   // lock screen / UAC pixels: grant holders only
+  const targets = SecureGate.frameRecipients(hostSessions(), secureFrame);   // lock screen / UAC pixels: grant holders only
   for (const s of targets) {
     if (s.peerDown || (kind === 5 && !s.caps?.h264)) continue;
     // after any drop an H.264 viewer cannot use P-frames until the next IDR: skip them (and ask for one)
@@ -579,7 +598,7 @@ function distributeFrame(ab, secureFrame) {
   });
 }
 setInterval(() => {
-  if (dropped && S.role === 'host' && !S.linkDown && S.ws?.bufferedAmount < 200_000) { dropped = false; invoke('request_frame'); }
+  if (dropped && isHosting() && !S.linkDown && S.ws?.bufferedAmount < 200_000) { dropped = false; invoke('request_frame'); }
 }, 300);
 
 /* host: remote input, with one "driver" at a time */
@@ -776,8 +795,8 @@ function onDesk(m) {
 // one capture serves everybody: use the best settings any viewer asked for
 // H.264 only when the host turned it on, this PC can encode it, and EVERY live viewer can decode it.
 function hostCodec() {
-  if (!S.h264 || S.h264Sup !== true || S.role !== 'host') return 0;
-  const live = [...S.sessions.values()].filter((x) => !x.peerDown);
+  if (!S.h264 || S.h264Sup !== true || !isHosting()) return 0;
+  const live = hostSessions().filter((x) => !x.peerDown);
   // a viewer whose hello has not arrived yet has unknown caps (null, not "no H.264"): change nothing
   // until it says what it can decode, so a joiner never makes the existing H.264 viewers rebuild the encoder
   if (live.some((x) => !x.caps)) return S.codecApplied;
@@ -788,9 +807,10 @@ async function probeH264() {
   return S.h264Sup;
 }
 function applyHostCfg() {
+  if (!isHosting()) return;
   const codec = hostCodec();
   let fps = 1, quality = 10, scale = 0.25, any = false;
-  for (const x of S.sessions.values()) {
+  for (const x of hostSessions()) {
     if (!x.cfg) continue;
     any = true;
     fps = Math.max(fps, x.cfg.fps); quality = Math.max(quality, x.cfg.quality); scale = Math.max(scale, x.cfg.scale);
@@ -809,7 +829,7 @@ function applyHostCfg() {
 /* host <-> viewers: who is here, where everybody points */
 function onHello(m) {
   const s = S.sessions.get(m.from);
-  if (!s || S.role !== 'host') return;
+  if (s?.role !== 'host') return;
   s.name = String(m.name ?? '').slice(0, 60);
   setCaps(s, m.caps);
   renderHostPeers(); renderSessionBar(); broadcastRoster();
@@ -818,9 +838,9 @@ function onHello(m) {
   if (S.codecApplied === 1 && s.caps.h264) { s.needKey = true; invoke('request_frame').catch(() => {}); }
 }
 function broadcastRoster() {
-  if (S.role !== 'host') return;
-  const list = [...S.sessions.values()].map((s) => ({ id: s.id, name: s.name, color: s.color }));
-  for (const s of S.sessions.values()) send({ t: 'roster', to: s.id, list });
+  const shared = hostSessions();
+  const list = shared.map((s) => ({ id: s.id, name: s.name, color: s.color }));
+  for (const s of shared) send({ t: 'roster', to: s.id, list });
 }
 function onRoster(m) {
   const s = S.sessions.get(m.from);
@@ -830,19 +850,20 @@ function onRoster(m) {
 }
 let cursorTimer = null;
 function scheduleCursors() {
-  if (cursorTimer || S.sessions.size < 2) return;
+  if (cursorTimer || hostSessions().length < 2) return;
   cursorTimer = setTimeout(() => { cursorTimer = null; broadcastCursors(); }, 80);
 }
 function broadcastCursors() {
-  if (S.role !== 'host' || S.sessions.size < 2) return;
-  const withCursor = [...S.sessions.values()].filter((x) => x.cursor && !x.peerDown);
-  for (const s of S.sessions.values()) {
+  const shared = hostSessions();
+  if (shared.length < 2) return;
+  const withCursor = shared.filter((x) => x.cursor && !x.peerDown);
+  for (const s of shared) {
     const others = withCursor.filter((o) => o.id !== s.id).map((o) => ({ id: o.id, x: o.cursor.x, y: o.cursor.y }));
     sendTo(s, { t: 'cursors', ctl: S.controller, list: others });
   }
 }
 setInterval(() => { // the driver went idle: free the mouse
-  if (S.role === 'host' && S.controller !== null && Date.now() - S.controllerAt > CONTROL_IDLE_MS * 2) {
+  if (isHosting() && S.controller !== null && Date.now() - S.controllerAt > CONTROL_IDLE_MS * 2) {
     S.controller = null; renderHostPeers(); scheduleCursors();
   }
 }, 700);
@@ -937,7 +958,7 @@ function onCaps(m) {
   if (!s.caps.rtc) closeDirect(s, false);
   else if (!s.rtc) maybeStartDirect(s);
   else if (!hadRtc) s.rtc.retryNow();   // the peer just enabled direct: an exhausted viewer starts over now instead of waiting out its cool-down
-  if (S.role === 'host') applyHostCfg();
+  if (s.role === 'host') applyHostCfg();
 }
 window.addEventListener('online', () => { for (const s of S.sessions.values()) s.rtc?.retryNow(); });   // a different network may allow what the last one did not
 function broadcastCaps() {
@@ -947,8 +968,8 @@ function broadcastCaps() {
 function onPeerCtl(s, m) {
   if (S.sessions.get(s.id) !== s || !m || typeof m.t !== 'string') return;
   m.from = s.id;
-  if (m.t === 'input') { if (S.role === 'host') onRemoteInput(m, s); }
-  else if (m.t === 'ctrl') { if (S.role === 'host') onCtrl(m, s); }
+  if (m.t === 'input') { if (s.role === 'host') onRemoteInput(m, s); }
+  else if (m.t === 'ctrl') { if (s.role === 'host') onCtrl(m, s); }
   else if (m.t === 'cursors') onCursors(m);
 }
 // a media frame that came over the direct channel: video/audio for a viewer only (files and clipboard stay on the relay)
@@ -964,7 +985,7 @@ function onRouteChange(s, st, prev) {
   // only a real flip of a live session counts: not the teardown of one that is being closed / dropped
   if (!s.rtcClosing && !s.peerDown && (st === 'direct') !== (prev === 'direct')) {
     // the path changed under the stream: the picture must restart cleanly...
-    if (S.role === 'host') {
+    if (s.role === 'host') {
       s.needKey = true;
       // ...and what THIS viewer holds must not stay held. Windows has one keyboard/pointer shared by every viewer,
       // so nothing is released unless this session is the one driving it right now.
@@ -1000,7 +1021,6 @@ function addSession(id, role, init) {
     s.capsTimer = setTimeout(() => { s.capsTimer = null; if (!s.caps && S.sessions.get(id) === s) { s.caps = normCaps(null); applyHostCfg(); } }, 5000);
   }
   S.sessions.set(id, s);
-  S.role = role;
   return s;
 }
 function disposeSession(s) {
@@ -1030,29 +1050,43 @@ function endSession(id, msg, { notify = true, error = false } = {}) {
   disposeSession(s);
   S.sessions.delete(id);
   voiceSync();
-  if (s.role === 'host') { hostAudioSync(); syncSecureArm(); }
-  if (S.controller === id) { S.controller = null; if (S.role === 'host') invoke('release_all_input').catch(() => {}); }
-  if (S.sessions.size === 0) {
-    const wasHost = s.role === 'host';
-    clearTimeout(S.downTimer); S.linkDown = false;
-    S.role = null; S.active = null; S.controller = null; S.lastDriver = null; S.cfgApplied = false; S.codecApplied = 0;
+  const wasHost = s.role === 'host';
+  hostAudioSync();
+  if (wasHost) syncSecureArm();
+  if (S.controller === id) { S.controller = null; if (wasHost) invoke('release_all_input').catch(() => {}); }
+  if (S.lastDriver === id) S.lastDriver = null;
+  if (wasHost && !isHosting()) {   // the sharing is over (viewing other devices may well go on)
+    S.controller = null; S.lastDriver = null; S.cfgApplied = false; S.codecApplied = 0;
     S.room = { chat: [], unread: 0 };
-    if (wasHost) { invoke('stop_capture').catch(() => {}); invoke('keep_awake', { on: false }).catch(() => {}); }
+    invoke('stop_capture').catch(() => {}); invoke('keep_awake', { on: false }).catch(() => {});
+    if (S.rotate && !S.unattended) newPassword();
+  }
+  if (S.sessions.size === 0) {
+    clearTimeout(S.downTimer); S.linkDown = false; S.active = null;
     appWindow.setFullscreen(false).catch(() => {});
     $('#chat-log').replaceChildren(); $('#transfers').replaceChildren();
     showView('home');
-    if (wasHost && S.rotate && !S.unattended) newPassword();
+    setTimeout(checkUpdate, 5000);   // the sessions are over: a good moment to look for an update
   } else {
-    if (S.active === id) S.active = [...S.sessions.keys()].pop();
-    if (S.role === 'host') { broadcastRoster(); scheduleCursors(); applyHostCfg(); }
+    // the tab on screen is gone: move to the nearest one of the same kind, else to whatever is left
+    if (S.active === id || (S.active === HOST_TAB && !isHosting())) {
+      const other = viewerSessions().at(-1)?.id ?? null;
+      S.active = isHosting() && (wasHost || other === null) ? HOST_TAB : other;
+    }
+    if (isHosting()) { broadcastRoster(); scheduleCursors(); applyHostCfg(); }
     renderSessions(); renderActive();
-    if (S.role === 'viewer') applyCfgAll();
+    if (viewerSessions().length) applyCfgAll();
   }
   if (msg) toast(msg, error);
 }
 function endAll(msg, opts = {}) {
   let first = true;
   for (const id of [...S.sessions.keys()]) { endSession(id, first ? msg : null, opts); first = false; }
+}
+// stop sharing this PC; the devices this PC is viewing stay connected
+function endHosting(msg) {
+  let first = true;
+  for (const s of hostSessions()) { endSession(s.id, first ? msg : null); first = false; }
 }
 function onBye(m) {
   if (S.pending && m.from === S.pending.to) return failPending(t('err_rejected'));
@@ -1069,7 +1103,7 @@ function showView(v) {
   $('#home').hidden = v !== 'home';
   $('#session').hidden = v !== 'session';
   renderSessions(); renderActive();
-  if (S.role === 'viewer') applyCfgAll();
+  if (viewerSessions().length) applyCfgAll();
   if (v === 'session') activeViewer()?.canvas?.focus();
 }
 function tabButton(label, selected, onSelect, onClose) {
@@ -1094,13 +1128,13 @@ function renderSessions() {
   bar.hidden = S.sessions.size === 0;
   if (bar.hidden) { bar.replaceChildren(); return; }
   const items = [tabButton(t('tab_home'), S.view === 'home', () => showView('home'))];
-  if (S.role === 'viewer') {
-    for (const s of S.sessions.values()) {
-      items.push(tabButton(deviceName(s.id, s.name) || fmtId(s.id),S.view === 'session' && s.id === S.active,
-        () => { S.active = s.id; showView('session'); }, () => endSession(s.id, t('ended'))));
-    }
-  } else {
-    items.push(tabButton(t('host_tab', { n: S.sessions.size }), S.view === 'session', () => showView('session')));
+  if (isHosting()) {
+    items.push(tabButton(t('host_tab', { n: hostSessions().length }), S.view === 'session' && S.role === 'host',
+      () => { S.active = HOST_TAB; showView('session'); }));
+  }
+  for (const s of viewerSessions()) {
+    items.push(tabButton(deviceName(s.id, s.name) || fmtId(s.id), S.view === 'session' && s.id === S.active,
+      () => { S.active = s.id; showView('session'); }, () => endSession(s.id, t('ended'))));
   }
   bar.replaceChildren(...items);
 }
@@ -1131,7 +1165,7 @@ function renderActive() {
   $('#btn-sound').hidden = !a || !audioSupported();
   $('#btn-sound').setAttribute('aria-pressed', String(!!a?.audioOn));
   renderVoice();
-  $('#btn-sendfile').disabled = viewer ? !a?.perms.files : ![...S.sessions.values()].some((s) => s.perms.files);
+  $('#btn-sendfile').disabled = viewer ? !a?.perms.files : !hostSessions().some((s) => s.perms.files);
   if (a) {
     const sel = $('#monitor');
     sel.replaceChildren(...a.screens.map((s, i) => new Option(`${i + 1}: ${s.width}×${s.height}${s.primary ? ' ★' : ''}`, i)));
@@ -1157,15 +1191,14 @@ function renderSessionBar() {
   const badge = $('#role-badge');
   badge.textContent = t(viewer ? 'role_viewer' : 'role_host');
   badge.classList.toggle('host', !viewer);
-  $('#peer-label').textContent = viewer ? (a ? peerLabel(a) : '') : t('host_count', { n: S.sessions.size });
+  $('#peer-label').textContent = viewer ? (a ? peerLabel(a) : '') : t('host_count', { n: hostSessions().length });
   $('#perm-note').textContent = viewer && a ? (!a.perms.control ? t('view_only_note') : renderCtl(a)) : '';
   $('#host-msg').textContent = t('host_msg_multi');
   $('#host-title').textContent = t('viewers_now');
 }
 function renderHostPeers() {
   const ul = $('#host-peers');
-  if (S.role !== 'host') { ul.replaceChildren(); return; }
-  ul.replaceChildren(...[...S.sessions.values()].map((s) => {
+  ul.replaceChildren(...hostSessions().map((s) => {
     const li = document.createElement('li');
     const dot = document.createElement('i'); dot.className = 'dot'; dot.style.background = s.color;
     const nm = document.createElement('span'); nm.className = 'who'; nm.dir = 'ltr'; nm.textContent = peerLabel(s);
@@ -1256,7 +1289,7 @@ $('#monitor').addEventListener('change', () => { const a = activeViewer(); if (!
 
 function wireCanvas(s) {
   const cv = s.canvas;
-  const can = () => S.role === 'viewer' && s.perms.control && !s.viewonly;
+  const can = () => s.perms.control && !s.viewonly;
   const sendIn = (o) => { if (can()) sendTo(s, { t: 'input', ...o }); };
   s.sendIn = sendIn;
   const norm = (e) => {
@@ -1332,7 +1365,15 @@ $('#viewonly').addEventListener('change', () => {
 const chatOwner = () => (S.role === 'host' ? S.room : activeViewer());
 function chatItem(c) {
   const li = document.createElement('li');
-  li.textContent = c.who ? `${c.who}: ${c.text}` : c.text;
+  const msg = document.createElement('span'); msg.className = 'msg'; msg.dir = 'auto';
+  msg.textContent = c.who ? `${c.who}: ${c.text}` : c.text;
+  const copy = document.createElement('button');
+  copy.type = 'button'; copy.className = 'msg-copy'; copy.title = t('copy'); copy.setAttribute('aria-label', t('copy'));
+  copy.innerHTML = '<svg aria-hidden="true"><use href="#i-copy"/></svg>';
+  copy.onclick = async () => {   // the message text only, without the sender's name
+    try { await navigator.clipboard.writeText(c.text); toast(t('copied')); } catch { toast(t('copy_fail'), true); }
+  };
+  li.append(msg, copy);
   if (c.mine) li.className = 'me';
   return li;
 }
@@ -1368,10 +1409,10 @@ function onChat(m) {
   const s = S.sessions.get(m.from);
   if (!s) return;
   const text = String(m.text ?? '').slice(0, 2000);
-  if (S.role === 'viewer') return addChatTo(s, text, false, m.who ? String(m.who).slice(0, 40) : '');
+  if (s.role === 'viewer') return addChatTo(s, text, false, m.who ? String(m.who).slice(0, 40) : '');
   const who = s.name || fmtId(s.id);
   addChatTo(S.room, text, false, who);
-  for (const o of S.sessions.values()) if (o.id !== s.id) send({ t: 'chat', to: o.id, text, who });
+  for (const o of hostSessions()) if (o.id !== s.id) send({ t: 'chat', to: o.id, text, who });
 }
 $('#chat-form').addEventListener('submit', (e) => {
   e.preventDefault();
@@ -1383,7 +1424,7 @@ $('#chat-form').addEventListener('submit', (e) => {
     send({ t: 'chat', to: a.id, text });
     addChatTo(a, text, true);
   } else {
-    for (const s of S.sessions.values()) send({ t: 'chat', to: s.id, text, who: S.deviceName });
+    for (const s of hostSessions()) send({ t: 'chat', to: s.id, text, who: S.deviceName });
     addChatTo(S.room, text, true);
   }
   input.value = '';
@@ -1414,7 +1455,7 @@ function transferItem(tr) {
   li.dataset.peer = String(tr.peer);
   li.innerHTML = '<div class="name"></div><progress max="100" value="0"></progress><div class="row"><span class="st"></span><span class="act"></span></div>';
   const s = S.sessions.get(tr.peer);
-  const who = S.role === 'host' && s ? ` · ${s.name || fmtId(s.id)}` : '';
+  const who = s?.role === 'host' ? ` · ${s.name || fmtId(s.id)}` : '';
   li.querySelector('.name').textContent = `${tr.name} (${fmtSize(tr.size)})${who}`;
   if (tr.preview) {   // an incoming copied-files offer: what is in it, and a warning if it can run programs
     const names = document.createElement('div');
@@ -1436,11 +1477,12 @@ function transferItem(tr) {
   tr.li = li;
   applyTransferFilter();
 }
-function applyTransferFilter() { // a viewer only sees the transfers of the tab it is looking at
-  for (const li of $('#transfers').children) li.hidden = S.role === 'viewer' && li.dataset.peer !== String(S.active);
+function applyTransferFilter() { // a viewer tab shows its own transfers; the sharing tab shows those of the connected devices
+  const viewer = S.role === 'viewer';
+  for (const li of $('#transfers').children) li.hidden = viewer ? li.dataset.peer !== String(S.active) : S.sessions.get(Number(li.dataset.peer))?.role === 'viewer';
 }
 function setTransferState(tr, stateKey, extra) {
-  tr.state = stateKey;
+  tr.state = stateKey; tr.extra = extra;
   const li = tr.li;
   li.querySelector('.st').textContent = t(stateKey);
   li.querySelector('progress').value = tr.size ? Math.min(100, (tr.done / tr.size) * 100) : 100;
@@ -1455,13 +1497,14 @@ function setTransferState(tr, stateKey, extra) {
   } else if (extra?.path) {
     mk(t('file_show'), () => invoke('reveal_download', { path: extra.path }).catch(() => {}));
   }
+  if (tr.image && !extra?.offer) mk(t('image_copy'), () => copyTransferImage(tr));
 }
 function updateProgress(tr) { tr.li.querySelector('progress').value = tr.size ? (tr.done / tr.size) * 100 : 100; }
 
 function offerFiles(fileList) {
   if (!S.role) return;
   // viewer: to the tab on screen; host: to every viewer that may receive files
-  const targets = S.role === 'viewer' ? [activeViewer()].filter(Boolean) : [...S.sessions.values()];
+  const targets = S.role === 'viewer' ? [activeViewer()].filter(Boolean) : hostSessions();
   const allowed = targets.filter((s) => s.perms.files);
   if (!allowed.length) { toast(t('files_disabled'), true); return; }
   showSide(true); selectTab('files');
@@ -1469,6 +1512,7 @@ function offerFiles(fileList) {
     if (file.size > MAX_FILE) { toast(`${file.name}: ${t('file_too_big')}`, true); continue; }
     for (const s of allowed) {
       const tr = { tid: newTid(), peer: s.id, dir: 'out', name: file.name, size: file.size, done: 0, file, cancelled: false };
+      if (IMAGE_NAME.test(file.name) && file.size <= IMG_KEEP_BYTES) tr.image = file;   // a reference to the file on disk, not a copy
       transfers.set(tr.tid, tr);
       transferItem(tr);
       setTransferState(tr, 'file_waiting');
@@ -1621,6 +1665,7 @@ async function acceptFile(tr) {
     return;
   }
   tr.accepted = true;
+  if (!tr.set && IMAGE_NAME.test(tr.name) && tr.size <= IMG_KEEP_BYTES) tr.parts = [];
   setTransferState(tr, 'file_receiving');
   send(tr.set ? { t: 'file', to: tr.peer, op: 'accept', tid: tr.tid, set: 2 } : { t: 'file', to: tr.peer, op: 'accept', tid: tr.tid });
 }
@@ -1634,6 +1679,7 @@ function onFileChunk(buf, from) {
   const tr = transfers.get(tid);
   if (!tr || tr.peer !== from || tr.dir !== 'in' || !tr.accepted || tr.finished) return;
   const chunk = new Uint8Array(buf, 9);
+  tr.parts?.push(chunk.slice());
   tr.queue = tr.queue.then(() => invoke(tr.set ? 'fileset_write' : 'file_write_chunk', chunk, { headers: { 'x-id': String(tid) } }))
     .then(() => {
       tr.done += chunk.byteLength; updateProgress(tr);
@@ -1671,8 +1717,8 @@ async function finishIncoming(tr) {
   transfers.delete(tr.tid);
   if (tr.set) { await finishSet(tr); tr.queue = null; return; }
   const path = await invoke('file_close', { id: tr.tid, complete: tr.done === tr.size });
-  if (path) { tr.done = tr.size; setTransferState(tr, 'file_saved', { path }); toast(`${tr.name}: ${t('file_saved')}`); }
-  else setTransferState(tr, 'file_failed');
+  if (path) { tr.done = tr.size; if (tr.parts) keepReceivedImage(tr); setTransferState(tr, 'file_saved', { path }); toast(`${tr.name}: ${t('file_saved')}`); }
+  else { tr.parts = null; setTransferState(tr, 'file_failed'); }
   tr.queue = null;
 }
 
@@ -1722,7 +1768,7 @@ function cancelTransfer(tr, notify) {
   if (tr.dir === 'out' && tr.set) invoke('fileset_release', { id: tr.tid }).catch(() => {});
   setTransferState(tr, 'file_canceled');
   transfers.delete(tr.tid);
-  tr.file = null; tr.queue = null; tr.items = null;
+  tr.file = null; tr.queue = null; tr.items = null; tr.parts = null;
 }
 // A dropped link may have lost chunks: unfinished transfers are failed (and partial files removed).
 // With a peer id only that peer's transfers are failed (its session ended or its link dropped).
@@ -1894,8 +1940,8 @@ for (const b of document.querySelectorAll('[data-copy]')) {
 }
 // viewer: closes the tab on screen; host: ends the sharing for everybody
 $('#btn-end').addEventListener('click', () => {
-  if (S.role === 'host') endAll(t('ended'));
-  else if (S.active !== null) endSession(S.active, t('ended'));
+  if (S.role === 'host') endHosting(t('ended'));
+  else { const a = activeViewer(); if (a) endSession(a.id, t('ended')); }
 });
 let full = false;
 $('#btn-full').addEventListener('click', async () => { full = !full; try { await appWindow.setFullscreen(full); } catch { full = !full; } $('#btn-full').setAttribute('aria-pressed', String(full)); });
@@ -1910,7 +1956,7 @@ function applyExperimental(direct, h264) {
     broadcastCaps();
     if (direct) for (const s of S.sessions.values()) maybeStartDirect(s);
   }
-  if (hChanged && S.role === 'host') { if (h264) probeH264().then(() => applyHostCfg()); else applyHostCfg(); }
+  if (hChanged && isHosting()) { if (h264) probeH264().then(() => applyHostCfg()); else applyHostCfg(); }
 }
 
 let lowMemInitial = false;
@@ -1921,6 +1967,7 @@ $('#btn-settings').addEventListener('click', async () => {
   try { $('#app-version').textContent = 'Zaki Link v' + await window.__TAURI__.app.getVersion(); } catch { /* ignore */ }
   $('#set-rotate').checked = S.rotate; $('#set-unattended').checked = S.unattended; $('#set-clip').checked = S.clipSync;
   $('#set-clipfiles').checked = S.clipFiles;
+  $('#set-autoupdate').checked = upd.auto;
   $('#set-direct').checked = S.direct; $('#set-h264').checked = S.h264;
   $('#set-direct').disabled = !rtcSupported();
   // H.264 needs an encoder on this PC (Windows N without the Media Feature Pack has none) and, to watch it, WebCodecs H.264
@@ -1944,6 +1991,8 @@ $('#dlg-settings').addEventListener('close', () => {
   S.unattended = $('#set-unattended').checked; store.set('unattended', S.unattended);
   S.clipSync = $('#set-clip').checked; store.set('clipsync', S.clipSync);
   S.clipFiles = $('#set-clipfiles').checked; store.set('clipfiles', S.clipFiles);
+  upd.auto = $('#set-autoupdate').checked; store.set('autoupdate', upd.auto);
+  if (!upd.auto) { clearTimeout(upd.timer); upd.timer = null; }
   applyExperimental($('#set-direct').checked, $('#set-h264').checked);
   if (changed) {
     if (S.sessions.size) endAll(t('ended'));
@@ -2028,15 +2077,22 @@ const CLIP_MAX = 200000;
 const clip = { seq: 0, live: false, busy: false, last: '' };   // last = the text most recently sent or received (breaks echo loops)
 // Windows has one clipboard: on a host only the viewer that is driving (or the sole viewer)
 // shares it, so a viewer that merely watches can neither read what the host copies nor overwrite it.
+const CLIP_DRIVER_MS = 10_000;
+function hostClipPeer() {
+  const live = (id) => { const x = S.sessions.get(id); return x && x.role === 'host' && x.perms.control && !x.peerDown ? x : null; };
+  const shared = hostSessions();
+  return (S.controller !== null && live(S.controller)) || (S.lastDriver != null && live(S.lastDriver))
+    || (shared.length === 1 ? live(shared[0].id) : null) || null;
+}
+// When this PC is shared AND controlling another one, there is still a single clipboard and a single peer for it:
+// whoever drove this PC in the last seconds, otherwise the device on screen.
 function clipPeer() {
-  if (S.role === 'host') {
-    const live = (id) => { const x = S.sessions.get(id); return x && x.perms.control && !x.peerDown ? x : null; };
-    const pick = (S.controller !== null && live(S.controller)) || (S.lastDriver != null && live(S.lastDriver))
-      || (S.sessions.size === 1 ? live([...S.sessions.keys()][0]) : null);
-    return pick || null;
-  }
   const a = activeViewer();
-  return a && S.view === 'session' && a.perms.control && !a.peerDown ? a : null;
+  const viewing = a && S.view === 'session' && a.perms.control && !a.peerDown ? a : null;
+  if (!isHosting()) return viewing;
+  const driver = hostClipPeer();
+  if (!viewerSessions().length) return driver;
+  return (driver && driver.id === S.lastDriver && Date.now() - S.controllerAt < CLIP_DRIVER_MS ? driver : null) || viewing || driver;
 }
 function clipTargets() { const p = clipPeer(); return p ? [p] : []; }
 async function clipTick() {
@@ -2159,14 +2215,19 @@ async function clipSendImage() {
 }
 async function onClipImage(s, buf) {
   if (!S.clipSync || !s.perms.control || clipPeer()?.id !== s.id || buf.byteLength < 16 || buf.byteLength > CLIP_IMG_MAX + 8) return;
-  const bitmap = await createImageBitmap(new Blob([new Uint8Array(buf, 5)]));
+  await imageToClipboard(new Blob([new Uint8Array(buf, 5)]), false);
+}
+// a PNG/JPEG/... blob -> this PC's clipboard as a bitmap. `shrink`: scale a huge picture down instead of refusing it
+async function imageToClipboard(blob, shrink) {
+  const bitmap = await createImageBitmap(blob);
   try {
-    const w = bitmap.width, h = bitmap.height;
-    if (!w || !h || w * h > CLIP_IMG_PIXELS) return;
+    let w = bitmap.width, h = bitmap.height;
+    if (shrink) while (w * h > CLIP_IMG_PIXELS) { w = Math.round(w * 0.8); h = Math.round(h * 0.8); }
+    if (!w || !h || w * h > CLIP_IMG_PIXELS) return false;
     const cv = new OffscreenCanvas(w, h);
     const g = cv.getContext('2d', { willReadFrequently: true });
     g.fillStyle = '#fff'; g.fillRect(0, 0, w, h);
-    g.drawImage(bitmap, 0, 0);
+    g.drawImage(bitmap, 0, 0, w, h);
     const px = g.getImageData(0, 0, w, h).data;
     const dib = new Uint8Array(40 + w * h * 4);
     const dv = new DataView(dib.buffer);
@@ -2177,8 +2238,28 @@ async function onClipImage(s, buf) {
       for (let x = 0; x < w; x++, o += 4, i += 4) { dib[o] = px[i + 2]; dib[o + 1] = px[i + 1]; dib[o + 2] = px[i]; dib[o + 3] = 255; }
     }
     clip.last = '';
-    clip.seq = await invoke('clip_set_image', dib);
+    clip.seq = await invoke('clip_set_image', dib);   // noted as ours: the clipboard sync does not send it back
+    return true;
   } finally { bitmap.close(); }
+}
+
+/* ---- «copy image» on a picture that was sent or received as a file ---- */
+const IMAGE_NAME = /\.(png|jpe?g|gif|bmp|webp)$/i;
+const IMG_KEEP_BYTES = 25 * 1024 * 1024, IMG_KEEP_COUNT = 6;   // bounded: only the latest few received pictures stay in memory
+const receivedImages = [];
+function keepReceivedImage(tr) {
+  tr.image = new Blob(tr.parts); tr.parts = null;
+  receivedImages.push(tr);
+  while (receivedImages.length > IMG_KEEP_COUNT) {
+    const old = receivedImages.shift();
+    old.image = null;
+    setTransferState(old, old.state, old.extra);   // its copy button goes away with the bytes
+  }
+}
+async function copyTransferImage(tr) {
+  let ok = false;
+  try { ok = !!tr.image && await imageToClipboard(tr.image, true); } catch { ok = false; }
+  toast(t(ok ? 'image_copied' : 'copy_fail'), !ok);
 }
 
 /* ------------------------------------------------------------------ audio */
@@ -2195,10 +2276,10 @@ function stopHostAudio() {
 }
 async function hostAudioSync() {
   if (AUDIO.busy) { AUDIO.again = true; return; }
-  const want = S.role === 'host' && audioSupported() && [...S.sessions.values()].some((s) => s.audio && !s.peerDown);
+  const want = audioSupported() && hostSessions().some((s) => s.audio && !s.peerDown);
   // while a voice chat is open the capture must leave this app's own sound out, or the other side would hear
   // their own voice come back inside the PC's audio: that needs a restart of the capture when it changes
-  const excl = want && voiceLive();
+  const excl = want && (voiceLive() || viewerSessions().length > 0);   // ...nor may another device's sound that we are playing
   if (want === AUDIO.on && (!want || excl === AUDIO.excl)) return;
   AUDIO.busy = true;
   try {
@@ -2210,7 +2291,7 @@ async function hostAudioSync() {
       ch.onmessage = (ab) => encodePcm(enc, ab);
       const isolated = await invoke('audio_start', { onPcm: ch, excludeSelf: excl });
       AUDIO.enc = enc; AUDIO.on = true; AUDIO.ts = 0; AUDIO.excl = excl;
-      if (excl && isolated === false) voiceHeadphonesNote();
+      if (excl && voiceLive() && isolated === false) voiceHeadphonesNote();
     } else stopHostAudio();
   } catch {
     stopHostAudio();
@@ -2336,7 +2417,7 @@ function voiceHeadphonesNote() { if (!VOICE.noteShown) { VOICE.noteShown = true;
 // open or close the microphone and the capture isolation to match the calls that are on
 function voiceSync() {
   if (voiceOk() && (voiceLive() || VOICE.eng)) voiceEngine().sync().then(renderVoice).catch(() => {});
-  if (S.role === 'host') hostAudioSync();
+  hostAudioSync();
   renderVoice();
 }
 function voiceToggle(s) {
@@ -2387,26 +2468,42 @@ $('#voice-reject').addEventListener('click', () => { ringingVoice()?.voice.rejec
 
 /* ------------------------------------------------------------------ auto update */
 // The relay serves a signed update feed; the native updater verifies the signature before installing.
-const upd = { found: null, busy: false };
+const upd = { found: null, busy: false, checking: false, failed: null, timer: null, auto: store.get('autoupdate', true) };
 function renderUpdate() {
   const bar = $('#update-bar');
   bar.hidden = !upd.found;
   if (!upd.found) return;
   const inSession = S.sessions.size > 0;
-  $('#update-text').textContent = t('update_avail', { v: upd.found.version });
-  const b = $('#btn-update');
-  b.textContent = inSession ? t('update_busy') : t('update_now');
-  b.disabled = inSession || upd.busy;
+  if (!upd.busy) {
+    $('#update-text').textContent = t('update_avail', { v: upd.found.version });
+    $('#btn-update').textContent = inSession ? t('update_busy') : t('update_now');
+  }
+  $('#btn-update').disabled = inSession || upd.busy;
 }
-async function checkUpdate() {
-  if (upd.busy || S.sessions.size) return;                 // never poll in the middle of a session
+const setUpdateStatus = (text) => { for (const el of document.querySelectorAll('.upd-status')) el.textContent = text; };
+// manual = the person pressed "check for updates": allowed even during a session (it only looks), and always answered
+async function checkUpdate(manual = false) {
+  if (upd.busy || upd.checking || (S.sessions.size && !manual)) return;   // never poll in the middle of a session
+  upd.checking = true;
+  if (manual) setUpdateStatus(t('update_checking'));
   try {
-    const u = await window.__TAURI__.updater.check();
-    upd.found = u ?? null;
-  } catch { /* offline or no feed: stay quiet */ }
+    upd.found = (await window.__TAURI__.updater.check()) ?? null;
+    setUpdateStatus(upd.found ? t('update_avail', { v: upd.found.version }) : t('update_none'));
+    if (manual) upd.failed = null;
+  } catch { if (manual) setUpdateStatus(t('update_check_failed')); }   // offline or no feed: stay quiet otherwise
+  finally { upd.checking = false; }
   renderUpdate();
+  scheduleAutoUpdate();
 }
-$('#btn-update').addEventListener('click', async () => {
+// an automatic install restarts the app, so only when nothing at all is going on
+const updateIdle = () => !S.sessions.size && !S.pending && !document.querySelector('dialog[open]')
+  && !(document.activeElement?.matches('input, textarea') && document.activeElement.value);
+function scheduleAutoUpdate() {
+  if (upd.timer || !upd.auto || !upd.found || upd.busy || upd.failed === upd.found.version || !updateIdle()) return;
+  toast(t('update_auto_soon'));
+  upd.timer = setTimeout(() => { upd.timer = null; if (upd.auto && updateIdle()) installUpdate(); }, 10_000);
+}
+async function installUpdate() {
   if (!upd.found || upd.busy || S.sessions.size) return;
   upd.busy = true; renderUpdate();
   const b = $('#btn-update');
@@ -2418,10 +2515,16 @@ $('#btn-update').addEventListener('click', async () => {
       else if (ev.event === 'Finished') b.textContent = t('update_installing');
     });
     // on Windows the installer takes over and closes the app here
-  } catch { upd.busy = false; toast(t('update_failed'), true); renderUpdate(); }
-});
+  } catch {
+    upd.busy = false; upd.failed = upd.found?.version ?? null;   // do not retry by itself in a loop
+    toast(t('update_failed'), true); renderUpdate();
+  }
+}
+$('#btn-update').addEventListener('click', installUpdate);
+for (const b of document.querySelectorAll('.btn-check-upd')) b.addEventListener('click', () => checkUpdate(true));
 setTimeout(checkUpdate, 15_000);
-setInterval(checkUpdate, 6 * 3600_000);
+setInterval(checkUpdate, 3600_000);
+setInterval(scheduleAutoUpdate, 60_000);   // an update found while the app was busy installs once it is idle
 
 window.addEventListener('beforeunload', () => { for (const id of S.sessions.keys()) send({ t: 'bye', to: id, reason: 'closed' }); });
 
@@ -2432,4 +2535,5 @@ window.addEventListener('beforeunload', () => { for (const id of S.sessions.keys
   try { S.deviceName = await invoke('device_name'); } catch { /* ignore */ }
   if (window.ZLVideoDecoder) window.ZLVideoDecoder.supported().then((v) => { S.vdecOk = v; }).catch(() => {});
   connectWs();
+  try { $('#home-version').textContent = t('app_version', { v: await window.__TAURI__.app.getVersion() }); } catch { /* ignore */ }
 })();

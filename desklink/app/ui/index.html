@@ -88,6 +88,11 @@
       <h3 class="sub" data-i18n="recent"></h3>
       <ul id="recent" class="recent"></ul>
     </section>
+    <footer class="app-foot">
+      <span id="home-version" class="muted"></span>
+      <button type="button" class="btn small btn-check-upd" data-i18n="update_check"></button>
+      <span class="upd-status muted" role="status"></span>
+    </footer>
   </main>
 
   <!-- ============ الجلسة (للمتحكّم وللجهاز المشارَك) ============ -->
@@ -249,6 +254,12 @@
       <label class="check"><input type="checkbox" id="set-h264"><span data-i18n="h264_mode"></span></label>
       <p class="hint" data-i18n="h264_hint"></p>
       <p class="hint" id="h264-note" hidden></p>
+      <label class="check"><input type="checkbox" id="set-autoupdate"><span data-i18n="update_auto"></span></label>
+      <p class="hint" data-i18n="update_auto_hint"></p>
+      <div class="app-foot">
+        <button type="button" class="btn small btn-check-upd" data-i18n="update_check"></button>
+        <span class="upd-status muted" role="status"></span>
+      </div>
       <label class="check"><input type="checkbox" id="set-lowmem"><span data-i18n="low_mem"></span></label>
       <p class="hint" data-i18n="low_mem_hint"></p>
       <h3 class="sub" data-i18n="sec_title"></h3>
