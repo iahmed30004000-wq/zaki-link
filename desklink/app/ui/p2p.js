@@ -26,6 +26,8 @@
   const CONNECT_TIMEOUT_MS = 8000;
   const PING_MS = 3000;
   const DEAD_MS = 8000;
+  const MEDIA_IDLE_MS = 4000;            // viewer: no picture for this long -> ask for a fresh frame...
+  const MEDIA_ANSWER_MS = 5000;          // ...and if none arrives either, the media path is stuck: back to the relay
   const MEDIA_HIGH = 1024 * 1024;        // do not start a frame while more than this is still buffered
   const RETRY_MS = [30000, 120000, 300000];
   const COOLDOWN_MS = 300000;            // after the last retry failed: try again from scratch this much later
@@ -84,6 +86,10 @@
       this.onCtlMessage = o.onCtlMessage || (() => {});
       this.onMediaMessage = o.onMediaMessage || (() => {});
       this.onState = o.onState || (() => {});
+      // viewer only: "the picture has been quiet, ask the peer for a frame"; false = no frame can be expected now
+      this.onMediaIdle = o.onMediaIdle || null;
+      this.lastMediaRx = 0;
+      this.mediaProbeAt = 0;
       this.iceServers = Array.isArray(o.iceServers) ? o.iceServers : [];
       this.now = o.now || (() => Date.now());
       this.timers = o.timers || defaultTimers;
@@ -229,6 +235,8 @@
       this.connectTimer = null;
       this.lastRx = this.now();
       this.directSince = this.now();
+      this.lastMediaRx = this.now();
+      this.mediaProbeAt = 0;
       this.timers.clearInterval(this.pingTimer);
       this.pingTimer = this.timers.setInterval(() => this._tick(), PING_MS);
       this._setState('direct');
@@ -237,7 +245,20 @@
     _tick() {
       if (this.state !== 'direct') return;
       if (this.now() - this.lastRx > DEAD_MS) return this._fail('ping-timeout');
-      if (!this._ctlSend(JSON.stringify({ t: 'p2p', k: 'ping' }))) this._fail('ping-send');
+      if (!this._ctlSend(JSON.stringify({ t: 'p2p', k: 'ping' }))) return this._fail('ping-send');
+      return this._watchMedia();
+    }
+
+    // The pings travel on 'ctl' and can keep flowing while 'media' is stuck: a still screen also sends nothing,
+    // so silence alone proves nothing - a requested frame that never arrives does.
+    _watchMedia() {
+      if (this.role !== 'viewer' || !this.onMediaIdle) return;
+      const t = this.now();
+      if (this.mediaProbeAt) { if (t - this.mediaProbeAt >= MEDIA_ANSWER_MS) this._fail('media-stalled'); return; }
+      if (t - this.lastMediaRx < MEDIA_IDLE_MS) return;
+      let asked = false;
+      try { asked = this.onMediaIdle() !== false; } catch { /* the app's problem */ }
+      if (asked) this.mediaProbeAt = t; else this.lastMediaRx = t;
     }
 
     _ctlSend(text) {
@@ -338,6 +359,8 @@
       // only a viewer consumes media; a host never expects any, so a peer pushing frames at it costs nothing
       if (this.role !== 'viewer' || !(data instanceof ArrayBuffer) || data.byteLength < 2) return;
       this.lastRx = this.now();
+      this.lastMediaRx = this.lastRx;
+      this.mediaProbeAt = 0;
       const u8 = new Uint8Array(data);
       const part = u8[0];
       const rx = this.rx;
@@ -440,7 +463,8 @@
       if (this.role !== 'viewer') return;
       // attempts counts every try; the first try plus 3 retries, then one long cool-down and a fresh round
       // (a full host is treated the same way: wait the cool-down, then ask again)
-      const exhausted = reason === 'busy' || this.attempts - 1 >= RETRY_MS.length;
+      // a direct path that stops carrying the picture is not worth retrying soon: stay on the relay for the cool-down
+      const exhausted = reason === 'busy' || reason === 'media-stalled' || this.attempts - 1 >= RETRY_MS.length;
       if (exhausted) this.attempts = 0;
       const delay = exhausted ? COOLDOWN_MS : RETRY_MS[Math.max(0, this.attempts - 1)];
       this.lastRetryDelay = delay;

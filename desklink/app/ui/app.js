@@ -923,6 +923,11 @@ function makeDirect(s, role) {
     onCtlMessage: (m) => onPeerCtl(s, m),
     onMediaMessage: (buf) => onPeerMedia(s, buf),
     onState: (st, prev) => onRouteChange(s, st, prev),
+    onMediaIdle: role !== 'viewer' ? undefined : () => {
+      if (s.peerDown || S.linkDown || s.deskState === 'protected') return false;   // no picture is expected right now
+      sendTo(s, { t: 'ctrl', op: 'refresh' });
+      return true;
+    },
     canRetry: () => S.direct && S.sessions.get(s.id) === s && !S.linkDown && S.ws?.readyState === WebSocket.OPEN,
   });
 }
