@@ -273,6 +273,10 @@ function register(ws, m) {
   ws.id = id;
   online.set(id, ws);
 
+  // a NEW app instance (not a reconnect): whatever an earlier one left open is dead - the new one knows nothing
+  // about it, so the other side would watch a frozen picture for ever
+  if (m.fresh === true) for (const s of sessionsOf(id)) endSession(s, 'restarted');
+
   const live = [];
   for (const s of sessionsOf(id)) {
     if (!s.active) continue;

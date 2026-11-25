@@ -88,7 +88,7 @@
 
   // ---- reject reasons / relay codes -> i18n keys ----
   const REJECT_KEYS = {
-    bad_password: 'err_bad_password', busy: 'err_busy', locked: 'err_locked', denied: 'err_denied',
+    bad_password: 'err_bad_password', busy: 'err_busy', locked: 'err_locked', denied: 'err_denied', updating: 'err_updating',
     timeout: 'err_timeout', offline: 'err_offline', rate_limited: 'err_rate',
   };
   const rejectKey = (reason) => REJECT_KEYS[reason] || 'err_rejected';

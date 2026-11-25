@@ -108,6 +108,10 @@ svg { width: 20px; height: 20px; flex: none; }
 .home { flex: 1; display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 20px; padding: 24px; align-content: start; overflow: auto; max-inline-size: 1100px; inline-size: 100%; margin-inline: auto; }
 .update-bar { grid-column: 1 / -1; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 18px; border-radius: var(--radius); background: var(--surface2); border: 1px solid var(--brand); font-weight: 600; }
 .update-bar[hidden] { display: none; }
+.overlay.stall { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; background: rgb(5 12 20 / .78); color: #fff; z-index: 3; }
+.overlay.stall[hidden] { display: none; }
+.overlay.stall .row { display: flex; gap: 10px; }
+#lat-badge[data-level="good"] { color: #2f9e44; } #lat-badge[data-level="mid"] { color: #e8590c; } #lat-badge[data-level="bad"] { color: #fff; background: var(--danger); }
 .app-foot { grid-column: 1 / -1; display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 10px; font-size: 13px; }
 .card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 24px; box-shadow: 0 1px 2px rgb(0 0 0 / .05); }
 .card h2 { margin: 0 0 18px; font-size: 18px; }

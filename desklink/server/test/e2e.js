@@ -267,8 +267,25 @@ host.ws.send(mk(0, 3));                                   // P-frames flow again
 assert.ok(await viewer3.next(isMarker(3)));
 console.log('ok  kind-5 P-frames skipped after a drop until the next key frame');
 
+// a NEW app instance (fresh) under the same number: the old session is dead and both sides are told
+const viewer4 = client(viewer.id);
+viewer4.key = viewer.key;
+await viewer4.open();
+viewer4.send({ t: 'register', id: viewer4.id, key: viewer4.key, fresh: true });
+assert.deepEqual((await viewer4.next((m) => m.t === 'registered')).sessions, [], 'a fresh instance inherits nothing');
+const gone = await host.next((m) => m.t === 'bye');
+assert.deepEqual([gone.from, gone.reason], [viewer.id, 'restarted']);
+console.log('ok  a restarted app ends its old sessions (no frozen picture on the other side)');
+// build the session again for the tests below
+viewer4.send({ t: 'connect', to: host.id });
+await host.next((m) => m.t === 'incoming');
+host.send({ t: 'accept', to: viewer4.id, perms: {} });
+await viewer4.next((m) => m.t === 'accept');
+// fresh: false / absent keeps the old behaviour (checked above); a fresh HOST ends it too
+const viewer5 = viewer4;
+
 // grace period expiry: both peers are told the session ended
-viewer3.ws.close();
+viewer5.ws.close();
 assert.equal((await host.next((m) => m.t === 'peer')).state, 'down');
 assert.equal((await host.next((m) => m.t === 'bye', 4000)).reason, 'timeout');
 console.log('ok  session ends after the grace period');

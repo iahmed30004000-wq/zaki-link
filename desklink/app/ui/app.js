@@ -108,6 +108,11 @@ const S = {
   linkDown: false, downTimer: null,
   secureArmed: false, secureDesk: false, secureReady: false, sasFrom: null,   // host: secure-desktop helper (lock screen / UAC)
   secureMinutes: 60, secureAsking: false,
+  registeredOnce: false,       // false until the relay answered the first `register` of this app instance
+  updating: false,             // an update is being installed: this app will exit, so no session may start
+  lastBusyAt: Date.now(),      // last time a session or handshake started / ended (an automatic install waits)
+  recall: new Map(),           // viewer: id -> { pw, triedAt }, passwords that worked, memory only (automatic reconnect)
+  retryTimer: null,
 };
 
 if (!S.id || !S.key) { S.id = randomId(); S.key = hex(rand(16)); store.set('id', S.id); store.set('key', S.key); }
@@ -136,11 +141,11 @@ function sendBin(kind, payload, peer) {
  * caps ride as extra fields in accept/hello/caps messages; a 0.4.0 peer ignores them, which is
  * exactly "no h264, no direct". */
 const rtcSupported = () => typeof window.ZLDirect === 'function' && window.ZLDirect.supported();
-const myCaps = () => ({ v: 1, h264: S.vdecOk, rtc: rtcSupported() && S.direct });
-const normCaps = (c) => ({ h264: !!c && c.h264 === true, rtc: !!c && c.rtc === true });
+const myCaps = () => ({ v: 2, h264: S.vdecOk, rtc: rtcSupported() && S.direct, echo: true });
+const normCaps = (c) => ({ h264: !!c && c.h264 === true, rtc: !!c && c.rtc === true, echo: !!c && c.echo === true });
 // s.caps stays null ("pending") until the peer's hello/accept/caps says what it can do
 function setCaps(s, c) { clearTimeout(s.capsTimer); s.capsTimer = null; s.caps = normCaps(c); }
-const CTL_TYPES = new Set(['input', 'ctrl', 'cursors']);
+const CTL_TYPES = new Set(['input', 'ctrl', 'cursors', 'echo']);
 // input / ctrl / cursors take the direct channel when it is open (never both paths); everything else,
 // and every fallback, goes over the relay.
 function sendTo(s, obj) {
@@ -156,7 +161,7 @@ function connectWs() {
   try { ws = new WebSocket(S.server); } catch { setWsState('off'); scheduleReconnect(); return; }
   ws.binaryType = 'arraybuffer';
   S.ws = ws;
-  ws.onopen = () => { send({ t: 'register', id: S.id, key: S.key }); };
+  ws.onopen = () => { register(); };
   ws.onmessage = (ev) => {
     if (typeof ev.data === 'string') { try { onText(JSON.parse(ev.data)); } catch (e) { console.error(e); } }
     else onBinary(ev.data);
@@ -173,6 +178,9 @@ function connectWs() {
   };
   ws.onerror = () => {};
 }
+// `fresh`: the first registration of this app instance. The relay then drops whatever sessions an earlier
+// instance (restarted by an update, or crashed) left open under our number.
+const register = () => send({ t: 'register', id: S.id, key: S.key, ...(S.registeredOnce ? {} : { fresh: true }) });
 function scheduleReconnect() {
   clearTimeout(S.reconnectTimer);
   const jitter = Math.random() * 300;
@@ -241,8 +249,12 @@ function onPeerState(m) {
 function onRegistered(m) {
   S.reconnectDelay = 1000; setWsState('on'); startPing();
   S.ice = Array.isArray(m.ice) ? m.ice.filter((e) => e && typeof e === 'object' && e.urls).slice(0, 4) : [];
+  S.registeredOnce = true;
+  const live = new Set(Array.isArray(m.sessions) ? m.sessions : []);
+  // The relay still holds sessions this app knows nothing about: it was restarted while they were open.
+  // End them, or the other side stares at a frozen picture for ever.
+  for (const id of live) if (!S.sessions.has(id)) send({ t: 'bye', to: id, reason: 'restarted' });
   if (S.sessions.size) {
-    const live = new Set(Array.isArray(m.sessions) ? m.sessions : []);
     let first = true;
     for (const id of [...S.sessions.keys()]) {
       if (live.has(id)) continue;
@@ -266,7 +278,7 @@ function onText(m) {
     case 'peer': onPeerState(m); break;
     case 'pong': S.lastPong = Date.now(); break;
     case 'error': onServerError(m); break;
-    case 'offline': failPending(t('err_offline')); break;
+    case 'offline': if (!retryAuto()) failPending(t('err_offline')); break;
     case 'incoming': onIncoming(m.from); break;
     case 'challenge': onChallenge(m); break;
     case 'auth': onAuth(m); break;
@@ -280,6 +292,7 @@ function onText(m) {
     case 'input': { const s = S.sessions.get(m.from); if (s?.role === 'host') onRemoteInput(m, s); break; }
     case 'ctrl': { const s = S.sessions.get(m.from); if (s?.role === 'host') onCtrl(m, s); break; }
     case 'desk': onDesk(m); break;
+    case 'echo': { const s = S.sessions.get(m.from); if (s?.role === 'viewer') onEcho(m, s); break; }
     case 'rtc': onRtc(m); break;
     case 'caps': onCaps(m); break;
     case 'chat': onChat(m); break;
@@ -293,7 +306,7 @@ function onText(m) {
 function onServerError(m) {
   if (m.code === 'id_taken') {
     S.id = randomId(); S.key = hex(rand(16)); store.set('id', S.id); store.set('key', S.key);
-    send({ t: 'register', id: S.id, key: S.key });
+    register();
   } else if (m.code === 'rate_limited') { failPending(t('err_rate')); }
 }
 
@@ -323,6 +336,7 @@ function startConnect(rawId, opts = {}) {
   const id = Number(String(rawId).replace(/\s+/g, ''));
   if (!/^\d{9}$/.test(String(id))) return toast(t('err_invalid_id'), true);
   if (id === S.id) return toast(t('err_self'), true);
+  if (S.updating) return toast(t('err_updating_self'), true);
   if (!S.online) return toast(t('err_not_connected'), true);
   const have = S.sessions.get(id);
   if (have?.role === 'viewer') { S.active = id; showView('session'); return; }   // already open: just show it
@@ -330,8 +344,11 @@ function startConnect(rawId, opts = {}) {
   if (viewerSessions().length >= MAX_VIEW_SESSIONS) return toast(t('err_max_sessions'), true);
   if (S.pending) return;
   // opts.pw: saved password of a contact -> no password dialog (quick connect)
+  if (!opts.auto) clearTimeout(S.retryTimer);   // the person decided something else: stop retrying by ourselves
   S.pending = { to: id, nonce: null, pw: opts.pw || null, pwUsed: false, save: false, savePw: false, typedPw: null,
-                timer: setTimeout(() => failPending(t('err_timeout')), 90000) };
+                usedPw: opts.pw || null, fromRecall: !!opts.recall, auto: opts.auto || null, quiet: !!opts.quiet,
+                timer: setTimeout(() => { if (!retryAuto()) failPending(t('err_timeout')); }, 90000) };
+  markBusy();
   setConnecting(true);
   send({ t: 'connect', to: id });
 }
@@ -380,6 +397,7 @@ $('#dlg-password').addEventListener('close', async () => {
     S.pending.save = $('#pw-save').checked;
     S.pending.savePw = S.pending.save && $('#pw-save-pw').checked;
     S.pending.typedPw = S.pending.savePw ? pw : null; // kept in memory only until the host accepts
+    S.pending.usedPw = pw;
     const mac = await hmacHex(pw, S.pending.nonce);
     send({ t: 'auth', to: S.pending.to, mac });
     setConnecting(true);
@@ -408,16 +426,20 @@ function onAccepted(m) {
     (pend.savePw && pend.typedPw ? invoke('secret_protect', { text: pend.typedPw }).catch(() => null) : Promise.resolve(null))
       .then((pwe) => saveContact(m.from, nm, pwe));
   } else if (saved && pend.pwUsed) saveContact(m.from, saved.name || name, saved.pwe); // refresh order/name only
+  if (pend.usedPw) rememberPassword(m.from, pend.usedPw);
   send({ t: 'hello', to: m.from, name: S.deviceName, caps: myCaps() });
-  S.active = s.id;
-  showView('session');
+  // a quiet (automatic) reconnect never pulls the person away from the device they are working on
+  if (pend.quiet && activeViewer() && S.view === 'session') { renderSessions(); renderActive(); applyCfgAll(); }
+  else { S.active = s.id; showView('session'); }
   maybeStartDirect(s);
   hostAudioSync();   // sharing sound while viewing too: our own playback must not leak into it
 }
 function onRejected(m) {
-  const reasons = { bad_password: 'err_bad_password', busy: 'err_busy', locked: 'err_locked', denied: 'err_denied' };
+  const reasons = { bad_password: 'err_bad_password', busy: 'err_busy', locked: 'err_locked', denied: 'err_denied', updating: 'err_updating' };
   if (S.pending && m.from === S.pending.to) {
-    if (m.reason === 'bad_password' && S.pending.pwUsed) { // the saved password is stale: forget it
+    if (m.reason === 'bad_password') S.recall.delete(m.from);
+    if (m.reason === 'updating' && retryAuto()) return;
+    if (m.reason === 'bad_password' && S.pending.pwUsed && !S.pending.fromRecall) { // the saved password is stale: forget it
       const c = contacts().find((x) => x.id === m.from);
       if (c) saveContact(c.id, c.name, null);
       return failPending(t('err_saved_pw'));
@@ -428,6 +450,8 @@ function onRejected(m) {
 
 /* ------------------------------------------------------------------ host: incoming */
 function onIncoming(from) {
+  if (S.updating) return send({ t: 'reject', to: from, reason: 'updating' });   // this app is about to exit
+  markBusy();
   const busy = cannotShareWith(from);
   if (busy || Date.now() < S.lockUntil || !S.online) {
     send({ t: 'reject', to: from, reason: busy ? 'busy' : 'locked' });
@@ -450,6 +474,7 @@ function dropHostPending(from, notify) {
   if (!p) return;
   clearTimeout(p.timer);
   S.hostPending.delete(from);
+  markBusy();
   if (notify) send({ t: 'reject', to: from, reason: 'timeout' });
   if (incomingFrom === from && $('#dlg-incoming').open) $('#dlg-incoming').close('cancel-silent');
 }
@@ -527,6 +552,7 @@ async function acceptIncoming(from, perms, secureMinutes = 60) {
   const wantSecure = !!(perms.control && perms.secure);
   perms = { control: !!perms.control, files: !!perms.files, secure: false };
   dropHostPending(from, false);
+  if (S.updating) return send({ t: 'reject', to: from, reason: 'updating' });
   if (cannotShareWith(from)) return send({ t: 'reject', to: from, reason: 'busy' });
   let screens = [];
   try { screens = await invoke('list_monitors'); } catch (e) { console.error(e); }
@@ -645,6 +671,7 @@ function onCtrl(m, s) {
     S.hostMonitor = s.cfg.monitor;
     applyHostCfg();
   } else if (m.op === 'audio') { s.audio = !!m.on; hostAudioSync(); }
+  else if (m.op === 'echo') sendTo(s, { t: 'echo', ts: num(m.ts, 0, 1e13), cap: S.capAge ?? 0 });
   else if (m.op === 'refresh') invoke('request_frame');
   else if (m.op === 'release') { if (S.controller === null || S.controller === s.id) invoke('release_all_input'); }
   else if (m.op === 'sas') {
@@ -976,6 +1003,7 @@ function onPeerCtl(s, m) {
   if (m.t === 'input') { if (s.role === 'host') onRemoteInput(m, s); }
   else if (m.t === 'ctrl') { if (s.role === 'host') onCtrl(m, s); }
   else if (m.t === 'cursors') onCursors(m);
+  else if (m.t === 'echo') { if (s.role === 'viewer') onEcho(m, s); }
 }
 // a media frame that came over the direct channel: video/audio for a viewer only (files and clipboard stay on the relay)
 function onPeerMedia(s, buf) {
@@ -1015,6 +1043,7 @@ function addSession(id, role, init) {
   if (role === 'viewer') {
     const prim = s.screens.findIndex((x) => x.primary);
     Object.assign(s, {
+      lastFrameAt: performance.now(), echoAt: performance.now(), rtt: null, probes: 0, probeAt: 0, stalled: false,
       quality: 'balanced', monitor: Math.max(0, prim), viewonly: false, waiting: true,
       latest: null, decoding: false, frames: 0, bytes: 0, lastStat: performance.now(), statsText: '', vdec: null, lastKind: 1,
       roster: new Map(), ghosts: new Map(), lastCursors: [], ctl: null,
@@ -1026,6 +1055,7 @@ function addSession(id, role, init) {
     s.capsTimer = setTimeout(() => { s.capsTimer = null; if (!s.caps && S.sessions.get(id) === s) { s.caps = normCaps(null); applyHostCfg(); } }, 5000);
   }
   S.sessions.set(id, s);
+  markBusy();
   return s;
 }
 function disposeSession(s) {
@@ -1054,6 +1084,7 @@ function endSession(id, msg, { notify = true, error = false } = {}) {
   closeDirect(s, false);   // the peer learns the session is over from `bye`, no separate rtc end needed
   disposeSession(s);
   S.sessions.delete(id);
+  markBusy();
   voiceSync();
   const wasHost = s.role === 'host';
   hostAudioSync();
@@ -1096,10 +1127,95 @@ function endHosting(msg) {
 function onBye(m) {
   if (S.pending && m.from === S.pending.to) return failPending(t('err_rejected'));
   if (S.hostPending.has(m.from)) return dropHostPending(m.from, false);
-  if (S.sessions.has(m.from)) {
-    const msg = m.reason === 'replaced' ? t('ended_replaced') : m.reason === 'timeout' ? t('ended_timeout') : t('ended_peer');
+  const s = S.sessions.get(m.from);
+  if (s) {
+    const restarted = m.reason === 'restarted';
+    const msg = restarted ? t('ended_restarted') : m.reason === 'replaced' ? t('ended_replaced') : m.reason === 'timeout' ? t('ended_timeout') : t('ended_peer');
+    const again = restarted && s.role === 'viewer', quiet = !(S.view === 'session' && S.active === s.id);
     endSession(m.from, msg, { notify: false });
+    if (again) autoReconnect(m.from, quiet);   // the other app came back (usually after an update): join it again
   }
+}
+
+/* ------------------------------------------------------------------ keeping a session alive (viewer side) */
+const STALL_ECHO_MS = 12_000;     // a host that answers pings has been silent this long
+const PROBE_EVERY_MS = 8_000;     // an old host (no ping): no picture for this long -> ask for one
+const STALL_PROBE_MS = 25_000;    // ...and still nothing after several requests
+const RECONNECT_GAP_MS = 120_000; // at most one automatic reconnect per device in this time
+const AUTO_TRIES = 6;             // after "the other side restarted": attempts, 10 s apart
+
+function markBusy() { S.lastBusyAt = Date.now(); }
+function rememberPassword(id, pw) {
+  const old = S.recall.get(id); S.recall.delete(id);
+  S.recall.set(id, { pw, triedAt: old?.triedAt ?? 0 });
+  while (S.recall.size > 20) S.recall.delete(S.recall.keys().next().value);
+}
+function dropPending() {
+  if (!S.pending) return;
+  clearTimeout(S.pending.timer);
+  const to = S.pending.to; S.pending = null; setConnecting(false);
+  if ($('#dlg-password').open) $('#dlg-password').close('cancel-silent');
+  send({ t: 'bye', to, reason: 'cancel' });
+}
+function connectAgain(id, left, quiet) {
+  const r = S.recall.get(id);
+  if (!r || S.sessions.has(id) || S.pending) return;   // connected already, or busy with something else
+  if (!S.online) { if (left > 0) S.retryTimer = setTimeout(() => connectAgain(id, left - 1, quiet), 10_000); return; }
+  startConnect(String(id), { pw: r.pw, recall: true, quiet, auto: { id, left, quiet } });
+}
+function autoReconnect(id, quiet) {
+  if (!S.recall.has(id)) return;
+  clearTimeout(S.retryTimer);
+  S.retryTimer = setTimeout(() => connectAgain(id, AUTO_TRIES - 1, quiet), 1500);
+}
+// a reconnect attempt that found the other side not there yet: try again later (true = handled)
+function retryAuto() {
+  const a = S.pending?.auto;
+  if (!a || a.left <= 0) return false;
+  dropPending();
+  clearTimeout(S.retryTimer);
+  S.retryTimer = setTimeout(() => connectAgain(a.id, a.left - 1, a.quiet), 10_000);
+  return true;
+}
+function reconnectSession(s, byHand = false) {
+  const r = S.recall.get(s.id);
+  const now = Date.now();
+  if (!r || (!byHand && now - r.triedAt < RECONNECT_GAP_MS)) {
+    s.stalled = true; if (s.id === S.active) renderActive();
+    return false;
+  }
+  r.triedAt = now;
+  const quiet = !(S.view === 'session' && S.active === s.id), id = s.id;
+  toast(t('stall_reconnecting'));
+  endSession(id, null);   // our bye also ends the dead session on the relay and at the other side
+  clearTimeout(S.retryTimer);
+  S.retryTimer = setTimeout(() => connectAgain(id, 1, quiet), 800);
+  return true;
+}
+function onEcho(m, s) {
+  const now = performance.now(), rtt = now - Number(m.ts);
+  if (!(rtt >= 0 && rtt < 600_000)) return;
+  s.rtt = s.rtt === null ? rtt : s.rtt * 0.7 + rtt * 0.3;
+  s.echoAt = now; s.hostCapAge = Number(m.cap) || 0;
+}
+// is this viewer session still alive? A still screen sends no picture, so silence alone proves nothing.
+function watchViewer(s, now) {
+  if (S.linkDown || s.peerDown || s.deskState === 'protected') { s.lastFrameAt = s.echoAt = now; s.probes = 0; return; }   // nothing can be expected now
+  if (s.stalled) return;
+  if (s.caps?.echo) {
+    sendTo(s, { t: 'ctrl', op: 'echo', ts: now });
+    if (now - s.echoAt > STALL_ECHO_MS) reconnectSession(s);
+    return;
+  }
+  // an older host: ask for a picture, which a living host always answers with a frame
+  if (now - s.lastFrameAt < PROBE_EVERY_MS) { s.probes = 0; return; }
+  if (s.probes >= 3 && now - s.lastFrameAt > STALL_PROBE_MS) return void reconnectSession(s);
+  if (now - s.probeAt >= PROBE_EVERY_MS) { s.probeAt = now; s.probes++; sendTo(s, { t: 'ctrl', op: 'refresh' }); }
+}
+setInterval(() => { const now = performance.now(); for (const s of viewerSessions()) watchViewer(s, now); }, 2000);
+function frameArrived(s) {
+  s.lastFrameAt = performance.now(); s.probes = 0;
+  if (s.stalled) { s.stalled = false; if (s.id === S.active) renderActive(); }
 }
 
 /* ---- views + tabs ---- */
@@ -1155,6 +1271,7 @@ function renderActive() {
   $('#host-view').hidden = S.role !== 'host';
   $('#waiting').hidden = !(viewer && a && a.waiting);
   $('#waiting').textContent = t('waiting_screen');
+  $('#stall').hidden = !(viewer && a?.stalled);
   $('#monitor-wrap').hidden = !a || a.screens.length < 2;
   $('#quality-wrap').hidden = !viewer;
   $('#viewonly-wrap').hidden = !a || !a.perms.control;
@@ -1223,11 +1340,13 @@ function renderHostPeers() {
 
 /* ------------------------------------------------------------------ viewer: video + input */
 function onVideo(s, buf) {
+  frameArrived(s);
   s.latest = buf;
   if (!s.decoding) pump(s);
 }
 function onH264(s, buf) {
   if (!window.ZLVideoDecoder || !s.ctx) return;
+  frameArrived(s);
   if (!s.vdec) {
     s.vdec = new window.ZLVideoDecoder(s.ctx, {
       onNeedKey: () => { if (S.sessions.has(s.id)) sendTo(s, { t: 'ctrl', op: 'refresh' }); },
@@ -1240,12 +1359,21 @@ function onH264(s, buf) {
   s.bytes += buf.byteLength;
   s.vdec.push(buf);
 }
+// a decode that never settles must not stop the picture for good
+const DECODE_TIMEOUT_MS = 4000;
+function decodeFrame(blob) {
+  return new Promise((resolve, reject) => {
+    let late = false;
+    const h = setTimeout(() => { late = true; reject(new Error('decode timeout')); }, DECODE_TIMEOUT_MS);
+    createImageBitmap(blob).then((b) => { if (late) b.close(); else { clearTimeout(h); resolve(b); } }, (e) => { clearTimeout(h); reject(e); });
+  });
+}
 async function pump(s) {
   s.decoding = true;
   while (s.latest) {
     const buf = s.latest; s.latest = null;
     try {
-      const bmp = await createImageBitmap(new Blob([new Uint8Array(buf, 5)], { type: 'image/jpeg' }));
+      const bmp = await decodeFrame(new Blob([new Uint8Array(buf, 5)], { type: 'image/jpeg' }));
       if (!s.canvas || !S.sessions.has(s.id)) { bmp.close(); break; }
       if (s.canvas.width !== bmp.width || s.canvas.height !== bmp.height) { s.canvas.width = bmp.width; s.canvas.height = bmp.height; }
       s.ctx.drawImage(bmp, 0, 0);
@@ -1273,7 +1401,20 @@ function renderRoute() {
   const b = $('#route-badge');
   b.hidden = !a || a.waiting;
   if (!b.hidden) { b.textContent = t(a.rtc?.state === 'direct' ? 'route_direct' : 'route_relay'); b.classList.toggle('direct', a.rtc?.state === 'direct'); }
+  const l = $('#lat-badge');
+  l.hidden = !a || a.waiting || a.rtt === null;
+  if (!l.hidden) {
+    const ms = Math.round(a.rtt);
+    l.textContent = t('lat_label', { ms });
+    l.dataset.level = ms < 150 ? 'good' : ms < 350 ? 'mid' : 'bad';
+    l.title = ms < 350 ? '' : t('lat_hint');
+  }
 }
+$('#stall-retry').addEventListener('click', () => {
+  const a = activeViewer(); if (!a) return;
+  if (!reconnectSession(a, true)) { const id = a.id; endSession(id, null); $('#remote-id').value = fmtId(id); startConnect(String(id)); }
+});
+$('#stall-end').addEventListener('click', () => { const a = activeViewer(); if (a) endSession(a.id, t('ended')); });
 
 function sendCfg(s, fps) {
   const q = QUALITY[s.quality] ?? QUALITY.balanced;
@@ -2500,17 +2641,21 @@ async function checkUpdate(manual = false) {
   renderUpdate();
   scheduleAutoUpdate();
 }
-// an automatic install restarts the app, so only when nothing at all is going on
-const updateIdle = () => !S.sessions.size && !S.pending && !document.querySelector('dialog[open]')
+// An install exits the app. It starts by itself only after a full minute with no session, no handshake and no
+// open dialog; while it runs, every incoming and outgoing connection is refused (S.updating).
+const UPDATE_QUIET_MS = 60_000;
+const inUse = () => S.sessions.size > 0 || !!S.pending || S.hostPending.size > 0;
+const updateIdle = () => !inUse() && !document.querySelector('dialog[open]')
   && !(document.activeElement?.matches('input, textarea') && document.activeElement.value);
 function scheduleAutoUpdate() {
-  if (upd.timer || !upd.auto || !upd.found || upd.busy || upd.failed === upd.found.version || !updateIdle()) return;
+  if (!upd.auto || !upd.found || upd.busy || upd.failed === upd.found.version || !updateIdle()) return;
+  if (Date.now() - S.lastBusyAt < UPDATE_QUIET_MS) return;
   toast(t('update_auto_soon'));
-  upd.timer = setTimeout(() => { upd.timer = null; if (upd.auto && updateIdle()) installUpdate(); }, 10_000);
+  installUpdate();
 }
 async function installUpdate() {
-  if (!upd.found || upd.busy || S.sessions.size) return;
-  upd.busy = true; renderUpdate();
+  if (!upd.found || upd.busy || inUse()) return;
+  upd.busy = true; S.updating = true; renderUpdate();
   const b = $('#btn-update');
   let total = 0, got = 0;
   try {
@@ -2521,7 +2666,7 @@ async function installUpdate() {
     });
     // on Windows the installer takes over and closes the app here
   } catch {
-    upd.busy = false; upd.failed = upd.found?.version ?? null;   // do not retry by itself in a loop
+    upd.busy = false; S.updating = false; upd.failed = upd.found?.version ?? null;   // do not retry by itself in a loop
     toast(t('update_failed'), true); renderUpdate();
   }
 }
@@ -2529,7 +2674,7 @@ $('#btn-update').addEventListener('click', installUpdate);
 for (const b of document.querySelectorAll('.btn-check-upd')) b.addEventListener('click', () => checkUpdate(true));
 setTimeout(checkUpdate, 15_000);
 setInterval(checkUpdate, 3600_000);
-setInterval(scheduleAutoUpdate, 60_000);   // an update found while the app was busy installs once it is idle
+setInterval(scheduleAutoUpdate, 5000);   // an update found while the app was busy installs once it has been quiet
 
 window.addEventListener('beforeunload', () => { for (const id of S.sessions.keys()) send({ t: 'bye', to: id, reason: 'closed' }); });
 

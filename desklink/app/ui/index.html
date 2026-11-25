@@ -107,6 +107,7 @@
       <div class="bar-tools">
         <span id="stats" class="muted mono" aria-live="off"></span>
         <span class="badge" id="route-badge" hidden></span>
+        <span class="badge" id="lat-badge" hidden></span>
         <label class="inline" id="monitor-wrap"><span data-i18n="monitor"></span>
           <select id="monitor"></select></label>
         <label class="inline" id="quality-wrap"><span data-i18n="quality"></span>
@@ -132,6 +133,13 @@
         <!-- one <canvas class="screen"> + cursor layer per open session is created by app.js -->
         <div id="waiting" class="overlay" role="status"></div>
         <div id="desk-badge" class="desk-badge" role="status" hidden></div>
+        <div id="stall" class="overlay stall" role="alert" hidden>
+          <p data-i18n="stall_note"></p>
+          <div class="row">
+            <button type="button" class="btn primary" id="stall-retry" data-i18n="stall_retry"></button>
+            <button type="button" class="btn danger" id="stall-end" data-i18n="disconnect"></button>
+          </div>
+        </div>
         <div id="host-view" class="overlay host" hidden>
           <div class="host-box">
             <img src="logo.svg" alt="" width="72" height="72" class="host-logo">

@@ -232,7 +232,7 @@
   function onBye(m) {
     if (S.pending && m.from === S.pending.to) return failPending(t('err_rejected'), false);
     if (S.sess && m.from === S.sess.id) {
-      endSession(m.reason === 'replaced' ? t('ended_replaced') : m.reason === 'timeout' ? t('ended_timeout') : t('ended_peer'), { notify: false });
+      endSession(m.reason === 'restarted' ? t('ended_restarted') : m.reason === 'replaced' ? t('ended_replaced') : m.reason === 'timeout' ? t('ended_timeout') : t('ended_peer'), { notify: false });
     }
   }
 
