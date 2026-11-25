@@ -107,7 +107,7 @@ if (!S.id || !S.key) { S.id = randomId(); S.key = hex(rand(16)); store.set('id',
 if (!S.pw) { S.pw = randomPassword(); store.set('pw', S.pw); }
 
 const activeViewer = () => (S.role === 'viewer' ? S.sessions.get(S.active) ?? null : null);
-const peerLabel = (s) => fmtId(s.id) + (s.name ? ` · ${s.name}` : '');
+const peerLabel = (s) => { const n = deviceName(s.id, s.name); return fmtId(s.id) + (n ? ` · ${n}` : ''); };
 
 /* ------------------------------------------------------------------ network */
 function send(obj) { if (S.ws?.readyState === WebSocket.OPEN) S.ws.send(JSON.stringify(obj)); }
@@ -1096,7 +1096,7 @@ function renderSessions() {
   const items = [tabButton(t('tab_home'), S.view === 'home', () => showView('home'))];
   if (S.role === 'viewer') {
     for (const s of S.sessions.values()) {
-      items.push(tabButton(s.name || fmtId(s.id), S.view === 'session' && s.id === S.active,
+      items.push(tabButton(deviceName(s.id, s.name) || fmtId(s.id),S.view === 'session' && s.id === S.active,
         () => { S.active = s.id; showView('session'); }, () => endSession(s.id, t('ended'))));
     }
   } else {
@@ -1751,14 +1751,12 @@ function renderRecent() {
   const list = store.get('recent', []);
   if (!list.length) { const li = document.createElement('li'); li.className = 'empty'; li.textContent = t('no_recent'); ul.replaceChildren(li); return; }
   ul.replaceChildren(...list.map((r) => {
-    const li = document.createElement('li');
+    const li = document.createElement('li'); li.className = 'contact-row';
     const b = document.createElement('button');
     b.type = 'button';
-    const a = document.createElement('span'); a.dir = 'ltr'; a.textContent = fmtId(r.id);
-    const n = document.createElement('span'); n.className = 'muted'; n.textContent = r.name || '';
-    b.append(a, n);
+    b.append(...deviceRow(r.id, r.name));
     b.onclick = () => { $('#remote-id').value = fmtId(r.id); $('#remote-id').focus(); };
-    li.append(b);
+    li.append(b, editButton(r.id));
     return li;
   }));
 }
@@ -1777,13 +1775,87 @@ async function migrateContacts() {
   }
   store.set('contacts', out); renderContacts();
 }
-function saveContact(id, name, pwe) {
-  const list = contacts().filter((c) => c.id !== id);
-  list.unshift({ id, name: name || '', ...(pwe ? { pwe } : {}) });
-  store.set('contacts', list.slice(0, 50));
-  renderContacts();
+const contactOf = (id) => contacts().find((c) => c.id === id);
+// what to call a device: the name the user gave it, otherwise the name the device reports
+const deviceName = (id, reported) => contactOf(id)?.label || reported || '';
+function contactEntry(id, name, label, note, pwe) {
+  return { id, name: name || '', ...(label ? { label } : {}), ...(note ? { note } : {}), ...(pwe ? { pwe } : {}) };
 }
-function removeContact(id) { store.set('contacts', contacts().filter((c) => c.id !== id)); renderContacts(); }
+function storeContacts(list) {
+  store.set('contacts', list.slice(0, 50));
+  renderContacts(); renderRecent(); renderSessions(); renderActive();
+}
+function saveContact(id, name, pwe) {
+  const old = contactOf(id);   // the user's own name and note survive every reconnect / password refresh
+  storeContacts([contactEntry(id, name, old?.label, old?.note, pwe), ...contacts().filter((c) => c.id !== id)]);
+}
+function removeContact(id) { storeContacts(contacts().filter((c) => c.id !== id)); }
+
+/* ---- edit a device: the user's name for it, its number, a note, the saved password ---- */
+let editingContact = null;
+function openContactEditor(id) {
+  const c = contactOf(id);
+  const reported = c?.name || store.get('recent', []).find((r) => r.id === id)?.name || '';
+  editingContact = id;
+  $('#ct-label').value = c?.label ?? '';
+  $('#ct-label').placeholder = reported;
+  $('#ct-id').value = fmtId(id);
+  $('#ct-note').value = c?.note ?? '';
+  $('#ct-pw').value = '';
+  $('#ct-pw').placeholder = t(c?.pwe ? 'ct_pw_keep' : 'ct_pw_none');
+  $('#ct-pw-del').checked = false;
+  $('#ct-pw-del-wrap').hidden = !c?.pwe;
+  $('#dlg-contact').showModal();
+}
+async function submitContactEditor() {
+  const from = editingContact;
+  const id = Number($('#ct-id').value.replace(/\D/g, ''));
+  if (!/^\d{9}$/.test(String(id))) return toast(t('err_invalid_id'), true);
+  if (id !== from && contactOf(id)) return toast(t('ct_dup'), true);
+  const old = contactOf(from);
+  const same = id === from;
+  const reported = same ? old?.name || store.get('recent', []).find((r) => r.id === id)?.name : '';
+  // a saved password belongs to the old number: never carry it to a different device
+  let pwe = same && !$('#ct-pw-del').checked ? old?.pwe ?? null : null;
+  const pw = normPw($('#ct-pw').value);
+  if (pw) {
+    pwe = await invoke('secret_protect', { text: pw }).catch(() => null);
+    if (!pwe) return toast(t('ct_pw_fail'), true);
+  }
+  const entry = contactEntry(id, reported, $('#ct-label').value.trim().slice(0, 60), $('#ct-note').value.trim().slice(0, 200), pwe);
+  const list = contacts();
+  const at = list.findIndex((c) => c.id === from);
+  if (at < 0) list.unshift(entry); else list[at] = entry;   // editing keeps the row where it was
+  storeContacts(list);
+  $('#ct-pw').value = '';
+  $('#dlg-contact').close();
+  toast(t('ct_saved'));
+}
+$('#contact-form').addEventListener('submit', (e) => {
+  if (e.submitter?.value !== 'save') return;   // cancel: the dialog closes by itself
+  e.preventDefault();
+  submitContactEditor();
+});
+$('#ct-id').addEventListener('input', (e) => { e.target.value = fmtId(e.target.value.replace(/\D/g, '').slice(0, 9)); });
+function editButton(id) {
+  const b = document.createElement('button');
+  b.type = 'button'; b.className = 'contact-edit'; b.textContent = '✎';
+  b.title = t('ct_edit'); b.setAttribute('aria-label', `${t('ct_edit')} ${fmtId(id)}`);
+  b.onclick = () => openContactEditor(id);
+  return b;
+}
+// number on one side; the name (the user's own, otherwise the device's) with details under it on the other
+function deviceRow(id, reported, { star = false, note = '' } = {}) {
+  const a = document.createElement('span'); a.dir = 'ltr'; a.textContent = fmtId(id);
+  const col = document.createElement('span'); col.className = 'who-col';
+  const label = contactOf(id)?.label;
+  const main = document.createElement('span'); main.className = label ? 'who-name' : 'muted'; main.dir = 'auto';
+  main.textContent = (star ? '⚡ ' : '') + (label || reported || '');
+  col.append(main);
+  const extra = [label ? reported : '', note].filter(Boolean).join(' · ');
+  if (extra) { const s = document.createElement('small'); s.className = 'muted'; s.dir = 'auto'; s.textContent = extra; col.append(s); }
+  return [a, col];
+}
 function renderContacts() {
   const ul = $('#contacts');
   const list = contacts();
@@ -1792,9 +1864,7 @@ function renderContacts() {
     const li = document.createElement('li'); li.className = 'contact-row';
     const b = document.createElement('button');
     b.type = 'button'; b.title = t('contact_quick');
-    const a = document.createElement('span'); a.dir = 'ltr'; a.textContent = fmtId(c.id);
-    const n = document.createElement('span'); n.className = 'muted'; n.textContent = (c.pwe ? '⚡ ' : '') + (c.name || '');
-    b.append(a, n);
+    b.append(...deviceRow(c.id, c.name, { star: !!c.pwe, note: c.note }));
     b.onclick = () => {
       $('#remote-id').value = fmtId(c.id);
       if (!c.pwe) return startConnect(String(c.id));
@@ -1804,7 +1874,7 @@ function renderContacts() {
     d.type = 'button'; d.className = 'contact-del'; d.textContent = '✕';
     d.title = t('contact_remove'); d.setAttribute('aria-label', t('contact_remove'));
     d.onclick = () => removeContact(c.id);
-    li.append(b, d);
+    li.append(b, editButton(c.id), d);
     return li;
   }));
 }

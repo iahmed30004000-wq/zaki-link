@@ -213,6 +213,25 @@
     </form>
   </dialog>
 
+  <dialog id="dlg-contact" aria-labelledby="dlg-contact-title">
+    <form method="dialog" id="contact-form" autocomplete="off">
+      <h2 id="dlg-contact-title" data-i18n="ct_title"></h2>
+      <label class="label" for="ct-label" data-i18n="ct_label"></label>
+      <input id="ct-label" class="input" type="text" maxlength="60" dir="auto" autofocus>
+      <label class="label" for="ct-id" data-i18n="remote_id"></label>
+      <input id="ct-id" class="input mono-input" type="text" inputmode="numeric" maxlength="11" dir="ltr">
+      <label class="label" for="ct-pw" data-i18n="password"></label>
+      <input id="ct-pw" class="input mono-input" type="text" maxlength="64" dir="ltr" autocomplete="off" autocapitalize="characters" spellcheck="false">
+      <label class="inline" id="ct-pw-del-wrap" hidden><input type="checkbox" id="ct-pw-del"><span data-i18n="ct_pw_del"></span></label>
+      <label class="label" for="ct-note" data-i18n="ct_note"></label>
+      <textarea id="ct-note" class="input" rows="2" maxlength="200" dir="auto"></textarea>
+      <div class="actions">
+        <button value="cancel" class="btn" formnovalidate data-i18n="cancel"></button>
+        <button value="save" class="btn primary" data-i18n="save"></button>
+      </div>
+    </form>
+  </dialog>
+
   <dialog id="dlg-settings" aria-labelledby="dlg-settings-title">
     <form method="dialog" id="settings-form">
       <h2 id="dlg-settings-title" data-i18n="settings"></h2>

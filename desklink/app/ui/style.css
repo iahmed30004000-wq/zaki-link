@@ -122,8 +122,14 @@ svg { width: 20px; height: 20px; flex: none; }
 .recent .empty { color: var(--muted); font-size: 13px; }
 .contact-row { display: flex; gap: 6px; }
 .contact-row > button:first-child { flex: 1; min-inline-size: 0; }
-.recent .contact-del { inline-size: auto; flex: none; padding: 9px 12px; justify-content: center; color: var(--muted); }
+.recent .contact-del, .recent .contact-edit { inline-size: auto; flex: none; padding: 9px 12px; align-items: center; justify-content: center; color: var(--muted); }
 .recent .contact-del:hover { color: var(--danger); }
+.recent .contact-edit:hover { color: var(--brand); }
+.recent .contact-row > button:first-child { align-items: center; gap: 10px; }
+.who-col { display: flex; flex-direction: column; align-items: flex-end; min-inline-size: 0; }
+.who-col > * { max-inline-size: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.who-name { font-weight: 700; }
+textarea.input { resize: vertical; font: inherit; }
 
 /* ---------- session ---------- */
 .session { flex: 1; display: flex; flex-direction: column; min-block-size: 0; }
