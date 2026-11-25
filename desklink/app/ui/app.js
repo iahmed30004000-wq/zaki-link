@@ -63,12 +63,15 @@ function randomId() {
 }
 
 const QUALITY = {
-  speed: { fps: 15, quality: 40, scale: 0.5 },
-  balanced: { fps: 24, quality: 55, scale: 0.75 },
-  quality: { fps: 30, quality: 80, scale: 1 },
+  speed: { fps: 15, quality: 45, scale: 0.6 },
+  balanced: { fps: 24, quality: 65, scale: 1, maxWidth: 1920 },   // native size up to Full HD: text stays readable
+  quality: { fps: 30, quality: 90, scale: 1 },                    // 80+ also keeps colour at full resolution
 };
 const MAX_FILE = 4 * 1024 * 1024 * 1024;
 const CHUNK = 64 * 1024;
+// unsent picture bytes allowed per viewer before new frames are skipped: a long queue on a slow upload
+// means seconds of lag, which feels like the remote control is not responding
+const VIDEO_BACKLOG = 320_000;
 const SET_MAX_ENTRIES = 2000;          // files + folders in one copied-files set (Rust enforces the same cap)
 const MAX_VIEWERS = 8;                 // viewers one host serves at once
 const MAX_VIEW_SESSIONS = 6;           // hosts one viewer keeps open at once
@@ -572,7 +575,7 @@ function distributeFrame(ab, secureFrame) {
   const head = new Uint8Array(ab, 0, Math.min(6, ab.byteLength));
   const kind = head[4];                                  // Rust pre-fills it: 1 = JPEG, 5 = H.264
   const key = kind !== 5 || (head[5] & 1) === 1;         // JPEG frames are all "key frames"
-  const relayOk = !S.linkDown && S.ws?.readyState === WebSocket.OPEN && S.ws.bufferedAmount <= 1_000_000 * Math.max(1, hostSessions().length);
+  const relayOk = !S.linkDown && S.ws?.readyState === WebSocket.OPEN && S.ws.bufferedAmount <= VIDEO_BACKLOG * Math.max(1, hostSessions().length);
   const direct = [], viaRelay = [];
   const targets = SecureGate.frameRecipients(hostSessions(), secureFrame);   // lock screen / UAC pixels: grant holders only
   for (const s of targets) {
@@ -1010,7 +1013,7 @@ function addSession(id, role, init) {
   if (role === 'viewer') {
     const prim = s.screens.findIndex((x) => x.primary);
     Object.assign(s, {
-      quality: 'balanced', monitor: Math.max(0, prim), viewonly: false, waiting: true,
+      quality: QUALITY[store.get('quality')] ? store.get('quality') : 'balanced', monitor: Math.max(0, prim), viewonly: false, waiting: true,
       latest: null, decoding: false, frames: 0, bytes: 0, lastStat: performance.now(), statsText: '', vdec: null, lastKind: 1,
       roster: new Map(), ghosts: new Map(), lastCursors: [], ctl: null,
     });
@@ -1272,7 +1275,9 @@ function renderRoute() {
 
 function sendCfg(s, fps) {
   const q = QUALITY[s.quality] ?? QUALITY.balanced;
-  sendTo(s, { t: 'ctrl', op: 'cfg', monitor: s.monitor, fps: fps ?? q.fps, quality: q.quality, scale: q.scale });
+  const width = s.screens?.[s.monitor]?.width;
+  const scale = q.maxWidth && width > q.maxWidth ? q.maxWidth / width : q.scale;
+  sendTo(s, { t: 'ctrl', op: 'cfg', monitor: s.monitor, fps: fps ?? q.fps, quality: q.quality, scale });
 }
 // the tab you look at streams at full rate, the others only trickle (saves CPU, RAM and bandwidth)
 function applyCfgAll() {
@@ -1284,7 +1289,7 @@ function applyCfgAll() {
     if (on) sendTo(s, { t: 'ctrl', op: 'refresh' });
   }
 }
-$('#quality').addEventListener('change', () => { const a = activeViewer(); if (!a) return; a.quality = $('#quality').value; sendCfg(a); });
+$('#quality').addEventListener('change', () => { const a = activeViewer(); if (!a) return; a.quality = $('#quality').value; store.set('quality', a.quality); sendCfg(a); });   // remembered for the next connections
 $('#monitor').addEventListener('change', () => { const a = activeViewer(); if (!a) return; a.monitor = Number($('#monitor').value) || 0; a.waiting = true; renderActive(); sendCfg(a); });
 
 function wireCanvas(s) {
