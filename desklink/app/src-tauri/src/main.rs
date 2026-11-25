@@ -4,6 +4,7 @@ mod audio;
 mod audio_excl;
 mod capture;
 mod clipboard;
+mod desk;
 mod elevate;
 mod fileset;
 mod files;
@@ -99,6 +100,34 @@ fn secure_arm(
 #[tauri::command]
 fn secure_sas(state: State<AppState>) -> Result<(), String> {
     state.secure.sas().map_err(|e| e.to_string())
+}
+
+#[derive(serde::Serialize)]
+struct CaptureStatus {
+    running: bool,
+    age_ms: u64,
+    locked: bool,
+}
+
+/// Is the screen being grabbed, and is the ordinary desktop the one on screen?
+#[tauri::command]
+fn capture_status(state: State<AppState>) -> CaptureStatus {
+    let (running, age_ms) = state.capture.health();
+    CaptureStatus { running, age_ms, locked: desk::locked() }
+}
+
+/// Writes the diagnostics report the person asked for into Downloads\\ZakiLink and returns its path.
+#[tauri::command]
+fn save_diagnostics(app: tauri::AppHandle, text: String) -> Result<String, String> {
+    if text.len() > 400_000 {
+        return Err("too big".into());
+    }
+    let dir = app.path().download_dir().map_err(|e| e.to_string())?.join("ZakiLink");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let path = dir.join(format!("zakilink-diag-{stamp}.txt"));
+    std::fs::write(&path, text).map_err(|e| e.to_string())?;
+    Ok(path.to_string_lossy().into_owned())
 }
 
 #[tauri::command]
@@ -453,6 +482,8 @@ fn main() {
             reveal_download,
             device_name,
             keep_awake,
+            capture_status,
+            save_diagnostics,
             get_low_memory,
             set_low_memory,
             restart_app,

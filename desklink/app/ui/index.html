@@ -146,6 +146,7 @@
           <div class="host-box">
             <img src="logo.svg" alt="" width="72" height="72" class="host-logo">
             <div class="pulse" aria-hidden="true"></div>
+            <p id="lock-banner" class="warn" role="status" data-i18n="lock_banner" hidden></p>
             <p id="secure-host-banner" class="warn" role="status" hidden></p>
             <button type="button" class="btn small" id="secure-renew" data-i18n="secure_renew" hidden></button>
             <p id="host-msg"></p>
@@ -285,6 +286,10 @@
         <button type="button" class="btn" id="sec-uninstall" disabled data-i18n="sec_uninstall"></button>
         <button type="button" class="btn" id="sec-refresh" data-i18n="sec_refresh"></button>
       </div>
+      <div class="app-foot">
+        <button type="button" class="btn small" id="btn-diag" data-i18n="diag_save"></button>
+      </div>
+      <p class="hint" data-i18n="diag_hint"></p>
       <p class="hint" dir="ltr" id="app-version"></p>
       <div class="actions">
         <button value="cancel" class="btn" formnovalidate data-i18n="cancel"></button>

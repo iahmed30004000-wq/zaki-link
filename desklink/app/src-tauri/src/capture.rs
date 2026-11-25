@@ -64,13 +64,28 @@ pub struct CaptureState {
     cfg: Mutex<Option<CaptureCfg>>,
     force_frame: Mutex<bool>,
     geometry: Mutex<Geometry>,
+    /// `now_ms` of the last successful screen grab (the UI restarts a capture that stops producing)
+    last_ok: AtomicU64,
     /// true while the secure-desktop helper (lock screen / UAC) provides the picture: xcap then
     /// idles (it cannot see that desktop). The helper's frames do NOT travel through this capture's
     /// channel: they go to a dedicated channel that the UI only hands to viewers granted `secure`.
     pub secure: AtomicBool,
 }
 
+/// Monotonic milliseconds since the first call, never 0.
+fn now_ms() -> u64 {
+    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_millis() as u64 + 1
+}
+
 impl CaptureState {
+    /// (a capture is configured, milliseconds since it last grabbed the screen; 0 while the helper provides it)
+    pub fn health(&self) -> (bool, u64) {
+        let running = self.cfg.lock().unwrap().is_some();
+        let age = if !running || self.secure.load(Ordering::Relaxed) { 0 } else { now_ms().saturating_sub(self.last_ok.load(Ordering::Relaxed)) };
+        (running, age)
+    }
+
     pub fn geometry(&self) -> Geometry {
         *self.geometry.lock().unwrap()
     }
@@ -115,6 +130,7 @@ pub fn start(state: Arc<CaptureState>, cfg: CaptureCfg, channel: Channel<InvokeR
     let gen = state.generation.fetch_add(1, Ordering::SeqCst) + 1;
     *state.cfg.lock().unwrap() = Some(cfg);
     *state.force_frame.lock().unwrap() = true;
+    state.last_ok.store(now_ms(), Ordering::Relaxed);
     update_geometry(&state, cfg.monitor);
 
     std::thread::Builder::new()
@@ -188,6 +204,7 @@ fn run(state: Arc<CaptureState>, gen: u64, channel: Channel<InvokeResponseBody>)
 fn step(state: &CaptureState, channel: &Channel<InvokeResponseBody>, lp: &mut Loop) -> Flow {
     // the secure-desktop helper is providing the picture (xcap cannot see that desktop)
     if state.secure.load(Ordering::Relaxed) {
+        state.last_ok.store(now_ms(), Ordering::Relaxed);
         std::thread::sleep(Duration::from_millis(40));
         return Flow::Next;
     }
@@ -225,6 +242,7 @@ fn step(state: &CaptureState, channel: &Channel<InvokeResponseBody>, lp: &mut Lo
             return Flow::Next;
         }
     };
+    state.last_ok.store(now_ms(), Ordering::Relaxed);
     let (w, h) = (img.width(), img.height());
     let raw = img.into_raw(); // moves the buffer, no copy; dropped at the end of this step
 

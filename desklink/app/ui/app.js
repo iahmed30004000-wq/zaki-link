@@ -24,6 +24,12 @@ const hex = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart
 const fmtId = (id) => String(id).replace(/(\d{3})(?=\d)/g, '$1 ');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+// the last events, for the diagnostics report. Never passwords, keys, chat or clipboard contents.
+const EVENTS = [];
+function logEvent(type, info = '') {
+  EVENTS.push(`${new Date().toISOString().slice(11, 23)} ${type}${info ? ' ' + String(info).slice(0, 160) : ''}`);
+  if (EVENTS.length > 400) EVENTS.shift();
+}
 const t = (k, vars = {}) => (window.I18N.ar[k] ?? k).replace(/\{(\w+)\}/g, (_, v) => vars[v] ?? '');
 const fmtSize = (n) => (n < 1024 ? `${n} ${t('u_b')}` : n < 1048576 ? `${(n / 1024).toFixed(1)} ${t('u_kb')}` : n < 1073741824 ? `${(n / 1048576).toFixed(1)} ${t('u_mb')}` : `${(n / 1073741824).toFixed(2)} ${t('u_gb')}`);
 
@@ -114,6 +120,8 @@ const S = {
   recall: new Map(),           // viewer: id -> { pw, triedAt }, passwords that worked, memory only (automatic reconnect)
   retryTimer: null,
   lastInputAt: 0,              // viewer: last mouse / keyboard event sent (big transfers slow down around it)
+  deskLocked: false, capAge: 0, captureRestartAt: 0,   // host: lock screen / UAC up, capture health
+  serverRtt: null, pingAt: 0,  // time to the relay and back
 };
 
 if (!S.id || !S.key) { S.id = randomId(); S.key = hex(rand(16)); store.set('id', S.id); store.set('key', S.key); }
@@ -170,7 +178,8 @@ function connectWs() {
     if (typeof ev.data === 'string') { try { onText(JSON.parse(ev.data)); } catch (e) { console.error(e); } }
     else onBinary(ev.data);
   };
-  ws.onclose = () => {
+  ws.onclose = (ev) => {
+    logEvent('socket-closed', ev?.code);
     clearInterval(S.pingTimer);
     setWsState('off');
     if (S.pending) failPending(t('err_not_connected'));   // a half-done handshake dies with the socket
@@ -196,8 +205,10 @@ function startPing() {
   S.lastPong = Date.now();
   S.pingTimer = setInterval(() => {
     if (Date.now() - S.lastPong > 60000) { S.ws?.close(); return; } // half-open socket: force a reconnect
+    S.pingAt = performance.now();
     send({ t: 'ping' });
   }, 15000);
+  S.pingAt = performance.now(); send({ t: 'ping' });
 }
 
 /* ---- link state: keep sessions alive across network drops ---- */
@@ -255,6 +266,7 @@ function onRegistered(m) {
   S.reconnectDelay = 1000; setWsState('on'); startPing();
   S.ice = Array.isArray(m.ice) ? m.ice.filter((e) => e && typeof e === 'object' && e.urls).slice(0, 4) : [];
   S.registeredOnce = true;
+  logEvent('registered', `relay sessions=${(m.sessions || []).length} local=${S.sessions.size}`);
   const live = new Set(Array.isArray(m.sessions) ? m.sessions : []);
   // The relay still holds sessions this app knows nothing about: it was restarted while they were open.
   // End them, or the other side stares at a frozen picture for ever.
@@ -281,7 +293,7 @@ function onText(m) {
   switch (m.t) {
     case 'registered': onRegistered(m); break;
     case 'peer': onPeerState(m); break;
-    case 'pong': S.lastPong = Date.now(); break;
+    case 'pong': S.lastPong = Date.now(); if (S.pingAt) S.serverRtt = Math.round(performance.now() - S.pingAt); S.pingAt = 0; break;
     case 'error': onServerError(m); break;
     case 'offline': if (!retryAuto()) failPending(t('err_offline')); break;
     case 'incoming': onIncoming(m.from); break;
@@ -571,15 +583,8 @@ async function acceptIncoming(from, perms, secureMinutes = 60) {
   sendDeskTo(from);   // a viewer joining while the lock screen / UAC is up must know
   if (S.h264) probeH264().then(() => applyHostCfg());
   if (first) {
-    const ch = new Channel();
-    ch.onmessage = onHostFrame;
-    const q = QUALITY.balanced;
-    const primary = Math.max(0, screens.findIndex((s) => s.primary));
-    S.hostMonitor = primary;
-    try {
-      S.codecApplied = hostCodec();
-      await invoke('start_capture', { cfg: { monitor: primary, fps: q.fps, quality: q.quality, scale: q.scale, codec: S.codecApplied }, onFrame: ch });
-    } catch (e) { console.error(e); toast(t('err_capture'), true); }
+    S.hostMonitor = Math.max(0, screens.findIndex((s) => s.primary));
+    await startHostCapture();
     invoke('keep_awake', { on: true }).catch(() => {}); // the host PC must not sleep mid-session
     if (S.view === 'session' && activeViewer()) { toast(t('host_started')); renderSessions(); renderActive(); }   // do not yank the person away from the device they are working on
     else { S.active = HOST_TAB; showView('session'); }
@@ -591,6 +596,45 @@ async function acceptIncoming(from, perms, secureMinutes = 60) {
   broadcastRoster();
   if (wantSecure) grantSecure([hs], secureMinutes);
 }
+
+async function startHostCapture() {
+  const ch = new Channel();
+  ch.onmessage = onHostFrame;
+  const q = QUALITY.balanced;
+  try {
+    S.codecApplied = hostCodec(); S.cfgApplied = false;
+    await invoke('start_capture', { cfg: { monitor: S.hostMonitor, fps: q.fps, quality: q.quality, scale: q.scale, codec: S.codecApplied }, onFrame: ch });
+  } catch (e) { console.error(e); toast(t('err_capture'), true); }
+}
+
+/* ---- the host's own screen: locked / UAC, and a capture that stopped producing ---- */
+const CAPTURE_STALL_MS = 5000, CAPTURE_RESTART_GAP_MS = 15_000;
+let lockedSeen = 0;
+function setDeskLocked(on) {
+  if (S.deskLocked === on) return;
+  S.deskLocked = on;
+  logEvent('desktop', on ? 'locked' : 'normal');
+  for (const s of hostSessions()) sendDeskTo(s.id, true);
+  renderSecureBanner();
+  if (!on) invoke('request_frame').catch(() => {});
+}
+async function pollDesk() {
+  if (!isHosting()) { S.capAge = 0; S.deskLocked = false; lockedSeen = 0; return; }
+  const r = await invoke('capture_status').catch(() => null);
+  if (!r || !isHosting()) return;
+  S.capAge = r.age_ms;
+  // two answers in a row: a desktop switch in progress can look locked for a moment
+  lockedSeen = r.locked ? lockedSeen + 1 : 0;
+  setDeskLocked(lockedSeen >= 2);
+  const stalled = !r.locked && !S.secureDesk && (!r.running || r.age_ms > CAPTURE_STALL_MS);
+  if (stalled && Date.now() - S.captureRestartAt > CAPTURE_RESTART_GAP_MS) {
+    S.captureRestartAt = Date.now();
+    logEvent('capture-restart', `running=${r.running} age=${r.age_ms}`);
+    await invoke('stop_capture').catch(() => {});
+    if (isHosting()) { await startHostCapture(); applyHostCfg(); invoke('request_frame').catch(() => {}); }
+  }
+}
+setInterval(() => pollDesk(), 1000);
 
 let dropped = false;
 // frames of the normal capture (everybody) and of the secure desktop (only viewers granted `secure`)
@@ -698,7 +742,11 @@ function onCtrl(m, s) {
   } else if (m.op === 'audio') { s.audio = !!m.on; hostAudioSync(); }
   else if (m.op === 'echo') sendTo(s, { t: 'echo', ts: num(m.ts, 0, 1e13), cap: S.capAge ?? 0 });
   else if (m.op === 'fa') onFrameAck(s, m.l);
-  else if (m.op === 'refresh') { s.flow?.flush(); s.unackedSince = 0; invoke('request_frame'); }
+  else if (m.op === 'refresh') {
+    // pictures stuck on the way for long are written off; asking for a fresh one must never reset the window
+    if (s.flow?.flight.length && Date.now() - s.flow.flight[0].t > 2000) { s.flow.flush(); s.unackedSince = 0; }
+    invoke('request_frame');
+  }
   else if (m.op === 'release') { if (S.controller === null || S.controller === s.id) invoke('release_all_input'); }
   else if (m.op === 'sas') {
     // Ctrl+Alt+Del: needs control AND the explicit secure grant, a CONNECTED helper, and the input turn.
@@ -805,10 +853,11 @@ function setSecureDesk(on) {
 function sendDeskTo(id, announceUser = false) {
   const s = S.sessions.get(id);
   if (!s || s.role !== 'host' || s.peerDown) return;
-  const state = SecureGate.deskStateFor(s.perms, S.secureDesk);
+  const state = SecureGate.deskStateFor(s.perms, S.secureDesk || S.deskLocked);   // locked without a grant: 'protected'
   if (state !== 'user' || announceUser) send({ t: 'desk', to: id, state });
 }
 function renderSecureBanner() {
+  $('#lock-banner').hidden = !(S.deskLocked && !S.secureDesk && isHosting());
   const el = $('#secure-host-banner');
   const on = S.secureArmed || S.secureAsking;
   el.hidden = !on;
@@ -1043,6 +1092,7 @@ function onPeerMedia(s, buf) {
 function onRouteChange(s, st, prev) {
   if (S.sessions.get(s.id) !== s) return;
   // only a real flip of a live session counts: not the teardown of one that is being closed / dropped
+  if (st !== prev) logEvent('route', `${maskId(s.id)} ${prev} -> ${st}`);
   if (!s.rtcClosing && !s.peerDown && (st === 'direct') !== (prev === 'direct')) {
     // the path changed under the stream: the picture must restart cleanly...
     if (s.role === 'host') {
@@ -1070,7 +1120,7 @@ function addSession(id, role, init) {
   if (role === 'viewer') {
     const prim = s.screens.findIndex((x) => x.primary);
     Object.assign(s, {
-      lastFrameAt: performance.now(), echoAt: performance.now(), rtt: null, probes: 0, probeAt: 0, stalled: false,
+      lastFrameAt: performance.now(), echoAt: performance.now(), rtt: null, probes: 0, probeAt: 0, stalled: false, received: 0, shown: 0,
       quality: 'balanced', monitor: Math.max(0, prim), viewonly: false, waiting: true,
       latest: null, decoding: false, frames: 0, bytes: 0, lastStat: performance.now(), statsText: '', vdec: null, lastKind: 1,
       roster: new Map(), ghosts: new Map(), lastCursors: [], ctl: null,
@@ -1083,6 +1133,7 @@ function addSession(id, role, init) {
   }
   S.sessions.set(id, s);
   markBusy();
+  logEvent('session-start', `${role} ${maskId(id)}`);
   return s;
 }
 function disposeSession(s) {
@@ -1113,6 +1164,7 @@ function endSession(id, msg, { notify = true, error = false } = {}) {
   disposeSession(s);
   S.sessions.delete(id);
   markBusy();
+  logEvent('session-end', `${s.role} ${maskId(id)} ${msg || ''} ${notify ? '' : '(by peer/relay)'}`);
   voiceSync();
   const wasHost = s.role === 'host';
   hostAudioSync();
@@ -1206,6 +1258,7 @@ function retryAuto() {
   return true;
 }
 function reconnectSession(s, byHand = false) {
+  logEvent('stall', `${maskId(s.id)} echo=${Math.round(performance.now() - s.echoAt)}ms frame=${Math.round(performance.now() - s.lastFrameAt)}ms byHand=${byHand}`);
   const r = S.recall.get(s.id);
   const now = Date.now();
   if (!r || (!byHand && now - r.triedAt < RECONNECT_GAP_MS)) {
@@ -1369,6 +1422,7 @@ function renderHostPeers() {
 /* ------------------------------------------------------------------ viewer: video + input */
 function onVideo(s, buf) {
   frameArrived(s);
+  s.received++; s.bytes += buf.byteLength;   // what ARRIVED (frames counts what was drawn)
   if (s.caps?.fa) sendTo(s, { t: 'ctrl', op: 'fa', l: buf.byteLength });
   s.latest = buf;
   if (!s.decoding) pump(s);
@@ -1407,7 +1461,7 @@ async function pump(s) {
       if (s.canvas.width !== bmp.width || s.canvas.height !== bmp.height) { s.canvas.width = bmp.width; s.canvas.height = bmp.height; }
       s.ctx.drawImage(bmp, 0, 0);
       bmp.close();
-      s.frames++; s.bytes += buf.byteLength; s.lastKind = 1;
+      s.frames++; s.shown++; s.lastKind = 1;
       if (s.waiting) { s.waiting = false; if (s.id === S.active) renderActive(); }
     } catch { /* corrupt frame: skip */ }
   }
@@ -2676,6 +2730,34 @@ const ringingVoice = () => [...S.sessions.values()].find((s) => s.voice?.state =
 $('#voice-accept').addEventListener('click', () => { const s = ringingVoice(); if (s) voiceToggle(s); });
 $('#voice-reject').addEventListener('click', () => { ringingVoice()?.voice.reject(); });
 
+/* ------------------------------------------------------------------ diagnostics report */
+const maskId = (id) => String(id).replace(/^(\d{3})\d{3}(\d{3})$/, '$1***$2');
+async function diagnosticsText() {
+  let version = '?';
+  try { version = await window.__TAURI__.app.getVersion(); } catch { /* ignore */ }
+  const ms = (v) => (v === null || v === undefined ? '-' : `${Math.round(v)}ms`);
+  const now = performance.now();
+  const lines = [
+    `Zaki Link ${version}  ${new Date().toISOString()}  id=${maskId(S.id)}`,
+    `server=${S.server} socket=${S.wsState} serverRtt=${ms(S.serverRtt)} linkDown=${S.linkDown} buffered=${S.ws?.bufferedAmount ?? '-'}`,
+    `settings: unattended=${S.unattended} rotate=${S.rotate} clip=${S.clipSync} clipFiles=${S.clipFiles} direct=${S.direct} h264=${S.h264} autoUpdate=${upd.auto} updating=${S.updating}`,
+    `host: locked=${S.deskLocked} captureAge=${S.capAge}ms secureArmed=${S.secureArmed}`,
+  ];
+  for (const s of S.sessions.values()) {
+    lines.push(`session ${s.role} ${maskId(s.id)} route=${s.rtc?.state || 'relay'} peerDown=${s.peerDown} caps=${s.caps ? Object.keys(s.caps).filter((k) => s.caps[k]).join(',') : 'pending'}`
+      + (s.role === 'viewer' ? ` rtt=${ms(s.rtt)} received=${s.received} shown=${s.shown} lastFrame=${ms(now - s.lastFrameAt)} desk=${s.deskState || 'user'} quality=${s.quality} stalled=${s.stalled}`
+        : s.flow ? ` window=${s.flow.w.toFixed(1)} base=${isFinite(s.flow.base) ? Math.round(s.flow.base) : '-'}ms inAir=${s.flow.flight.length} lost=${s.flow.lost}` : ' (no flow control: older viewer)'));
+  }
+  return [...lines, '', ...EVENTS].join('\r\n');
+}
+$('#btn-diag').addEventListener('click', async () => {
+  try {
+    const path = await invoke('save_diagnostics', { text: await diagnosticsText() });
+    toast(t('diag_saved'));
+    invoke('reveal_download', { path }).catch(() => {});
+  } catch { toast(t('diag_failed'), true); }
+});
+
 /* ------------------------------------------------------------------ auto update */
 // The relay serves a signed update feed; the native updater verifies the signature before installing.
 const upd = { found: null, busy: false, checking: false, failed: null, timer: null, auto: store.get('autoupdate', true) };
@@ -2715,6 +2797,7 @@ function scheduleAutoUpdate() {
   if (!upd.auto || !upd.found || upd.busy || upd.failed === upd.found.version || !updateIdle()) return;
   if (Date.now() - S.lastBusyAt < UPDATE_QUIET_MS) return;
   toast(t('update_auto_soon'));
+  logEvent('update', 'automatic install ' + upd.found.version);
   installUpdate();
 }
 async function installUpdate() {
