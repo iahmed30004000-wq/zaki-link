@@ -28,7 +28,7 @@
   const DEAD_MS = 8000;
   const MEDIA_IDLE_MS = 4000;            // viewer: no picture for this long -> ask for a fresh frame...
   const MEDIA_ANSWER_MS = 5000;          // ...and if none arrives either, the media path is stuck: back to the relay
-  const MEDIA_HIGH = 1024 * 1024;        // do not start a frame while more than this is still buffered
+  const MEDIA_HIGH = 256 * 1024;         // do not start a frame while more than this is still buffered (more is only lag)
   const RETRY_MS = [30000, 120000, 300000];
   const COOLDOWN_MS = 300000;            // after the last retry failed: try again from scratch this much later
   const MIN_RESTART_MS = 5000;           // retryNow() (a caps change) is ignored when an attempt started this recently

@@ -141,10 +141,13 @@ function sendBin(kind, payload, peer) {
  * caps ride as extra fields in accept/hello/caps messages; a 0.4.0 peer ignores them, which is
  * exactly "no h264, no direct". */
 const rtcSupported = () => typeof window.ZLDirect === 'function' && window.ZLDirect.supported();
-const myCaps = () => ({ v: 2, h264: S.vdecOk, rtc: rtcSupported() && S.direct, echo: true });
-const normCaps = (c) => ({ h264: !!c && c.h264 === true, rtc: !!c && c.rtc === true, echo: !!c && c.echo === true });
+const myCaps = () => ({ v: 2, h264: S.vdecOk, rtc: rtcSupported() && S.direct, echo: true, fa: true });
+const normCaps = (c) => ({ h264: !!c && c.h264 === true, rtc: !!c && c.rtc === true, echo: !!c && c.echo === true, fa: !!c && c.fa === true });
 // s.caps stays null ("pending") until the peer's hello/accept/caps says what it can do
-function setCaps(s, c) { clearTimeout(s.capsTimer); s.capsTimer = null; s.caps = normCaps(c); }
+function setCaps(s, c) {
+  clearTimeout(s.capsTimer); s.capsTimer = null; s.caps = normCaps(c);
+  if (s.role === 'host' && s.caps.fa && !s.flow && window.ZLFlow) s.flow = new window.ZLFlow.FrameFlow({ fps: s.cfg?.fps ?? QUALITY.balanced.fps });
+}
 const CTL_TYPES = new Set(['input', 'ctrl', 'cursors', 'echo']);
 // input / ctrl / cursors take the direct channel when it is open (never both paths); everything else,
 // and every fallback, goes over the relay.
@@ -236,6 +239,7 @@ function onPeerState(m) {
   s.peerDown = down;
   if (s.role === 'host') { hostAudioSync(); applyHostCfg(); }
   if (down) {
+    s.flow?.flush(); s.unackedSince = 0;
     failLiveTransfers(s.id);
     s.voice?.stop();   // a peer that reconnects starts with voice off: never leave our mic open towards nobody
     if (S.controller === s.id) { S.controller = null; invoke('release_all_input').catch(() => {}); }
@@ -603,13 +607,17 @@ function distributeFrame(ab, secureFrame) {
   const targets = SecureGate.frameRecipients(hostSessions(), secureFrame);   // lock screen / UAC pixels: grant holders only
   for (const s of targets) {
     if (s.peerDown || (kind === 5 && !s.caps?.h264)) continue;
+    // too many pictures still on their way to this viewer: skip this one; a fresh frame follows its next ack
+    if (kind === 1 && s.flow && !s.flow.canSend()) { s.wantFrame = true; continue; }
     // after any drop an H.264 viewer cannot use P-frames until the next IDR: skip them (and ask for one)
     if (s.needKey && !key) { dropped = true; continue; }
     (s.rtc?.state === 'direct' ? direct : viaRelay).push(s);
   }
   const done = (s, ok) => {
-    if (ok) { if (key) s.needKey = false; }
-    else { dropped = true; if (kind === 5) s.needKey = true; }
+    if (ok) {
+      if (key) s.needKey = false;
+      if (kind === 1 && s.flow) { s.flow.onSent(ab.byteLength); s.unackedSince ||= Date.now(); }
+    } else { dropped = true; if (kind === 5) s.needKey = true; }
   };
   // the peer id lives in the frame header, so every viewer needs its own id in it. A direct send reads
   // the buffer synchronously (whole frame or nothing; never also over the relay: the paths would reorder),
@@ -623,9 +631,23 @@ function distributeFrame(ab, secureFrame) {
     done(s, true);
   });
 }
+const VIEWER_GONE_MS = 45_000;   // pictures sent, not one acknowledged for this long: nobody is watching
 setInterval(() => {
   if (dropped && isHosting() && !S.linkDown && S.ws?.bufferedAmount < 200_000) { dropped = false; invoke('request_frame'); }
+  for (const s of hostSessions()) {
+    if (!s.flow) continue;
+    if (s.peerDown || S.linkDown) { s.unackedSince = 0; continue; }
+    // a skipped picture whose window opened again without an ack (lost on the way): the screen may be still now
+    if (s.wantFrame && s.flow.canSend()) { s.wantFrame = false; invoke('request_frame').catch(() => {}); }
+    if (s.unackedSince && Date.now() - s.unackedSince > VIEWER_GONE_MS) endSession(s.id, t('viewer_gone'), { error: true });
+  }
 }, 300);
+function onFrameAck(s, len) {
+  if (!s.flow) return;
+  s.flow.onAck(num(len, 0, 4_000_000));
+  s.unackedSince = s.flow.flight.length ? s.flow.flight[0].t : 0;
+  if (s.wantFrame && s.flow.canSend()) { s.wantFrame = false; invoke('request_frame').catch(() => {}); }
+}
 
 /* host: remote input, with one "driver" at a time */
 function num(v, lo, hi) { v = Number(v); return Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : lo; }
@@ -672,7 +694,8 @@ function onCtrl(m, s) {
     applyHostCfg();
   } else if (m.op === 'audio') { s.audio = !!m.on; hostAudioSync(); }
   else if (m.op === 'echo') sendTo(s, { t: 'echo', ts: num(m.ts, 0, 1e13), cap: S.capAge ?? 0 });
-  else if (m.op === 'refresh') invoke('request_frame');
+  else if (m.op === 'fa') onFrameAck(s, m.l);
+  else if (m.op === 'refresh') { s.flow?.flush(); s.unackedSince = 0; invoke('request_frame'); }
   else if (m.op === 'release') { if (S.controller === null || S.controller === s.id) invoke('release_all_input'); }
   else if (m.op === 'sas') {
     // Ctrl+Alt+Del: needs control AND the explicit secure grant, a CONNECTED helper, and the input turn.
@@ -850,6 +873,7 @@ function applyHostCfg() {
     return void invoke('set_capture', { cfg: { monitor: S.hostMonitor, fps: q.fps, quality: q.quality, scale: q.scale, codec } }).catch(() => {});
   }
   S.cfgApplied = true; S.codecApplied = codec;
+  for (const x of hostSessions()) x.flow?.setFps(x.cfg?.fps ?? fps);
   invoke('set_capture', { cfg: { monitor: S.hostMonitor, fps, quality, scale, codec } }).catch(() => {});
 }
 
@@ -1019,7 +1043,7 @@ function onRouteChange(s, st, prev) {
   if (!s.rtcClosing && !s.peerDown && (st === 'direct') !== (prev === 'direct')) {
     // the path changed under the stream: the picture must restart cleanly...
     if (s.role === 'host') {
-      s.needKey = true;
+      s.needKey = true; s.flow?.flush(); s.unackedSince = 0;
       // ...and what THIS viewer holds must not stay held. Windows has one keyboard/pointer shared by every viewer,
       // so nothing is released unless this session is the one driving it right now.
       if (S.controller === s.id) invoke('release_all_input').catch(() => {});
@@ -1341,6 +1365,7 @@ function renderHostPeers() {
 /* ------------------------------------------------------------------ viewer: video + input */
 function onVideo(s, buf) {
   frameArrived(s);
+  if (s.caps?.fa) sendTo(s, { t: 'ctrl', op: 'fa', l: buf.byteLength });
   s.latest = buf;
   if (!s.decoding) pump(s);
 }

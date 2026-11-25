@@ -23,7 +23,8 @@ const ps = (cmd) => execFileSync('powershell', ['-NoProfile', '-Command', cmd]).
 for (const x of [H, V]) await x.ev(`(()=>{ S.clipSync=false; arbitrate = () => false; ${opt.direct ? "S.direct = true; store.set('direct', true);" : ''} store.set('server','${RELAY}'); S.server='${RELAY}'; S.reconnectDelay=1000; connectWs(); })()`);
 for (const x of [H, V]) await x.until(`S.wsState==='on' && S.server==='${RELAY}'`, 'online');
 const id = await H.ev('S.id'), pw = await H.ev('S.pw');
-await H.ev(`S.unattended = true`);   // like the user's remote PC: no consent dialog
+await H.ev(`(() => { S.unattended = true; store.set('unattended', true); store.set('clipsync', false); })()`);   // like an unattended remote PC; persisted so a restart keeps it
+await V.ev(`store.set('clipsync', false)`);
 await V.ev(`startConnect('${id}')`); await V.until(`document.querySelector('#dlg-password').open`, 'pw');
 await V.ev(`(()=>{document.querySelector('#pw-input').value='${pw}'; document.querySelector('#dlg-password button[value=connect]').click();})()`);
 await V.until(`S.sessions.size===1 && !S.sessions.values().next().value.waiting`, 'first frame');
@@ -33,7 +34,7 @@ const hooks = async () => {
 await hooks();
 await V.ev(`(() => { window.__v = { arr: 0 }; const ov = onVideo; onVideo = function (s, b) { __v.arr++; return ov(s, b); };
   const s = [...S.sessions.values()][0]; let n = 0;
-  setInterval(() => { const x = [...S.sessions.values()][0]; if (!x) return; sendTo(x, { t: 'ctrl', op: 'refresh' }); sendTo(x, { t: 'input', k: 'mm', x: (++n % 1000) / 1000, y: 0.5 }); }, 500); })()`);
+  setInterval(() => { const x = [...S.sessions.values()][0]; if (!x) return; sendTo(x, { t: 'ctrl', op: 'refresh' }); if (!window.__noInput) sendTo(x, { t: 'input', k: 'mm', x: (++n % 1000) / 1000, y: 0.5 }); }, 500); })()`);
 console.log(`# event=${EVENT} at=${AT}s direct=${opt.direct ? 1 : 0} relay=${RELAY}`);
 console.log('sec | viewer: frames/2s route sessions peerDown link ws | host: frames-made/2s inputs/2s route sessions peerDown link ws');
 let fired = false;
@@ -47,8 +48,9 @@ for (let sec = 2; sec <= SECS; sec += 2) {
     else if (EVENT === 'hdirectoff') await H.ev(`applyExperimental(false, S.h264)`);
     else if (EVENT === 'vdirectoff') await V.ev(`applyExperimental(false, S.h264)`);
     else if (EVENT === 'hkill') {
+      await V.ev(`window.__noInput = true`);
       // like an update / crash: the host app dies without saying goodbye and comes back a few seconds later with the same identity
-      console.log('  ' + execFileSync('powershell', ['-NoProfile', '-File', new URL('./relaunch-host.ps1', import.meta.url).pathname.slice(1), '-Down', String(Number(opt.down ?? 6))]).toString().trim());
+      console.log('  ' + execFileSync('powershell', ['-NoProfile', '-File', new URL('./relaunch-host.ps1', import.meta.url).pathname.slice(1), '-Down', String(Number(opt.down ?? 6)), ...(opt.back ? ['-Exe', opt.back] : [])]).toString().trim());
       for (let i = 0; i < 20; i++) { try { H = await attach(9222); break; } catch { await sleep(500); } }
     }
     else if (EVENT === 'hhang') H.ev(`(() => { const t = Date.now(); while (Date.now() - t < ${Number(opt.ms ?? 12000)}) {} })()`, 500);

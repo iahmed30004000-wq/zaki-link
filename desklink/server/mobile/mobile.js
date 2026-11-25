@@ -152,7 +152,8 @@
     if (buf.byteLength < 6 || !S.sess) return;
     const u8 = new Uint8Array(buf);
     if (new DataView(buf).getUint32(0) !== S.sess.id) return;
-    if (u8[4] === 1) onVideo(buf);    // kinds 2 (file), 3 (audio), 4 (clipboard image) are not supported here
+    // pictures are acknowledged on arrival: the host only keeps a few on their way, so a slow line never piles up lag
+    if (u8[4] === 1) { send({ t: 'ctrl', to: S.sess.id, op: 'fa', l: buf.byteLength }); onVideo(buf); }   // kinds 2 (file), 3 (audio), 4 (clipboard image) are not supported here
     else if (u8[4] === 6 && V.eng && V.call?.active) V.eng.onPacket(vsess(), buf);   // voice chat
   }
 
@@ -226,7 +227,7 @@
     clearTimeout(pend.timer);
     S.pending = null;
     setConnecting(false);
-    send({ t: 'hello', to: m.from, name: t('device_name') });
+    send({ t: 'hello', to: m.from, name: t('device_name'), caps: { fa: true } });
     startSession(m.from, P.parseAccept(m), false);
   }
   function onBye(m) {
