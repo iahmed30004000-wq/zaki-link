@@ -15,6 +15,7 @@ mod helper_shared;
 mod helper_client;
 mod h264;
 mod input;
+mod own_window;
 mod power;
 mod route;
 mod secret;
@@ -433,13 +434,19 @@ fn main() {
                     fileset::sweep_old(&dl.join("ZakiLink"), fileset::STALE_AFTER);
                 });
             }
-            tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::App("index.html".into()))
+            let window = tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::App("index.html".into()))
                 .title("Zaki Link")
                 .inner_size(win_w, win_h)
                 .min_inner_size(640f64.min(win_w), 400f64.min(win_h))
                 .center()
                 .additional_browser_args(&args)
                 .build()?;
+            #[cfg(windows)]
+            if let Ok(h) = window.hwnd() {
+                own_window::block_window_menu(h.0 as isize);
+            }
+            #[cfg(not(windows))]
+            let _ = window;
             Ok(())
         })
         .manage(AppState {

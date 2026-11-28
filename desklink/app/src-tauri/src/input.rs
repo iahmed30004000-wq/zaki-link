@@ -3,6 +3,7 @@
 //! independent and behave the same as physical key presses on the host.
 
 use crate::capture::Geometry;
+use crate::own_window::OwnWindow;
 // The event type and the scancode table live in the helper crate's shared sources, so the app and
 // the secure-desktop helper can never drift apart (see main.rs for how they are included).
 pub use crate::helper_shared::input_event::InputEvent;
@@ -17,6 +18,8 @@ use std::sync::Mutex;
 #[derive(Default)]
 pub struct HeldState {
     held: Mutex<HeldSet>,
+    /// presses on our own title bar / border are handled here, never injected (see own_window.rs)
+    own: OwnWindow,
 }
 
 #[cfg(windows)]
@@ -47,9 +50,10 @@ mod win {
         }
     }
 
-    pub fn move_to(g: Geometry, nx: f64, ny: f64) {
+    /// Moves the pointer; returns the screen pixel it was sent to.
+    pub fn move_to(g: Geometry, nx: f64, ny: f64) -> Option<(i32, i32)> {
         if g.width == 0 || g.height == 0 {
-            return;
+            return None;
         }
         let px = g.x as f64 + nx.clamp(0.0, 1.0) * (g.width as f64 - 1.0);
         let py = g.y as f64 + ny.clamp(0.0, 1.0) * (g.height as f64 - 1.0);
@@ -57,12 +61,13 @@ mod win {
             let (vx, vy) = (GetSystemMetrics(SM_XVIRTUALSCREEN) as f64, GetSystemMetrics(SM_YVIRTUALSCREEN) as f64);
             let (vw, vh) = (GetSystemMetrics(SM_CXVIRTUALSCREEN) as f64, GetSystemMetrics(SM_CYVIRTUALSCREEN) as f64);
             if vw < 1.0 || vh < 1.0 {
-                return;
+                return None;
             }
             let ax = (((px - vx) * 65535.0) / (vw - 1.0)).round() as i32;
             let ay = (((py - vy) * 65535.0) / (vh - 1.0)).round() as i32;
             send(&[mouse(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK, ax, ay, 0)]);
         }
+        Some((px.round() as i32, py.round() as i32))
     }
 
     pub fn button(b: u8, down: bool) {
@@ -126,15 +131,21 @@ pub fn init() {
 pub fn apply(held: &HeldState, geo: Geometry, ev: InputEvent) {
     #[cfg(windows)]
     match ev {
-        InputEvent::MouseMove { x, y } => win::move_to(geo, x, y),
+        InputEvent::MouseMove { x, y } => {
+            if let Some(pt) = win::move_to(geo, x, y) {
+                held.own.moved(pt);
+            }
+        }
         InputEvent::MouseDown { b } => {
-            if held.held.lock().unwrap().button_down(b) {
+            if !held.own.press(b) && held.held.lock().unwrap().button_down(b) {
                 win::button(b, true);
             }
         }
         InputEvent::MouseUp { b } => {
-            held.held.lock().unwrap().button_up(b);
-            win::button(b, false);
+            if !held.own.release(b) {
+                held.held.lock().unwrap().button_up(b);
+                win::button(b, false);
+            }
         }
         InputEvent::Wheel { dx, dy } => win::wheel(dx, dy),
         InputEvent::KeyDown { code } => {
@@ -156,6 +167,7 @@ pub fn apply(held: &HeldState, geo: Geometry, ev: InputEvent) {
 }
 
 pub fn release_all(held: &HeldState) {
+    held.own.cancel();
     #[cfg(windows)]
     {
         let (keys, buttons) = held.held.lock().unwrap().take_all();
