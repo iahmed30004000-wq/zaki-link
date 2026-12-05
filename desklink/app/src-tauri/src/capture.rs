@@ -16,7 +16,7 @@
 //! inside the capture backend (restarts instead of silently freezing).
 
 use crate::h264::{self, H264Encoder};
-use jpeg_encoder::{ColorType, Encoder, SamplingFactor};
+use crate::picture::{self, downscale};
 use serde::{Deserialize, Serialize};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -338,9 +338,7 @@ fn emit(lp: &mut Loop, cfg: &CaptureCfg, channel: &Channel<InvokeResponseBody>, 
 
     let mut out = Vec::with_capacity(lp.last_out.max(64 * 1024) + 4096);
     out.extend_from_slice(&[0, 0, 0, 0, 1]);
-    let mut enc = Encoder::new(&mut out, cfg.quality.clamp(1, 100));
-    enc.set_sampling_factor(SamplingFactor::R_4_2_0);
-    if enc.encode(data, ow as u16, oh as u16, ColorType::Rgba).is_ok() {
+    if picture::encode_jpeg(&mut out, data, ow, oh, cfg.quality.clamp(1, 100)) {
         lp.last_out = out.len();
         if channel.send(InvokeResponseBody::Raw(out)).is_err() {
             return Flow::Stop;
@@ -359,20 +357,5 @@ fn hash_blocks(raw: &[u8], width: u32, out: &mut Vec<u64>) {
             h = h.rotate_left(27);
         }
         out.push(h);
-    }
-}
-
-/// Nearest-neighbour downscale of an RGBA buffer (fast, good enough for a
-/// bandwidth-saving mode).
-fn downscale(src: &[u8], sw: u32, sh: u32, dw: u32, dh: u32, dst: &mut Vec<u8>) {
-    dst.clear();
-    dst.reserve((dw * dh * 4) as usize);
-    let xmap: Vec<usize> = (0..dw).map(|x| ((x as u64 * sw as u64) / dw as u64) as usize * 4).collect();
-    for y in 0..dh {
-        let sy = ((y as u64 * sh as u64) / dh as u64) as usize;
-        let row = &src[sy * sw as usize * 4..(sy + 1) * sw as usize * 4];
-        for &sx in &xmap {
-            dst.extend_from_slice(&row[sx..sx + 4]);
-        }
     }
 }

@@ -16,6 +16,7 @@ mod helper_client;
 mod h264;
 mod input;
 mod own_window;
+mod picture;
 mod power;
 mod route;
 mod secret;
