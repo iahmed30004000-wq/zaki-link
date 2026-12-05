@@ -89,6 +89,7 @@ const S = {
   server: store.get('server', DEFAULT_SERVER),
   rotate: store.get('rotate', true), unattended: store.get('unattended', false), clipSync: store.get('clipsync', true),
   clipFiles: store.get('clipfiles', false),   // opt-in: every Explorer Ctrl+C would otherwise be offered to the peer
+  autoQuality: store.get('autoquality', true),   // a slow line lowers the picture to the "speed" settings for a while (with a notice)
   direct: store.get('direct', false),   // opt-in: peer-to-peer data channel next to the relay (default OFF)
   h264: store.get('h264', false),       // opt-in: H.264 instead of per-frame JPEG when this PC is shared (default OFF)
   ice: [],                              // STUN/TURN list pushed by the relay in `registered` (default none)
@@ -150,12 +151,14 @@ function sendBin(kind, payload, peer) {
  * caps ride as extra fields in accept/hello/caps messages; a 0.4.0 peer ignores them, which is
  * exactly "no h264, no direct". */
 const rtcSupported = () => typeof window.ZLDirect === 'function' && window.ZLDirect.supported();
-const myCaps = () => ({ v: 2, h264: S.vdecOk, rtc: rtcSupported() && S.direct, echo: true, fa: true, ci: !!window.ZLBulk });
-const normCaps = (c) => ({ h264: !!c && c.h264 === true, rtc: !!c && c.rtc === true, echo: !!c && c.echo === true, fa: !!c && c.fa === true, ci: !!c && c.ci === true });
+const myCaps = () => ({ v: 2, h264: S.vdecOk, rtc: rtcSupported() && S.direct, echo: true, fa: true, ci: !!window.ZLBulk, aq: S.autoQuality && !!window.ZLAdapt });
+const normCaps = (c) => ({ h264: !!c && c.h264 === true, rtc: !!c && c.rtc === true, echo: !!c && c.echo === true, fa: !!c && c.fa === true, ci: !!c && c.ci === true, aq: !!c && c.aq === true });
 // s.caps stays null ("pending") until the peer's hello/accept/caps says what it can do
 function setCaps(s, c) {
   clearTimeout(s.capsTimer); s.capsTimer = null; s.caps = normCaps(c);
   if (s.role === 'host' && s.caps.fa && !s.flow && window.ZLFlow) s.flow = new window.ZLFlow.FrameFlow({ fps: s.cfg?.fps ?? QUALITY.balanced.fps });
+  // automatic quality drop: only for a viewer that says it understands the notice (caps.aq) and has flow control
+  if (s.role === 'host') { if (s.caps.aq && s.caps.fa && window.ZLAdapt) s.aq ||= new window.ZLAdapt.QualityAdapt(); else s.aq = null; }
 }
 const CTL_TYPES = new Set(['input', 'ctrl', 'cursors', 'echo']);
 // input / ctrl / cursors take the direct channel when it is open (never both paths); everything else,
@@ -310,6 +313,7 @@ function onText(m) {
     case 'ctrl': { const s = S.sessions.get(m.from); if (s?.role === 'host') onCtrl(m, s); break; }
     case 'desk': onDesk(m); break;
     case 'echo': { const s = S.sessions.get(m.from); if (s?.role === 'viewer') onEcho(m, s); break; }
+    case 'aq': { const s = S.sessions.get(m.from); if (s?.role === 'viewer') onAq(m, s); break; }
     case 'rtc': onRtc(m); break;
     case 'caps': onCaps(m); break;
     case 'chat': onChat(m); break;
@@ -656,7 +660,7 @@ function distributeFrame(ab, secureFrame) {
   for (const s of targets) {
     if (s.peerDown || (kind === 5 && !s.caps?.h264)) continue;
     // too many pictures still on their way to this viewer: skip this one; a fresh frame follows its next ack
-    if (kind === 1 && s.flow && !s.flow.canSend()) { s.wantFrame = true; continue; }
+    if (kind === 1 && s.flow && !s.flow.canSend()) { s.wantFrame = true; s.aq?.wanted(); continue; }
     // after any drop an H.264 viewer cannot use P-frames until the next IDR: skip them (and ask for one)
     if (s.needKey && !key) { dropped = true; continue; }
     (s.rtc?.state === 'direct' ? direct : viaRelay).push(s);
@@ -664,7 +668,7 @@ function distributeFrame(ab, secureFrame) {
   const done = (s, ok) => {
     if (ok) {
       if (key) s.needKey = false;
-      if (kind === 1 && s.flow) { s.flow.onSent(ab.byteLength); s.unackedSince ||= Date.now(); }
+      if (kind === 1 && s.flow) { s.flow.onSent(ab.byteLength); s.aq?.sent(); s.unackedSince ||= Date.now(); }
     } else { dropped = true; if (kind === 5) s.needKey = true; }
   };
   // the peer id lives in the frame header, so every viewer needs its own id in it. A direct send reads
@@ -685,6 +689,7 @@ setInterval(() => {
   for (const s of hostSessions()) {
     if (!s.flow) continue;
     if (s.peerDown || S.linkDown) { s.unackedSince = 0; continue; }
+    if (s.aq) adaptQuality(s);
     // a skipped picture whose window opened again without an ack (lost on the way): the screen may be still now
     if (s.wantFrame && s.flow.canSend()) { s.wantFrame = false; invoke('request_frame').catch(() => {}); }
     if (s.unackedSince && Date.now() - s.unackedSince > VIEWER_GONE_MS) endSession(s.id, t('viewer_gone'), { error: true });
@@ -734,11 +739,14 @@ function onRemoteInput(m, s) {
 }
 function onCtrl(m, s) {
   if (m.op === 'cfg') {
+    const prevQuality = s.cfg?.quality;
     s.cfg = {
       monitor: m.monitor === undefined ? S.hostMonitor : num(m.monitor, 0, 16) | 0, fps: num(m.fps, 1, 60) | 0,
       quality: num(m.quality, 10, 95) | 0, scale: num(m.scale, 0.25, 1),
     };
     S.hostMonitor = s.cfg.monitor;
+    // the person picked another quality themselves: that beats the automatic drop (it stays away for a while)
+    if (s.aq && prevQuality !== undefined && prevQuality !== s.cfg.quality && s.aq.reset()) sendTo(s, { t: 'aq', on: false });
     applyHostCfg();
   } else if (m.op === 'audio') { s.audio = !!m.on; hostAudioSync(); }
   else if (m.op === 'echo') sendTo(s, { t: 'echo', ts: num(m.ts, 0, 1e13), cap: S.capAge ?? 0 });
@@ -909,14 +917,25 @@ async function probeH264() {
   if (S.h264Sup === null) { try { S.h264Sup = !!(await invoke('h264_supported')); } catch { S.h264Sup = false; } }
   return S.h264Sup;
 }
+// what a viewer is served: what it asked for, or the "speed" settings while the automatic drop is on for it
+const servedCfg = (x) => (x.aq?.active && x.cfg ? window.ZLAdapt.lowered(x.cfg, QUALITY.speed) : x.cfg);
+function adaptQuality(s) {
+  s.aq.eligible = window.ZLAdapt.canLower(s.cfg, QUALITY.speed);
+  const ev = s.aq.tick(s.flow.w);
+  if (!ev) return;
+  logEvent('quality', `auto drop ${ev} viewer=${s.id}`);
+  sendTo(s, { t: 'aq', on: ev === 'on' });
+  applyHostCfg();
+}
 function applyHostCfg() {
   if (!isHosting()) return;
   const codec = hostCodec();
   let fps = 1, quality = 10, scale = 0.25, any = false;
   for (const x of hostSessions()) {
-    if (!x.cfg) continue;
+    const c = servedCfg(x);
+    if (!c) continue;
     any = true;
-    fps = Math.max(fps, x.cfg.fps); quality = Math.max(quality, x.cfg.quality); scale = Math.max(scale, x.cfg.scale);
+    fps = Math.max(fps, c.fps); quality = Math.max(quality, c.quality); scale = Math.max(scale, c.scale);
   }
   if (!any) {
     // nobody has asked for anything (yet, or any more): go back to the defaults only if a viewer had changed them
@@ -926,7 +945,7 @@ function applyHostCfg() {
     return void invoke('set_capture', { cfg: { monitor: S.hostMonitor, fps: q.fps, quality: q.quality, scale: q.scale, codec } }).catch(() => {});
   }
   S.cfgApplied = true; S.codecApplied = codec;
-  for (const x of hostSessions()) x.flow?.setFps(x.cfg?.fps ?? fps);
+  for (const x of hostSessions()) x.flow?.setFps(servedCfg(x)?.fps ?? fps);
   invoke('set_capture', { cfg: { monitor: S.hostMonitor, fps, quality, scale, codec } }).catch(() => {});
 }
 
@@ -1481,11 +1500,19 @@ setInterval(() => { // per-session throughput, shown for the tab you are looking
   $('#stats').textContent = a && !a.waiting ? a.statsText : '';
   renderRoute();
 }, 1000);
+// the host lowered (or restored) the picture because the line is slow: say so, and keep saying so while it lasts
+function onAq(m, s) {
+  s.aq = m.on === true;
+  toast(t(s.aq ? 'aq_on' : 'aq_off'));
+  renderRoute();
+}
 function renderRoute() {
   const a = activeViewer();
   const b = $('#route-badge');
   b.hidden = !a || a.waiting;
   if (!b.hidden) { b.textContent = t(a.rtc?.state === 'direct' ? 'route_direct' : 'route_relay'); b.classList.toggle('direct', a.rtc?.state === 'direct'); }
+  const q = $('#aq-badge');
+  q.hidden = !a || a.waiting || !a.aq;
   const l = $('#lat-badge');
   l.hidden = !a || a.waiting || a.rtt === null;
   if (!l.hidden) {
@@ -1515,7 +1542,7 @@ function applyCfgAll() {
     if (on) sendTo(s, { t: 'ctrl', op: 'refresh' });
   }
 }
-$('#quality').addEventListener('change', () => { const a = activeViewer(); if (!a) return; a.quality = $('#quality').value; sendCfg(a); });
+$('#quality').addEventListener('change', () => { const a = activeViewer(); if (!a) return; a.quality = $('#quality').value; a.aq = false; sendCfg(a); renderRoute(); });
 $('#monitor').addEventListener('change', () => { const a = activeViewer(); if (!a) return; a.monitor = Number($('#monitor').value) || 0; a.waiting = true; renderActive(); sendCfg(a); });
 
 function wireCanvas(s) {
@@ -2201,6 +2228,7 @@ $('#btn-settings').addEventListener('click', async () => {
   $('#set-rotate').checked = S.rotate; $('#set-unattended').checked = S.unattended; $('#set-clip').checked = S.clipSync;
   $('#set-clipfiles').checked = S.clipFiles;
   $('#set-autoupdate').checked = upd.auto;
+  $('#set-autoquality').checked = S.autoQuality;
   $('#set-direct').checked = S.direct; $('#set-h264').checked = S.h264;
   $('#set-direct').disabled = !rtcSupported();
   // H.264 needs an encoder on this PC (Windows N without the Media Feature Pack has none) and, to watch it, WebCodecs H.264
@@ -2225,6 +2253,8 @@ $('#dlg-settings').addEventListener('close', () => {
   S.clipSync = $('#set-clip').checked; store.set('clipsync', S.clipSync);
   S.clipFiles = $('#set-clipfiles').checked; store.set('clipfiles', S.clipFiles);
   upd.auto = $('#set-autoupdate').checked; store.set('autoupdate', upd.auto);
+  const aqNow = $('#set-autoquality').checked;
+  if (aqNow !== S.autoQuality) { S.autoQuality = aqNow; store.set('autoquality', aqNow); broadcastCaps(); }
   if (!upd.auto) { clearTimeout(upd.timer); upd.timer = null; }
   applyExperimental($('#set-direct').checked, $('#set-h264').checked);
   if (changed) {
@@ -2742,7 +2772,7 @@ async function diagnosticsText() {
   const lines = [
     `Zaki Link ${version}  ${new Date().toISOString()}  id=${maskId(S.id)}`,
     `server=${S.server} socket=${S.wsState} serverRtt=${ms(S.serverRtt)} linkDown=${S.linkDown} buffered=${S.ws?.bufferedAmount ?? '-'}`,
-    `settings: unattended=${S.unattended} rotate=${S.rotate} clip=${S.clipSync} clipFiles=${S.clipFiles} direct=${S.direct} h264=${S.h264} autoUpdate=${upd.auto} updating=${S.updating}`,
+    `settings: unattended=${S.unattended} rotate=${S.rotate} clip=${S.clipSync} clipFiles=${S.clipFiles} direct=${S.direct} h264=${S.h264} autoUpdate=${upd.auto} autoQuality=${S.autoQuality} updating=${S.updating}`,
     `host: locked=${S.deskLocked} captureAge=${S.capAge}ms secureArmed=${S.secureArmed}`,
   ];
   for (const s of S.sessions.values()) {

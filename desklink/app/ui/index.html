@@ -13,6 +13,7 @@
   <script src="secure-gate.js" defer></script>
   <script src="voice.js" defer></script>
   <script src="flow.js" defer></script>
+  <script src="adapt.js" defer></script>
   <script src="bulk.js" defer></script>
   <script src="app.js" defer></script>
 </head>
@@ -109,6 +110,7 @@
       <div class="bar-tools">
         <span id="stats" class="muted mono" aria-live="off"></span>
         <span class="badge" id="route-badge" hidden></span>
+        <span class="badge" id="aq-badge" hidden data-i18n="aq_badge" data-i18n-title="aq_hint"></span>
         <span class="badge" id="lat-badge" hidden></span>
         <label class="inline" id="monitor-wrap"><span data-i18n="monitor"></span>
           <select id="monitor"></select></label>
@@ -266,6 +268,7 @@
       <p class="hint" data-i18n="h264_hint"></p>
       <p class="hint" id="h264-note" hidden></p>
       <label class="check"><input type="checkbox" id="set-autoupdate"><span data-i18n="update_auto"></span></label>
+      <label class="check"><input type="checkbox" id="set-autoquality"><span data-i18n="aq_setting"></span></label>
       <p class="hint" data-i18n="update_auto_hint"></p>
       <div class="app-foot">
         <button type="button" class="btn small btn-check-upd" data-i18n="update_check"></button>

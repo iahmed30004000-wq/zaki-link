@@ -140,6 +140,7 @@
       case 'accept': onAccept(m); break;
       case 'reject': if (S.pending && m.from === S.pending.to) failPending(t(P.rejectKey(m.reason)), false); break;
       case 'bye': onBye(m); break;
+      case 'aq': if (S.sess && m.from === S.sess.id) toast(t(m.on === true ? 'aq_on' : 'aq_off')); break;   // the host lowered / restored the picture for a slow line
       case 'desk': onDesk(m); break;
       case 'chat': onChat(m); break;
       case 'clip': onClip(m); break;
@@ -227,7 +228,7 @@
     clearTimeout(pend.timer);
     S.pending = null;
     setConnecting(false);
-    send({ t: 'hello', to: m.from, name: t('device_name'), caps: { fa: true } });
+    send({ t: 'hello', to: m.from, name: t('device_name'), caps: { fa: true, aq: true } });
     startSession(m.from, P.parseAccept(m), false);
   }
   function onBye(m) {
