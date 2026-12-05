@@ -61,7 +61,14 @@ console.log('ok  jpeg size guard');
 for (const r of ['bad_password', 'busy', 'locked', 'denied', 'timeout', 'offline', 'rate_limited']) assert.ok(P.REJECT_KEYS[r], r);
 assert.equal(P.rejectKey('bad_password'), 'err_bad_password');
 assert.equal(P.rejectKey('whatever'), 'err_rejected');
-console.log('ok  reject map');
+assert.equal(P.shouldRetryUpdate('updating', 0), true);
+assert.equal(P.shouldRetryUpdate('updating', P.UPDATE_TRIES - 1), true);
+assert.equal(P.shouldRetryUpdate('updating', P.UPDATE_TRIES), false, 'gives up after the last try');
+assert.equal(P.shouldRetryUpdate('bad_password', 0), false, 'only an update is waited for');
+assert.equal(P.shouldRetryUpdate('busy', 0), false);
+assert.equal(P.shouldRetryUpdate('denied', 0), false);
+assert.ok(P.UPDATE_TRIES * P.UPDATE_RETRY_MS >= 90_000 && P.UPDATE_TRIES * P.UPDATE_RETRY_MS <= 180_000, 'waits about two minutes');
+console.log('ok  reject map + update retry');
 
 // accept validation: primary monitor, caps on screens, boolean perms
 const a = plain(P.parseAccept({ perms: { control: true, files: 'yes' }, screens: [

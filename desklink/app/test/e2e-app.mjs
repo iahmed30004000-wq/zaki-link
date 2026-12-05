@@ -121,7 +121,7 @@ async function openPage(url, cfg) {
   };
   const call = (method, params = {}) => new Promise((r) => { const n = ++id; waiting.set(n, r); ws.send(JSON.stringify({ id: n, method, params })); });
   await call('Runtime.enable'); await call('Page.enable');
-  await call('Page.addScriptToEvaluateOnNewDocument', { source: shim(cfg) });
+  if (!cfg.noShim) await call('Page.addScriptToEvaluateOnNewDocument', { source: shim(cfg) });   // the phone page has no Tauri
   await call('Page.navigate', { url });
   const ev = async (expr) => { const r = (await call('Runtime.evaluate', { expression: expr, returnByValue: true, awaitPromise: true })).result; if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description || 'eval failed: ' + expr); return r.result.value; };
   const until = async (expr, ms = 15000) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { try { if (await ev(expr)) return true; } catch { /* page not ready */ } await sleep(100); } return false; };
@@ -328,6 +328,49 @@ async function aqScenario() {
   } finally { await host.close(); await view.close(); }
 }
 
+/* ---------------------------------------------------------------- a host that is installing an update (retry by itself) */
+// The host refuses every connect with `updating` (S.updating) for a while. The person who asked is told once, and the
+// connect is repeated by itself until the host is back: desktop viewer first, then the phone page. A host that never
+// comes back ends with the usual error after the last try.
+async function updatingScenario() {
+  const tag = (x) => `host updating: ${x}`;
+  const common = { server: `ws://127.0.0.1:${RELAY}`, pw: 'TESTPW12', direct: false, h264: false };
+  const host = await openPage(`http://localhost:${PORT}/index.html`, { ...common, id: 111111111, key: 'h'.repeat(32), name: 'HOSTPC' });
+  const view = await openPage(`http://127.0.0.1:${PORT}/index.html`, { ...common, id: 222222222, key: 'v'.repeat(32), name: 'VIEWPC' });
+  const phone = await openPage(`http://127.0.0.1:${RELAY}/m/`, { noShim: true });
+  const toastText = 'document.body.innerText';
+  try {
+    check(tag('both pages online'), (await host.until('S.online')) && (await view.until('S.online')));
+    await host.ev('S.updating = true; 1');
+    await view.ev('AUTO_RETRY_MS = 1200; 1');
+    await view.ev('startConnect(111111111, { pw: "TESTPW12" }); 1');
+    check(tag('desktop: told that it will retry by itself'), await view.until(`${toastText}.includes(I18N.ar.err_updating_wait)`, 6000));
+    check(tag('desktop: no session while the host updates'), (await view.ev('S.sessions.size')) === 0);
+    await sleep(3500);
+    check(tag('desktop: still waiting, no error shown'), !(await view.ev(`${toastText}.includes(I18N.ar.err_updating)`)) && (await view.ev('S.sessions.size')) === 0);
+    await host.ev('S.updating = false; 1');
+    check(tag('desktop: connects by itself once the host is back'), (await view.until('S.sessions.size === 1 && S.role === "viewer"', 8000)) && (await host.until('S.sessions.size === 1', 3000)));
+    await view.ev('endSession(111111111, null); 1');
+    check(tag('desktop: host session gone after the viewer leaves'), await host.until('S.sessions.size === 0', 5000));
+
+    // the host never comes back: a few tries, then the usual message
+    await host.ev('S.updating = true; 1');
+    await view.ev('UPDATE_TRIES = 2; startConnect(111111111, { pw: "TESTPW12" }); 1');
+    check(tag('desktop: gives up after the last try with the usual message'), await view.until(`${toastText}.includes(I18N.ar.err_updating)`, 12000) && (await view.ev('S.sessions.size === 0 && S.pending === null')));
+
+    // the phone page
+    await phone.ev('ZProto.UPDATE_RETRY_MS = 1200; document.querySelector("#in-id").value = "111111111"; document.querySelector("#in-pw").value = "TESTPW12"; 1');
+    await phone.until('document.querySelector("#conn").dataset.state === "on"', 8000);
+    await phone.ev('document.querySelector("#btn-connect").click(); 1');
+    check(tag('phone: told that it will retry by itself'), await phone.until('!document.querySelector("#err").hidden && document.querySelector("#err").textContent.length > 10 && document.querySelector("#err").textContent.includes("تلقائياً")', 8000));
+    await sleep(3500);
+    check(tag('phone: still on the connect screen, button busy'), await phone.ev('!document.querySelector("#connect").hidden && document.querySelector("#btn-connect").disabled'), await phone.ev('document.querySelector("#err").textContent'));
+    await host.ev('S.updating = false; 1');
+    check(tag('phone: connects by itself once the host is back'), await phone.until('document.querySelector("#connect").hidden && !document.querySelector("#session").hidden', 9000), await phone.ev('document.querySelector("#err").textContent'));
+    check(tag('phone: the host saw the session'), await host.until('S.sessions.size === 1', 3000));
+  } finally { await host.close(); await view.close(); await phone.close(); }
+}
+
 /* ---------------------------------------------------------------- main */
 await new Promise((r) => server.listen(PORT, '127.0.0.1', r));
 const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zl-e2e-'));
@@ -339,14 +382,16 @@ const edge = spawn(EDGE, ['--headless=new', `--remote-debugging-port=${CDP}`, `-
 let code = 2;
 try {
   for (let i = 0; i < 100; i++) { try { await fetch(`http://127.0.0.1:${CDP}/json/version`); break; } catch { await sleep(200); } }
-  // ONLY=aq: just the quality-drop scenario. ONLY=jpeg: everything that needs no H.264 encoder output (runs on Linux with an empty $H264_OUT/test640.frames).
+  // ONLY=aq / ONLY=updating: just that scenario. ONLY=jpeg: everything that needs no H.264 encoder output (runs on Linux with an empty $H264_OUT/test640.frames).
   if (process.env.ONLY === 'aq') await aqScenario();
+  else if (process.env.ONLY === 'updating') await updatingScenario();
   else {
     if (process.env.ONLY !== 'jpeg') await scenario('toggles ON', true);
     await scenario('toggles OFF (default)', false);
     await scenario('host ON + legacy 0.4.0 viewer', true, true);
     await secureScenario();
     await aqScenario();
+    await updatingScenario();
   }
   results.edge = (await (await fetch(`http://127.0.0.1:${CDP}/json/version`)).json()).Browser;
   console.log(JSON.stringify(results, null, 1));

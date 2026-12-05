@@ -138,7 +138,7 @@
       case 'offline': failPending(t('err_offline')); break;
       case 'challenge': onChallenge(m); break;
       case 'accept': onAccept(m); break;
-      case 'reject': if (S.pending && m.from === S.pending.to) failPending(t(P.rejectKey(m.reason)), false); break;
+      case 'reject': if (S.pending && m.from === S.pending.to && !retryUpdating(S.pending, m.reason)) failPending(t(P.rejectKey(m.reason)), false); break;
       case 'bye': onBye(m); break;
       case 'aq': if (S.sess && m.from === S.sess.id) toast(t(m.on === true ? 'aq_on' : 'aq_off')); break;   // the host lowered / restored the picture for a slow line
       case 'desk': onDesk(m); break;
@@ -199,6 +199,21 @@
     S.pending = { to: id, pw, nonce: null, timer: setTimeout(() => failPending(t('err_timeout')), 90000) };
     setConnecting(true);
     send({ t: 'connect', to: id });
+  }
+  // the host is installing an update: stay in "connecting", say so, and ask again in a few seconds (the password is already here)
+  function retryUpdating(p, reason) {
+    p.updTries = p.updTries || 0;
+    if (!P.shouldRetryUpdate(reason, p.updTries)) return false;
+    p.updTries++;
+    clearTimeout(p.timer);
+    p.nonce = null;
+    showErr(t('err_updating_wait'));
+    p.timer = setTimeout(() => {
+      if (S.pending !== p) return;
+      p.timer = setTimeout(() => failPending(t('err_timeout')), 90000);
+      if (S.online) send({ t: 'connect', to: p.to }); else retryUpdating(p, 'updating') || failPending(t('err_not_connected'));
+    }, P.UPDATE_RETRY_MS);
+    return true;
   }
   function failPending(msg, notifyPeer = true) {
     if (!S.pending) return;

@@ -461,7 +461,10 @@ function onRejected(m) {
   const reasons = { bad_password: 'err_bad_password', busy: 'err_busy', locked: 'err_locked', denied: 'err_denied', updating: 'err_updating' };
   if (S.pending && m.from === S.pending.to) {
     if (m.reason === 'bad_password') S.recall.delete(m.from);
-    if (m.reason === 'updating' && retryAuto()) return;
+    if (m.reason === 'updating') {
+      if (!S.pending.auto) { S.pending.auto = { id: m.from, left: UPDATE_TRIES, quiet: false, upd: true, pw: S.pending.pw }; toast(t('err_updating_wait')); }
+      if (retryAuto()) return;
+    }
     if (m.reason === 'bad_password' && S.pending.pwUsed && !S.pending.fromRecall) { // the saved password is stale: forget it
       const c = contacts().find((x) => x.id === m.from);
       if (c) saveContact(c.id, c.name, null);
@@ -1243,6 +1246,8 @@ const PROBE_EVERY_MS = 8_000;     // an old host (no ping): no picture for this 
 const STALL_PROBE_MS = 25_000;    // ...and still nothing after several requests
 const RECONNECT_GAP_MS = 120_000; // at most one automatic reconnect per device in this time
 const AUTO_TRIES = 6;             // after "the other side restarted": attempts, 10 s apart
+let AUTO_RETRY_MS = 10_000;       // the gap between those attempts (a variable only so the tests can shorten it)
+let UPDATE_TRIES = 12;            // the other app is installing an update: attempts, AUTO_RETRY_MS apart (about 2 minutes)
 
 function markBusy() { S.lastBusyAt = Date.now(); }
 function rememberPassword(id, pw) {
@@ -1260,7 +1265,7 @@ function dropPending() {
 function connectAgain(id, left, quiet) {
   const r = S.recall.get(id);
   if (!r || S.sessions.has(id) || S.pending) return;   // connected already, or busy with something else
-  if (!S.online) { if (left > 0) S.retryTimer = setTimeout(() => connectAgain(id, left - 1, quiet), 10_000); return; }
+  if (!S.online) { if (left > 0) S.retryTimer = setTimeout(() => connectAgain(id, left - 1, quiet), AUTO_RETRY_MS); return; }
   startConnect(String(id), { pw: r.pw, recall: true, quiet, auto: { id, left, quiet } });
 }
 function autoReconnect(id, quiet) {
@@ -1274,8 +1279,15 @@ function retryAuto() {
   if (!a || a.left <= 0) return false;
   dropPending();
   clearTimeout(S.retryTimer);
-  S.retryTimer = setTimeout(() => connectAgain(a.id, a.left - 1, a.quiet), 10_000);
+  S.retryTimer = setTimeout(() => (a.upd ? connectAfterUpdate({ ...a, left: a.left - 1 }) : connectAgain(a.id, a.left - 1, a.quiet)), AUTO_RETRY_MS);
   return true;
+}
+// a connect the person started was refused because the other app is installing an update (it is back in a minute or two):
+// keep trying by ourselves. The password is the saved one if there was one; otherwise it is asked for when the other side answers.
+function connectAfterUpdate(a) {
+  if (S.sessions.has(a.id) || S.pending) return;   // connected meanwhile, or busy with something else
+  if (!S.online) { if (a.left > 0) S.retryTimer = setTimeout(() => connectAfterUpdate({ ...a, left: a.left - 1 }), AUTO_RETRY_MS); return; }
+  startConnect(String(a.id), { pw: a.pw, auto: a });
 }
 function reconnectSession(s, byHand = false) {
   logEvent('stall', `${maskId(s.id)} echo=${Math.round(performance.now() - s.echoAt)}ms frame=${Math.round(performance.now() - s.lastFrameAt)}ms byHand=${byHand}`);
