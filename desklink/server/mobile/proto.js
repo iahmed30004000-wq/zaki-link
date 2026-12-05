@@ -92,6 +92,9 @@
     timeout: 'err_timeout', offline: 'err_offline', rate_limited: 'err_rate',
   };
   const rejectKey = (reason) => REJECT_KEYS[reason] || 'err_rejected';
+  // A host that refuses with `updating` is installing an update and is back in a minute or two: ask again by ourselves
+  // (UPDATE_RETRY_MS apart, at most UPDATE_TRIES times: about 2 minutes) instead of making the person try again.
+  const shouldRetryUpdate = (reason, tried) => reason === 'updating' && tried < api.UPDATE_TRIES;
 
   // ---- validation of what the host tells us ----
   function parseAccept(m) {
@@ -115,7 +118,7 @@
     balanced: { fps: 24, quality: 55, scale: 0.75 },
   };
 
-  const api = { normPw, hmacHex, CHAR_CODES, isAscii, textToKeys, jpegSize, frameSizeOk, rejectKey, REJECT_KEYS, parseAccept, PRESETS,
+  const api = { UPDATE_TRIES: 12, UPDATE_RETRY_MS: 10_000, shouldRetryUpdate, normPw, hmacHex, CHAR_CODES, isAscii, textToKeys, jpegSize, frameSizeOk, rejectKey, REJECT_KEYS, parseAccept, PRESETS,
     MAX_SIDE, MAX_PIXELS, MAX_SCREENS, CLIP_MAX, CHAT_MAX, KEY_CODE_MAX };
   root.ZProto = api;
 })(typeof window !== 'undefined' ? window : globalThis);
