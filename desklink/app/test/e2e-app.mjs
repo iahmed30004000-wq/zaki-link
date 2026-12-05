@@ -292,6 +292,42 @@ async function secureScenario() {
   }
 }
 
+/* ---------------------------------------------------------------- automatic quality drop (app/ui/adapt.js) */
+// The viewer stops acknowledging pictures: the host's real flow control fills up, pictures are skipped for lack of room,
+// and after ~5 s the host serves that viewer the "speed" settings, tells it, and the badge appears. Choosing a quality
+// by hand ends it. JPEG path only (toggles off).
+async function aqScenario() {
+  const tag = (x) => `quality drop: ${x}`;
+  const common = { server: `ws://127.0.0.1:${RELAY}`, pw: 'TESTPW12', direct: false, h264: false };
+  const host = await openPage(`http://localhost:${PORT}/index.html`, { ...common, id: 111111111, key: 'h'.repeat(32), name: 'HOSTPC' });
+  const view = await openPage(`http://127.0.0.1:${PORT}/index.html`, { ...common, id: 222222222, key: 'v'.repeat(32), name: 'VIEWPC' });
+  const vs = 'S.sessions.get(111111111)', hs = 'S.sessions.get(222222222)';
+  try {
+    check(tag('both pages online'), (await host.until('S.online')) && (await view.until('S.online')));
+    await view.ev('startConnect(111111111, { pw: "TESTPW12" }); 1');
+    check(tag('session established'), (await host.until('S.sessions.size === 1 && S.role === "host"')) && (await view.until('S.sessions.size === 1 && S.role === "viewer"')));
+    check(tag('frames arrive'), await view.until(`${vs}.waiting === false`));
+    check(tag('caps: viewer says aq, host built the rule'), await host.until(`${hs}.caps && ${hs}.caps.aq === true && ${hs}.aq && ${hs}.aq.active === false`));
+    check(tag('normal line: stays off'), (await host.ev(`${hs}.aq.active`)) === false && (await view.ev(`${vs}.aq`)) !== true);
+    const quality0 = await host.ev('__H.cfgLog.at(-1).quality');
+    // the viewer's acknowledgements no longer leave: to the host this is a line that carries almost nothing
+    await view.ev('window.__sendTo0 = sendTo; sendTo = (s, m) => (m && m.op === "fa" && window.__noAcks ? undefined : window.__sendTo0(s, m)); window.__noAcks = true; 1');
+    check(tag('slow line: the host lowers this viewer within 15 s'), await host.until(`${hs}.aq.active === true`, 15000), await host.ev(`({ w: ${hs}.flow.w, fps: ${hs}.aq.fps() })`));
+    const last = await host.ev('__H.cfgLog.at(-1)');
+    check(tag('capture now uses the speed settings (q40, scale 0.5, fps <= 15)'), last.quality === 40 && last.scale === 0.5 && last.fps <= 15 && quality0 > 40, { last, quality0 });
+    check(tag('viewer was told and shows the badge'), await view.until(`${vs}.aq === true && !document.querySelector("#aq-badge").hidden`, 4000));
+    // the person picks a quality: that beats the drop, at once
+    await view.ev('window.__noAcks = false; const q = document.querySelector("#quality"); q.value = "quality"; q.dispatchEvent(new Event("change")); 1');
+    check(tag('own choice ends it on the host'), await host.until(`${hs}.aq.active === false`, 4000));
+    const back = await host.ev('__H.cfgLog.at(-1)');
+    check(tag('capture serves the chosen quality again'), back.quality === 80 && back.scale === 1, back);
+    check(tag('viewer: notice gone'), await view.until(`${vs}.aq === false && document.querySelector("#aq-badge").hidden`, 4000));
+    // switched off in the viewer's settings: caps change, the host drops the rule
+    await view.ev('S.autoQuality = false; broadcastCaps(); 1');
+    check(tag('setting off: host forgets the rule'), await host.until(`${hs}.caps.aq === false && ${hs}.aq === null`, 4000));
+  } finally { await host.close(); await view.close(); }
+}
+
 /* ---------------------------------------------------------------- main */
 await new Promise((r) => server.listen(PORT, '127.0.0.1', r));
 const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zl-e2e-'));
@@ -303,10 +339,15 @@ const edge = spawn(EDGE, ['--headless=new', `--remote-debugging-port=${CDP}`, `-
 let code = 2;
 try {
   for (let i = 0; i < 100; i++) { try { await fetch(`http://127.0.0.1:${CDP}/json/version`); break; } catch { await sleep(200); } }
-  await scenario('toggles ON', true);
-  await scenario('toggles OFF (default)', false);
-  await scenario('host ON + legacy 0.4.0 viewer', true, true);
-  await secureScenario();
+  // ONLY=aq: just the quality-drop scenario. ONLY=jpeg: everything that needs no H.264 encoder output (runs on Linux with an empty $H264_OUT/test640.frames).
+  if (process.env.ONLY === 'aq') await aqScenario();
+  else {
+    if (process.env.ONLY !== 'jpeg') await scenario('toggles ON', true);
+    await scenario('toggles OFF (default)', false);
+    await scenario('host ON + legacy 0.4.0 viewer', true, true);
+    await secureScenario();
+    await aqScenario();
+  }
   results.edge = (await (await fetch(`http://127.0.0.1:${CDP}/json/version`)).json()).Browser;
   console.log(JSON.stringify(results, null, 1));
   code = results.pass ? 0 : 1;
