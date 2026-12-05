@@ -2232,9 +2232,13 @@ function applyExperimental(direct, h264) {
 }
 
 let lowMemInitial = false;
+let autostartInitial = false;
 $('#btn-settings').addEventListener('click', async () => {
   try { lowMemInitial = await invoke('get_low_memory'); } catch { lowMemInitial = false; }
   $('#set-lowmem').checked = lowMemInitial;
+  try { autostartInitial = !!(await invoke('autostart_get')).enabled; $('#set-autostart').disabled = false; }
+  catch { autostartInitial = false; $('#set-autostart').disabled = true; }   // not Windows / no registry: the switch is off and locked
+  $('#set-autostart').checked = autostartInitial;
   $('#set-server').value = S.server;
   try { $('#app-version').textContent = 'Zaki Link v' + await window.__TAURI__.app.getVersion(); } catch { /* ignore */ }
   $('#set-rotate').checked = S.rotate; $('#set-unattended').checked = S.unattended; $('#set-clip').checked = S.clipSync;
@@ -2272,6 +2276,10 @@ $('#dlg-settings').addEventListener('close', () => {
   if (changed) {
     if (S.sessions.size) endAll(t('ended'));
     S.reconnectDelay = 1000; connectWs();
+  }
+  const autostart = $('#set-autostart').checked;
+  if (!$('#set-autostart').disabled && autostart !== autostartInitial) {
+    invoke('autostart_set', { on: autostart }).catch(() => toast(t('autostart_err'), true));
   }
   const lowMem = $('#set-lowmem').checked;
   if (lowMem !== lowMemInitial) {

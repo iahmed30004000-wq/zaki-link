@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod audio;
+mod autostart;
 mod audio_excl;
 mod capture;
 mod clipboard;
@@ -390,6 +391,17 @@ fn set_low_memory(app: tauri::AppHandle, on: bool) -> Result<(), String> {
     }
 }
 
+/// "Start with Windows" (opt-in, see autostart.rs): is it on, and switch it.
+#[tauri::command]
+fn autostart_get() -> autostart::Info {
+    autostart::get()
+}
+
+#[tauri::command]
+fn autostart_set(on: bool) -> Result<(), String> {
+    autostart::set(on)
+}
+
 #[tauri::command]
 fn restart_app(app: tauri::AppHandle) {
     app.restart();
@@ -410,9 +422,14 @@ const LOW_MEM_ARGS: &str = "--disable-gpu --disable-gpu-compositing";
 
 fn main() {
     input::init();
+    // started by the Windows Run key (nobody asked for this window): open minimised and keep the focus where it is
+    let quiet_start = autostart::launched_by_autostart(std::env::args());
+    if quiet_start {
+        autostart::heal();
+    }
     tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .setup(|app| {
+        .setup(move |app| {
             let mut args = BASE_ARGS.to_string();
             if low_memory_flag(app.handle()).exists() {
                 args.push(' ');
@@ -440,8 +457,12 @@ fn main() {
                 .inner_size(win_w, win_h)
                 .min_inner_size(640f64.min(win_w), 400f64.min(win_h))
                 .center()
+                .focused(!quiet_start)
                 .additional_browser_args(&args)
                 .build()?;
+            if quiet_start {
+                let _ = window.minimize();
+            }
             #[cfg(windows)]
             if let Ok(h) = window.hwnd() {
                 own_window::block_window_menu(h.0 as isize);
@@ -494,6 +515,8 @@ fn main() {
             save_diagnostics,
             get_low_memory,
             set_low_memory,
+            autostart_get,
+            autostart_set,
             restart_app,
             secure_status,
             secure_request_arm,

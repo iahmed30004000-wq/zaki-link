@@ -50,7 +50,7 @@ const shim = (cfg) => `(() => {
     for (let at = 0; at + 4 <= b.byteLength;) { const n = dv.getUint32(at); frames.push(new Uint8Array(b, at + 4, n)); at += 4 + n; }
   });
   const H = { ch: null, cfg: null, timer: null, idx: 0, seq: 0, needKey: true, inputs: [], cfgLog: [], sent: { 1: 0, 5: 0 }, released: 0,
-    injects: [], secArm: [], armCalls: [], sasCalls: 0, secState: null, secFrame: null, secureOn: false, arm: null };
+    injects: [], autostart: false, autostartCalls: [], secArm: [], armCalls: [], sasCalls: 0, secState: null, secFrame: null, secureOn: false, arm: null };
   window.__H = H;
   let jpegN = 0;
   async function tick() {
@@ -94,6 +94,8 @@ const shim = (cfg) => `(() => {
       case 'release_all_input': H.released++; return null;
       case 'h264_supported': return true;
       case 'get_low_memory': return false;
+      case 'autostart_get': return { enabled: H.autostart, stale: false };
+      case 'autostart_set': H.autostartCalls.push(args.on); H.autostart = args.on; return null;
       default: return null;
     }
   };
@@ -371,6 +373,34 @@ async function updatingScenario() {
   } finally { await host.close(); await view.close(); await phone.close(); }
 }
 
+/* ---------------------------------------------------------------- "start with Windows" (opt-in) */
+async function autostartScenario() {
+  const tag = (x) => `autostart: ${x}`;
+  const page = await openPage(`http://localhost:${PORT}/index.html`, { server: `ws://127.0.0.1:${RELAY}`, pw: 'TESTPW12', direct: false, h264: false, id: 333333333, key: 'a'.repeat(32), name: 'PC' });
+  const open = async () => { await page.ev('document.querySelector("#btn-settings").click(); 1'); return page.until('document.querySelector("#dlg-settings").open && document.querySelector("#set-autostart") !== null', 4000); };
+  const save = async () => { await page.ev('document.querySelector("#dlg-settings").close("save"); 1'); await sleep(300); };
+  try {
+    check(tag('page online'), await page.until('S.online'));
+    check(tag('settings open'), await open());
+    check(tag('off by default, switch enabled'), (await page.ev('document.querySelector("#set-autostart").checked')) === false && (await page.ev('document.querySelector("#set-autostart").disabled')) === false);
+    await save();
+    check(tag('saving without a change does not touch it'), (await page.ev('__H.autostartCalls.length')) === 0);
+    await open();
+    await page.ev('document.querySelector("#set-autostart").checked = true; 1');
+    await save();
+    check(tag('switching it on asks the app once'), JSON.stringify(await page.ev('__H.autostartCalls')) === '[true]', await page.ev('__H.autostartCalls'));
+    await open();
+    check(tag('reopening shows it on (read from the app, not remembered by the page)'), (await page.ev('document.querySelector("#set-autostart").checked')) === true);
+    await save();
+    check(tag('no repeat call without a change'), (await page.ev('__H.autostartCalls.length')) === 1);
+    await open();
+    await page.ev('document.querySelector("#set-autostart").checked = false; 1');
+    await save();
+    check(tag('switching it off asks the app once'), JSON.stringify(await page.ev('__H.autostartCalls')) === '[true,false]', await page.ev('__H.autostartCalls'));
+    check(tag('no page errors'), page.logs.length === 0, page.logs);
+  } finally { await page.close(); }
+}
+
 /* ---------------------------------------------------------------- main */
 await new Promise((r) => server.listen(PORT, '127.0.0.1', r));
 const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zl-e2e-'));
@@ -382,9 +412,10 @@ const edge = spawn(EDGE, ['--headless=new', `--remote-debugging-port=${CDP}`, `-
 let code = 2;
 try {
   for (let i = 0; i < 100; i++) { try { await fetch(`http://127.0.0.1:${CDP}/json/version`); break; } catch { await sleep(200); } }
-  // ONLY=aq / ONLY=updating: just that scenario. ONLY=jpeg: everything that needs no H.264 encoder output (runs on Linux with an empty $H264_OUT/test640.frames).
+  // ONLY=aq / ONLY=updating / ONLY=autostart: just that scenario. ONLY=jpeg: everything that needs no H.264 encoder output (runs on Linux with an empty $H264_OUT/test640.frames).
   if (process.env.ONLY === 'aq') await aqScenario();
   else if (process.env.ONLY === 'updating') await updatingScenario();
+  else if (process.env.ONLY === 'autostart') await autostartScenario();
   else {
     if (process.env.ONLY !== 'jpeg') await scenario('toggles ON', true);
     await scenario('toggles OFF (default)', false);
@@ -392,6 +423,7 @@ try {
     await secureScenario();
     await aqScenario();
     await updatingScenario();
+    await autostartScenario();
   }
   results.edge = (await (await fetch(`http://127.0.0.1:${CDP}/json/version`)).json()).Browser;
   console.log(JSON.stringify(results, null, 1));
