@@ -6,9 +6,13 @@
 ; when this uninstaller is already elevated: otherwise the helper refuses (nothing is changed) and the
 ; person gets a clear message telling them to remove the service from the app's Settings first.
 ; Never run while the installer is only updating the app.
+;
+; The same hook also removes the "start with Windows" Run-key value (autostart.rs).
 
 !macro NSIS_HOOK_PREUNINSTALL
   ${If} $UpdateMode <> 1
+    ; "start with Windows" (Settings, off by default) is one value in this user's Run key: remove it with the app
+    DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "ZakiLink"
     ${If} ${FileExists} "$PROGRAMFILES64\Zaki Link Helper\zakilink-helper.exe"
       nsExec::ExecToLog '"$PROGRAMFILES64\Zaki Link Helper\zakilink-helper.exe" --uninstall-service'
       Pop $0
