@@ -30,6 +30,7 @@ const shim = (cfg) => `(() => {
     const set = (k, v) => localStorage.setItem('dl.' + k, JSON.stringify(v));
     set('id', CFG.id); set('key', CFG.key); set('pw', CFG.pw); set('server', CFG.server);
     if (!sessionStorage.getItem('zl.init')) { sessionStorage.setItem('zl.init', '1'); localStorage.removeItem('dl.autostart_decided'); localStorage.removeItem('zl.return'); }   // a clean install; a reload keeps what the app saved
+    if (CFG.autostartDecided) set('autostart_decided', true);   // this scenario is about the Settings switch itself, not the first-start default (see the return scenario)
     set('direct', CFG.direct); set('h264', CFG.h264); set('unattended', true); set('rotate', false);
   } catch { /* about:blank */ }
   // counters: what crossed the relay, what objects were ever created
@@ -389,7 +390,7 @@ async function updatingScenario() {
 /* ---------------------------------------------------------------- "start with Windows" (opt-in) */
 async function autostartScenario() {
   const tag = (x) => `autostart: ${x}`;
-  const page = await openPage(`http://localhost:${PORT}/index.html`, { server: `ws://127.0.0.1:${RELAY}`, pw: 'TESTPW12', direct: false, h264: false, id: 333333333, key: 'a'.repeat(32), name: 'PC' });
+  const page = await openPage(`http://localhost:${PORT}/index.html`, { server: `ws://127.0.0.1:${RELAY}`, pw: 'TESTPW12', direct: false, h264: false, id: 333333333, key: 'a'.repeat(32), name: 'PC', autostartDecided: true });
   const open = async () => { await page.ev('document.querySelector("#btn-settings").click(); 1'); return page.until('document.querySelector("#dlg-settings").open && document.querySelector("#set-autostart") !== null', 4000); };
   const save = async () => { await page.ev('document.querySelector("#dlg-settings").close("save"); 1'); await sleep(300); };
   try {
