@@ -231,3 +231,40 @@ mod tests {
         assert!(!launched_by_autostart(Vec::<String>::new()));
     }
 }
+
+/// The real registry, on a Windows machine: `cargo test autostart_registry -- --ignored`. It is ignored by default because it
+/// writes the current user's real Run key (the CI job runs it on a throw-away runner); it puts back whatever was there.
+#[cfg(all(test, windows))]
+mod registry_tests {
+    use super::*;
+
+    #[test]
+    #[ignore]
+    fn autostart_registry_round_trip() {
+        let before = reg::read();
+        let exe = current_exe().unwrap();
+        reg::remove().unwrap();
+        assert_eq!(get().enabled, false, "off after remove");
+        assert_eq!(reg::read(), None);
+        set(true).unwrap();
+        let stored = reg::read().expect("written");
+        assert_eq!(stored, command_for(&exe).unwrap(), "stored exactly what the Run key must hold");
+        assert_eq!(state_of(Some(&stored), &exe), State::On);
+        let i = get();
+        assert!(i.enabled && !i.stale);
+        // an out-of-date path is repaired by heal(), a missing value is never created by it
+        reg::write(r#""D:\Somewhere\else\zakilink.exe" --autostart"#).unwrap();
+        assert!(get().stale);
+        heal();
+        assert_eq!(reg::read().unwrap(), command_for(&exe).unwrap(), "healed to the running file");
+        set(false).unwrap();
+        assert_eq!(reg::read(), None, "off deletes the value");
+        set(false).unwrap(); // deleting what is not there is fine
+        heal();
+        assert_eq!(reg::read(), None, "heal never creates it");
+        match before {
+            Some(v) => reg::write(&v).unwrap(),
+            None => reg::remove().unwrap(),
+        }
+    }
+}

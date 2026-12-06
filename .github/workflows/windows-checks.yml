@@ -1,0 +1,174 @@
+# Windows checks that cannot run on Linux: the app's and the helper's Rust tests, the real-registry test of
+# "start with Windows", the whole browser e2e with real H.264 streams, and the installer (build, install,
+# upgrade, uninstall). Each check is its own step with its own result, so one failure never hides another.
+#
+# Nothing here publishes anything, uses the project's keys (.keys/ is not in the repository) or uploads an
+# installer: the installer is signed with a throw-away key made on the runner and is discarded with it.
+name: windows-checks
+
+on:
+  pull_request:
+    paths:
+      - 'desklink/**'
+      - '.github/workflows/windows-checks.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-checks-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: '0'
+  CARGO_TERM_COLOR: never
+  # a short build dir: Windows fails to build when a path passes 260 characters
+  CARGO_TARGET_DIR: C:/dlt
+
+jobs:
+  app-tests:
+    name: rust tests + registry + e2e (H.264)
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            C:/dlt
+          key: app-tests-${{ runner.os }}-${{ hashFiles('desklink/app/src-tauri/Cargo.lock', 'desklink/app/helper/Cargo.lock') }}
+          restore-keys: app-tests-${{ runner.os }}-
+
+      - name: helper cargo test
+        id: helper
+        continue-on-error: true
+        working-directory: desklink/app/helper
+        run: cargo test -j 2
+
+      - name: app cargo test
+        id: app
+        continue-on-error: true
+        working-directory: desklink/app/src-tauri
+        run: cargo test -j 2
+
+      - name: start-with-Windows against the real registry
+        id: registry
+        continue-on-error: true
+        working-directory: desklink/app/src-tauri
+        run: cargo test autostart_registry -- --ignored --nocapture
+
+      - name: H.264 encoder streams (real Media Foundation encoder)
+        id: h264
+        continue-on-error: true
+        working-directory: desklink/app/src-tauri
+        run: cargo test h264 -- --ignored --nocapture --test-threads=1
+
+      - name: relay and phone-page tests (node)
+        id: server
+        continue-on-error: true
+        working-directory: desklink/server
+        run: |
+          npm ci
+          npm test
+
+      - name: e2e-app.mjs (full, Edge, H.264)
+        id: e2e
+        continue-on-error: true
+        working-directory: desklink/app/test
+        env:
+          EDGE: C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe
+          WORK: ${{ runner.temp }}/e2e
+        run: |
+          mkdir -p "$WORK"
+          ls -la "$TEMP/zakilink-h264-out" || true
+          node e2e-app.mjs 2>&1 | tee "$WORK/e2e.log"
+          exit "${PIPESTATUS[0]}"
+
+      - name: run-edge.mjs (H.264 decode + direct layer in Edge)
+        id: edge
+        continue-on-error: true
+        working-directory: desklink/app/test
+        env:
+          EDGE: C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe
+          WORK: ${{ runner.temp }}/e2e
+        run: node run-edge.mjs 2>&1 | tee "$WORK/run-edge.log"; exit "${PIPESTATUS[0]}"
+
+      - name: keep the logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-tests-logs
+          path: ${{ runner.temp }}/e2e/*.log
+          if-no-files-found: ignore
+
+      - name: result
+        if: always()
+        run: |
+          {
+            echo '| check | result |'
+            echo '|---|---|'
+            echo '| helper cargo test | ${{ steps.helper.outcome }} |'
+            echo '| app cargo test | ${{ steps.app.outcome }} |'
+            echo '| registry round trip | ${{ steps.registry.outcome }} |'
+            echo '| H.264 encoder streams | ${{ steps.h264.outcome }} |'
+            echo '| relay + phone page tests | ${{ steps.server.outcome }} |'
+            echo '| e2e-app.mjs | ${{ steps.e2e.outcome }} |'
+            echo '| run-edge.mjs | ${{ steps.edge.outcome }} |'
+          } >> "$GITHUB_STEP_SUMMARY"
+          for r in ${{ steps.helper.outcome }} ${{ steps.app.outcome }} ${{ steps.registry.outcome }} ${{ steps.h264.outcome }} ${{ steps.server.outcome }} ${{ steps.e2e.outcome }} ${{ steps.edge.outcome }}; do
+            [ "$r" = success ] || { echo "a check did not pass (see the summary)"; exit 1; }
+          done
+
+  installer:
+    name: installer (install, upgrade, uninstall)
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            C:/dlt
+          key: installer-${{ runner.os }}-${{ hashFiles('desklink/app/src-tauri/Cargo.lock', 'desklink/app/helper/Cargo.lock') }}
+          restore-keys: installer-${{ runner.os }}-
+
+      - name: tools
+        working-directory: desklink/app
+        run: npm ci
+
+      - name: throw-away updater signing key (never the project's key)
+        working-directory: desklink/app
+        run: |
+          npx tauri signer generate --ci -w "$env:RUNNER_TEMP\ci-updater.key" -p ""
+          "TAURI_SIGNING_PRIVATE_KEY=$env:RUNNER_TEMP\ci-updater.key" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "TAURI_SIGNING_PRIVATE_KEY_PASSWORD=" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+        shell: pwsh
+
+      - name: build the installer (helper + NSIS bundle, as `npm run build`)
+        working-directory: desklink/app
+        run: npm run build
+
+      - name: install, upgrade, uninstall (Run-key value)
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem "$env:CARGO_TARGET_DIR/release/bundle/nsis" -Filter '*-setup.exe' | Select-Object -First 1
+          if (-not $setup) { throw 'no installer was built' }
+          ./desklink/app/test/ci/installer-uninstall.ps1 -Installer $setup.FullName
