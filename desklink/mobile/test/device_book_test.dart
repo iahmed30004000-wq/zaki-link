@@ -1,0 +1,132 @@
+// The device list: favourites stay, recents are the newest few, nothing but a number and a name is stored.
+import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:zaki_link_mobile/config/defaults.dart';
+import 'package:zaki_link_mobile/core/device_book.dart';
+import 'package:zaki_link_mobile/core/identity_store.dart';
+import 'package:zaki_link_mobile/core/settings.dart';
+
+void main() {
+  late SharedPreferences prefs;
+  var clock = DateTime(2026, 6, 12, 8);
+  setUp(() async {
+    SharedPreferences.setMockInitialValues({});
+    prefs = await SharedPreferences.getInstance();
+    clock = DateTime(2026, 6, 12, 8);
+  });
+  DeviceBook book() => DeviceBook(
+    prefs,
+    now: () => clock = clock.add(const Duration(minutes: 1)),
+  );
+
+  test('a session adds the device, newest first; a name is kept and an empty one does not erase it', () {
+    final b = book();
+    b.touch('111111111', 'مكتب');
+    b.touch('222222222', '');
+    expect(b.recents.map((e) => e.id), ['222222222', '111111111']);
+    b.touch('111111111', '');
+    expect(b.recents.map((e) => e.id), ['111111111', '222222222']);
+    expect(b.find('111111111')!.name, 'مكتب');
+    b.touch('111111111', 'جديد');
+    expect(b.find('111111111')!.name, 'جديد');
+  });
+
+  test('favourites are separate, stay however many recents come, and can be removed', () {
+    final b = book();
+    b.touch('111111111', 'a');
+    b.setFavorite('111111111', true);
+    for (var i = 0; i < kRecentMax + 5; i++) {
+      b.touch('${200000000 + i}', 'x$i');
+    }
+    expect(b.favorites.map((e) => e.id), ['111111111']);
+    expect(b.recents.length, kRecentMax);
+    expect(
+      b.recents.first.id,
+      '${200000000 + kRecentMax + 4}',
+      reason: 'newest first',
+    );
+    expect(
+      b.ids.length,
+      kRecentMax + 1,
+      reason: 'older recents are forgotten: the stored list cannot grow without end',
+    );
+    b.setFavorite('111111111', false);
+    expect(b.favorites, isEmpty);
+    b.remove('111111111');
+    expect(b.find('111111111'), isNull);
+  });
+
+  test('it survives a restart; garbage in storage is ignored; ids must be 9 digits', () async {
+    final b = book();
+    b.touch('333333333', 'ثلاثة');
+    b.setFavorite('333333333', true);
+    final again = DeviceBook(prefs);
+    expect(again.favorites.single.name, 'ثلاثة');
+    b.touch('abc', 'bad');
+    b.touch('12345', 'bad');
+    expect(b.ids, ['333333333']);
+    SharedPreferences.setMockInitialValues({'devices': '{not json'});
+    expect(DeviceBook(await SharedPreferences.getInstance()).isEmpty, isTrue);
+    SharedPreferences.setMockInitialValues({
+      'devices':
+          '[{"id":"444444444","name":"${'n' * 500}"},{"id":"x"},5,{"id":"444444444"}]',
+    });
+    final c = DeviceBook(await SharedPreferences.getInstance());
+    expect(c.ids, ['444444444'], reason: 'bad entries and duplicates dropped');
+    expect(c.find('444444444')!.name.length, kDeviceNameMax);
+  });
+
+  test('no password is ever stored in the list; passwords are per device in the secret store', () async {
+    final b = book();
+    b.touch('555555555', 'x');
+    expect(prefs.getString('devices'), isNot(contains('pass')));
+    final secrets = MemorySecretStore();
+    final ids = IdentityStore(secrets);
+    await ids.savePassword('555555555', 'ABCD1234');
+    await ids.savePassword('666666666', 'ZZZZ9999');
+    expect(await ids.passwordFor('555555555'), 'ABCD1234');
+    expect(await ids.passwordFor('666666666'), 'ZZZZ9999');
+    await ids.forgetPassword('555555555');
+    expect(await ids.passwordFor('555555555'), isNull);
+    expect(
+      await ids.passwordFor('666666666'),
+      'ZZZZ9999',
+      reason: 'only that device',
+    );
+  });
+
+  test('new settings: ranges, choices and defaults', () async {
+    SharedPreferences.setMockInitialValues({
+      'accel': 99.0,
+      'menu_anim_ms': 99999,
+      'orientation': 'sideways',
+      'menu_side': 'top',
+      'fit': 'huge',
+    });
+    final s = AppSettings(await SharedPreferences.getInstance());
+    expect(s.acceleration, kMaxAccel);
+    expect(s.menuAnimMs, kMaxMenuAnimMs);
+    expect(s.orientation, kDefaultOrientation);
+    expect(s.menuSide, kDefaultMenuSide);
+    expect(s.fit, kDefaultFit);
+    expect(s.clipboardSync, kDefaultClipboardSync);
+    expect(s.autoQuality, kDefaultAutoQuality);
+    s.update((x) {
+      x.acceleration = -3;
+      x.orientation = 'landscape';
+      x.clipboardSync = false;
+    });
+    expect(s.acceleration, kMinAccel);
+    await Future<void>.delayed(
+      const Duration(milliseconds: 50),
+    ); // saving is asynchronous
+    final back = AppSettings(await SharedPreferences.getInstance());
+    expect(back.orientation, 'landscape');
+    expect(back.clipboardSync, isFalse);
+    s.resetToDefaults();
+    expect(s.orientation, kDefaultOrientation);
+    expect(s.clipboardSync, kDefaultClipboardSync);
+    expect(s.acceleration, kAccel.acceleration);
+    expect(s.gestureConfig.accel, kAccel.acceleration);
+  });
+}

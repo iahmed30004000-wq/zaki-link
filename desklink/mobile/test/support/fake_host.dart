@@ -1,0 +1,116 @@
+// A stand-in for the desktop app's HOST side, speaking the relay protocol the way app/ui/app.js does: register, challenge,
+// check the HMAC, accept (or reject), then send pictures and read what the viewer sends. It keeps every message.
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:image/image.dart' as img;
+import 'package:zaki_link_mobile/core/protocol.dart';
+
+Uint8List sampleJpeg({int w = 64, int h = 48, int shade = 120}) {
+  final im = img.Image(width: w, height: h);
+  img.fill(im, color: img.ColorRgb8(shade, 60, 200 - shade ~/ 2));
+  return Uint8List.fromList(img.encodeJpg(im, quality: 80));
+}
+
+class FakeHost {
+  FakeHost(this.url, {this.id = 555000111, this.password = 'ABCD1234', this.control = true, this.acceptDelay = Duration.zero});
+  final String url;
+  final int id;
+  String password;
+  bool control;
+  Duration acceptDelay;
+  String name = 'مكتب';
+  WebSocket? ws;
+  final List<Map<String, dynamic>> got = [];
+  final List<Uint8List> gotBinary = [];
+  final _waiters = <({bool Function(Map<String, dynamic>) test, Completer<Map<String, dynamic>> c})>[];
+  int? viewerId;
+  String? lastNonce;
+  String? rejectWith; // when set, answer the auth with this reject reason instead of accepting
+  bool updating = false; // answer `incoming` with reject updating
+
+  Future<void> start() async {
+    ws = await WebSocket.connect(url);
+    ws!.listen((d) {
+      if (d is String) {
+        final m = jsonDecode(d) as Map<String, dynamic>;
+        got.add(m);
+        _handle(m);
+        for (final w in List.of(_waiters)) {
+          if (w.test(m)) {
+            _waiters.remove(w);
+            w.c.complete(m);
+          }
+        }
+      } else {
+        gotBinary.add(Uint8List.fromList(d as List<int>));
+      }
+    });
+    send({'t': 'register', 'id': id, 'key': 'host-key-0123456789abcdef0123456789'});
+    await next((m) => m['t'] == 'registered');
+  }
+
+  void send(Map<String, Object?> m) => ws!.add(jsonEncode(m));
+
+  void _handle(Map<String, dynamic> m) {
+    switch (m['t']) {
+      case 'incoming':
+        viewerId = m['from'] as int;
+        if (updating) {
+          send({'t': 'reject', 'to': viewerId, 'reason': 'updating'});
+          return;
+        }
+        lastNonce = 'nonce-${DateTime.now().microsecondsSinceEpoch}';
+        send({'t': 'challenge', 'to': viewerId, 'nonce': lastNonce});
+      case 'auth':
+        final ok = m['mac'] == hmacHex(normPw(password), lastNonce!);
+        Future<void>.delayed(acceptDelay, () {
+          if (!ok) {
+            send({'t': 'reject', 'to': viewerId, 'reason': 'bad_password'});
+          } else if (rejectWith != null) {
+            send({'t': 'reject', 'to': viewerId, 'reason': rejectWith});
+          } else {
+            send({
+              't': 'accept',
+              'to': viewerId,
+              'perms': {'control': control, 'files': false},
+              'screens': [
+                {'index': 0, 'width': 1920, 'height': 1080, 'primary': true},
+                {'index': 1, 'width': 1280, 'height': 1024, 'primary': false},
+              ],
+              'name': name,
+              'caps': {'fa': true, 'aq': true},
+            });
+          }
+        });
+    }
+  }
+
+  /// the next message that satisfies [test] (already received ones do not count unless [fromStart])
+  Future<Map<String, dynamic>> next(bool Function(Map<String, dynamic>) test, {bool fromStart = false, Duration timeout = const Duration(seconds: 8)}) {
+    if (fromStart) {
+      for (final m in got) {
+        if (test(m)) return Future.value(m);
+      }
+    }
+    final c = Completer<Map<String, dynamic>>();
+    _waiters.add((test: test, c: c));
+    return c.future.timeout(timeout, onTimeout: () => throw TimeoutException('no such message from the viewer; got: ${got.map((e) => e['t']).toList()}'));
+  }
+
+  List<Map<String, dynamic>> inputs([String? k]) => got.where((m) => m['t'] == 'input' && (k == null || m['k'] == k)).toList();
+  List<Map<String, dynamic>> ctrls([String? op]) => got.where((m) => m['t'] == 'ctrl' && (op == null || m['op'] == op)).toList();
+
+  /// a picture frame: [u32 peer id][u8 kind=1][jpeg]
+  void sendJpeg(Uint8List jpeg) {
+    final b = BytesBuilder()
+      ..add((ByteData(4)..setUint32(0, viewerId!)).buffer.asUint8List())
+      ..addByte(1)
+      ..add(jpeg);
+    ws!.add(b.toBytes());
+  }
+
+  Future<void> close() async => ws?.close();
+}

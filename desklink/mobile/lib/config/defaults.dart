@@ -1,0 +1,142 @@
+// Every tunable number and address of the app, in ONE place. Nothing else in lib/ contains a literal of this kind:
+// the Settings screen shows these values, lets the person change them, and keeps the changes on the phone
+// (AppSettings in core/settings.dart). This file is only what a fresh install starts with.
+
+/// The relay a fresh install talks to (Settings > Server changes it).
+const String kDefaultServer = 'wss://link.zakiai.io';
+
+/// The two quality presets of the phone page (`app/ui` and `server/mobile/proto.js` use the same numbers).
+class QualityPreset {
+  const QualityPreset({
+    required this.fps,
+    required this.quality,
+    required this.scale,
+  });
+  final int fps; // pictures per second the host may send
+  final int quality; // JPEG quality 1..100
+  final double scale; // fraction of the screen size
+}
+
+const Map<String, QualityPreset> kQualityPresets = {
+  'speed': QualityPreset(fps: 15, quality: 40, scale: 0.5),
+  'balanced': QualityPreset(fps: 24, quality: 55, scale: 0.75),
+};
+
+/// What "Custom" starts from.
+const QualityPreset kCustomQualityStart = QualityPreset(
+  fps: 20,
+  quality: 60,
+  scale: 0.6,
+);
+
+/// Limits of the Settings sliders (the host clamps the same way, see shared/ctl.rs in the desktop app).
+const int kMinFps = 2, kMaxFps = 30;
+const int kMinJpegQuality = 10, kMaxJpegQuality = 95;
+const double kMinScale = 0.25, kMaxScale = 1.0;
+
+/// Touch behaviour. Same defaults as server/mobile/gestures.js.
+class TouchDefaults {
+  const TouchDefaults();
+  final int tapMs =
+      260; // a touch shorter than this, without moving, is a click
+  final int longMs = 520; // held this long without moving: right click
+  final int doubleMs = 320; // second tap within this: press and hold = drag
+  final double doubleDist = 48; // ... and within this many logical pixels
+  final double slop = 10; // movement below this is still a tap
+  final double pinchSlop = 14;
+  final double scrollSlop = 10;
+  final double sensitivity = 1.8; // pointer speed in trackpad mode
+  final double wheelK = 3; // two-finger scroll speed
+  final int wheelMax = 2400;
+  final double minZoom = 1;
+  final double maxZoom = 6;
+}
+
+const TouchDefaults kTouch = TouchDefaults();
+
+/// Pointer acceleration of trackpad mode: the faster the finger moves, the further the pointer goes, like a laptop.
+/// gain = sensitivity * (1 + acceleration * min(finger speed / [accelRefPx], [accelCap]))  (finger speed = px per move event)
+/// `acceleration` 0 = off (the pointer follows the finger at one steady speed).
+class AccelDefaults {
+  const AccelDefaults();
+  final double acceleration = 0.6;
+  final double refPx =
+      8; // a finger moving this many px per event counts as "fast"
+  final double cap = 3; // how many times "fast" still adds more
+}
+
+const AccelDefaults kAccel = AccelDefaults();
+const double kMinAccel = 0, kMaxAccel = 2;
+
+/// Ranges of the touch sliders in Settings.
+const double kMinSensitivity = 0.5, kMaxSensitivity = 4.0;
+const double kMinWheelK = 1, kMaxWheelK = 8;
+const int kMinLongMs = 300, kMaxLongMs = 1200;
+
+/// The quick side menu (the round menu of AnyDesk, as a strip on the screen edge).
+class MenuDefaults {
+  const MenuDefaults();
+  final int animMs = 240; // sliding out / in
+  final double edgePx =
+      22; // width of the strip at the screen edge that opens it with a swipe
+  final double handleHeight = 56;
+  final double handleOpacity = 0.55;
+  final double swipeOpenPx = 8; // how far a swipe from the edge must go (beyond the usual touch slop) to open the menu
+}
+
+const MenuDefaults kMenu = MenuDefaults();
+const int kMinMenuAnimMs = 0, kMaxMenuAnimMs = 600;
+
+/// The device list on the first screen: how many recent (not favourite) devices are kept.
+const int kRecentMax = 8;
+
+/// The gallery folder screenshots of the remote screen are saved in (the Pictures folder, inside a folder with this name).
+const String kScreenshotFolder = 'Zaki Link';
+const int kDeviceNameMax = 60;
+
+/// Connection behaviour.
+class LinkDefaults {
+  const LinkDefaults();
+  final int pingEverySec = 20;
+  final int deadAfterSec =
+      60; // no answer to our pings for this long: the socket is dead, reconnect
+  final int reconnectFirstMs = 1000;
+  final int reconnectMaxIdleMs = 15000;
+  final int reconnectMaxInSessionMs = 3000;
+  final double reconnectGrowth = 1.6;
+  final int handshakeTimeoutSec = 90;
+  final int linkLostEndsAfterSec =
+      125; // the relay keeps an accepted session ~2 minutes
+  final int updateRetries =
+      12; // the other PC is installing an update: ask again this many times
+  final int updateRetryEverySec = 10;
+  final int backgroundFps = 2; // while the app is not on screen
+  final int clipMaxChars = 200000;
+  final int clipPollMs = 1200; // how often the phone clipboard is looked at during a session (only while the app is on screen)
+  final int pasteDelayMs =
+      150; // between putting text on the host clipboard and pressing Ctrl+V
+}
+
+const LinkDefaults kLink = LinkDefaults();
+
+/// Defaults of the switches in Settings.
+const bool kDefaultDirectTouch =
+    false; // false = trackpad mode (phones), true = the finger is the pointer
+const bool kDefaultInvertScroll = false;
+const bool kDefaultKeepAwake = true;
+const bool kDefaultShowPointer = true;
+const bool kDefaultHaptics = true;
+const bool kDefaultRememberPassword =
+    false; // the password is NEVER kept unless the person turns this on
+const bool kDefaultResumeSession = true;
+const bool kDefaultClipboardSync = true; // text only; only while a session is open; the clipboard as it was at the start is never sent
+const bool kDefaultAutoQuality =
+    true; // tell the PC we understand its automatic quality drop on a slow line
+const String kDefaultOrientation =
+    'auto'; // 'auto' | 'landscape' | 'portrait' while a session is open
+const String kDefaultMenuSide = 'right'; // 'right' | 'left'
+const String kDefaultFit = 'fit'; // 'fit' | 'original'
+const int kPasswordLengthHint = 8;
+
+/// Shown in Settings > About. A test keeps it equal to `version:` in pubspec.yaml.
+const String kAppVersion = '1.0.0';

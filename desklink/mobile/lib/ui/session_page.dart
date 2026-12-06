@@ -1,0 +1,222 @@
+// The open session: the remote screen takes the whole display; everything else is in the quick menu on the screen edge
+// (touch mode, keyboard, special keys, screens, screenshot, clipboard, settings, end), plus a notice line and the panels.
+import 'package:material_ui/material_ui.dart';
+
+import '../core/gestures.dart';
+import '../core/viewer.dart';
+import '../l10n/ar.dart';
+import 'edge_menu.dart';
+import 'keyboard_catcher.dart';
+import 'keys_panel.dart';
+import 'screen_sheet.dart';
+import 'screen_view.dart';
+import 'settings_page.dart';
+import 'theme.dart';
+
+enum _Panel { none, keys, clip }
+
+class SessionPage extends StatefulWidget {
+  const SessionPage({super.key, required this.controller});
+  final ViewerController controller;
+  @override
+  State<SessionPage> createState() => _SessionPageState();
+}
+
+class _SessionPageState extends State<SessionPage> {
+  final FocusNode _kbFocus = FocusNode(debugLabel: 'remote keyboard');
+  final EdgeMenuController _menu = EdgeMenuController();
+  _Panel _panel = _Panel.none;
+
+  ViewerController get c => widget.controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _kbFocus.addListener(() => setState(() {}));
+  }
+
+  @override
+  void dispose() {
+    _menu.dispose();
+    _kbFocus.dispose();
+    super.dispose();
+  }
+
+  void _toggleKeyboard() {
+    if (_kbFocus.hasFocus) {
+      _kbFocus.unfocus();
+    } else {
+      _kbFocus.requestFocus();
+    }
+  }
+
+  void _showPanel(_Panel p) =>
+      setState(() => _panel = _panel == p ? _Panel.none : p);
+
+  String? _note() {
+    final s = c.sess;
+    if (s == null) return null;
+    if (c.linkDown) return t('link_down');
+    if (s.peerDown) return t('peer_down');
+    if (s.protectedDesk) return t('desk_protected');
+    if (!s.info.control) return t('view_only_note');
+    return null;
+  }
+
+  List<MenuEntry> _entries() {
+    final control = c.canControl;
+    final direct = c.gestures.mode == TouchMode.direct;
+    VoidCallback act(VoidCallback f) => () {
+      _menu.close();
+      f();
+    };
+    return [
+      if (control)
+        MenuEntry(
+          id: 'mouse',
+          icon: direct ? Icons.touch_app : Icons.mouse,
+          label: t('m_mouse'),
+          detail: t(direct ? 'mode_direct_short' : 'mode_trackpad_short'),
+          onTap: act(
+            () =>
+                c.setTouchMode(direct ? TouchMode.trackpad : TouchMode.direct),
+          ),
+        ),
+      if (control)
+        MenuEntry(
+          id: 'keyboard',
+          icon: Icons.keyboard,
+          label: t('m_keyboard'),
+          active: _kbFocus.hasFocus,
+          onTap: act(_toggleKeyboard),
+        ),
+      if (control)
+        MenuEntry(
+          id: 'keys',
+          icon: Icons.keyboard_command_key,
+          label: t('m_keys'),
+          active: _panel == _Panel.keys,
+          onTap: act(() => _showPanel(_Panel.keys)),
+        ),
+      MenuEntry(
+        id: 'screens',
+        icon: Icons.desktop_windows,
+        label: t('m_screens'),
+        onTap: act(() => showScreenSheet(context, c)),
+      ),
+      MenuEntry(
+        id: 'shot',
+        icon: Icons.photo_camera,
+        label: t('m_shot'),
+        onTap: act(() => c.takeScreenshot()),
+      ),
+      if (control)
+        MenuEntry(
+          id: 'clip',
+          icon: Icons.content_paste,
+          label: t('m_clip'),
+          detail: t(
+            c.settings.clipboardSync ? 'clip_sync_on' : 'clip_sync_off',
+          ),
+          active: _panel == _Panel.clip,
+          onTap: act(() => _showPanel(_Panel.clip)),
+        ),
+      MenuEntry(
+        id: 'settings',
+        icon: Icons.settings,
+        label: t('m_settings'),
+        onTap: act(
+          () => Navigator.of(context).push(
+            MaterialPageRoute<void>(
+              builder: (_) => SettingsPage(controller: c),
+            ),
+          ),
+        ),
+      ),
+      MenuEntry(
+        id: 'end',
+        icon: Icons.power_settings_new,
+        label: t('m_end'),
+        danger: true,
+        onTap: c.endSession,
+      ),
+    ];
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: Listenable.merge([c, c.settings, _menu]),
+      builder: (context, _) {
+        final control = c.canControl;
+        final note = _note();
+        return PopScope(
+          canPop: false,
+          onPopInvokedWithResult: (didPop, _) {
+            if (didPop) return;
+            if (_menu.isOpen) {
+              _menu.close();
+            } else if (_panel != _Panel.none) {
+              setState(() => _panel = _Panel.none);
+            } else if (_kbFocus.hasFocus) {
+              _kbFocus.unfocus();
+            } else {
+              _menu.open();
+            }
+          },
+          child: Scaffold(
+            backgroundColor: kStageColor,
+            resizeToAvoidBottomInset: true,
+            body: SafeArea(
+              child: Column(
+                children: [
+                  if (note != null)
+                    Container(
+                      key: const ValueKey('note'),
+                      width: double.infinity,
+                      color: const Color(0xFF3A2A12),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 6,
+                      ),
+                      child: Text(
+                        note,
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(
+                          fontSize: 13,
+                          color: Color(0xFFFFD58A),
+                        ),
+                      ),
+                    ),
+                  Expanded(
+                    child: Stack(
+                      children: [
+                        ScreenView(controller: c),
+                        KeyboardCatcher(
+                          keys: c.keys,
+                          focusNode: _kbFocus,
+                          enabled: control,
+                        ),
+                        EdgeMenu(
+                          controller: _menu,
+                          entries: _entries(),
+                          rightSide: c.settings.menuSide == 'right',
+                          animMs: c.settings.menuAnimMs,
+                          haptics: c.settings.haptics,
+                        ),
+                      ],
+                    ),
+                  ),
+                  if (_panel == _Panel.keys && control)
+                    KeysPanel(controller: c),
+                  if (_panel == _Panel.clip && control)
+                    ClipPanel(controller: c),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
