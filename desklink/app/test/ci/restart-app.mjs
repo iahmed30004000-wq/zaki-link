@@ -5,6 +5,8 @@
 //   node restart-app.mjs "<path to zakilink.exe>"        (exit code 0 = all passed; prints the process table when not)
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { PORT, sleep, dataDir, procs, apps, watchers, until, diagnostics, evalIn, check, state } from './lib.mjs';
 
 const exe = process.argv[2];
@@ -69,6 +71,24 @@ try {
     const back = await until(() => apps().find((p) => p.pid !== fresh), 45000);
     check(!!back, 'after an update: «restart the app» brings the app back', procs());
     if (!back) diagnostics('restart after the update failed');
+  }
+
+  // Two copies of the app at once (Windows started one with the user's sign-in, the person opened another one by hand). The one
+  // that is NOT the watcher's guest is asked to restart itself: it must come back too, so it needs a watcher of its own.
+  {
+    const A = guarded;
+    console.log(`-- a second copy of the app next to pid ${A}`);
+    const second = spawn(exe, [], { detached: true, stdio: 'ignore', env: { ...process.env, ZAKILINK_DEBUG_PORT: '9334', WEBVIEW2_USER_DATA_FOLDER: path.join(os.tmpdir(), 'zl-second-wv2') } });
+    second.unref();
+    const B = second.pid;
+    check(!!(await until(async () => (await evalIn('typeof S !== "undefined" && typeof invoke === "function"', { port: 9334 })) === true, 60000, 1000)), 'the second copy is up');
+    await evalIn("window.__TAURI__.core.invoke('watchdog_set', { on: true }).then(() => 1)", { port: 9334 });   // what its page does at start and every 30 s
+    await sleep(3000);
+    console.log(`-- hard restart of the second copy (pid ${B})`);
+    await evalIn("window.__TAURI__.core.invoke('app_hard_restart').then(() => 1)", { wait: false, port: 9334 });
+    const back = await until(() => apps().find((p) => p.pid !== A && p.pid !== B), 45000);
+    check(!!back, 'a copy of the app that the watcher was not guarding is brought back too', procs());
+    if (!back) diagnostics('second copy was not restarted');
   }
 } catch (e) {
   check(false, 'the test itself failed: ' + e);

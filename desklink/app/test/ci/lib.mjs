@@ -27,12 +27,12 @@ export function diagnostics(title) {
   try { console.log('---- watchdog dir'); for (const f of fs.readdirSync(path.join(dataDir, 'watchdog'))) console.log(f, JSON.stringify(fs.readFileSync(path.join(dataDir, 'watchdog', f), 'utf8').slice(0, 60))); } catch { console.log('(no watchdog dir)'); }
 }
 
-export async function page() {
-  const list = await (await fetch(`http://127.0.0.1:${PORT}/json`)).json();
+export async function page(port = PORT) {
+  const list = await (await fetch(`http://127.0.0.1:${port}/json`)).json();
   return list.find((t) => t.type === 'page' && t.webSocketDebuggerUrl);
 }
-export async function evalIn(expr, { wait = true } = {}) {
-  const t = await page();
+export async function evalIn(expr, { wait = true, port = PORT } = {}) {
+  const t = await page(port);
   if (!t) throw new Error('no page');
   const ws = new WebSocket(t.webSocketDebuggerUrl);
   await new Promise((res, rej) => { ws.onopen = res; ws.onerror = () => rej(new Error('ws')); });
