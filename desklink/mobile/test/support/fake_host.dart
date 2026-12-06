@@ -39,6 +39,8 @@ class FakeHost {
   bool usedToken = false;
   String restartAnswer = 'ok'; // 'ok' | 'denied' | 'failed' | 'save' | 'none'
   bool restartAutostart = true;
+  String? blankDeny; // when set, a `blank on` is answered with blank_denied and this reason
+  bool blankOn = false; // what this stand-in PC has done: the screen is hidden
   static var _tokenN = 0; // across hosts: a new app instance never repeats a token
 
   Future<void> start() async {
@@ -106,6 +108,14 @@ class FakeHost {
         });
       case 'ctrl':
         final op = m['op'];
+        if (op == 'blank') {
+          if (m['on'] == true && blankDeny != null) {
+            send({'t': 'ctrl', 'to': viewerId, 'op': 'blank_denied', 'reason': blankDeny});
+          } else {
+            blankOn = m['on'] == true;
+            send({'t': 'ctrl', 'to': viewerId, 'op': 'blank_ok', 'on': blankOn});
+          }
+        }
         if ((op == 'restart' || op == 'restart_app') && restartAnswer != 'none') {
           final what = op == 'restart' ? 'pc' : 'app';
           switch (restartAnswer) {

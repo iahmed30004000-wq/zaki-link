@@ -39,6 +39,7 @@ class Session {
   int? monitor; // set once the person picks a screen; until then the PC's own choice stays
   bool secure = false; // the person at the PC allowed the lock screen / UAC / Ctrl+Alt+Del for this session
   bool aqOn = false; // the PC lowered the quality because the line is slow
+  bool blanked = false; // the PC's screen is hidden from the room right now (the PC confirmed; it lifts it by itself when we go)
   bool restarting = false; // a restart of the PC / its app was confirmed: when it goes down the phone walks back in by itself
   Uint8List? latest;
   bool decoding = false;
@@ -767,6 +768,7 @@ class ViewerController extends ChangeNotifier {
   void _onLinkDown() {
     if (linkDown || sess == null) return;
     linkDown = true;
+    sess?.blanked = false;
     files.cancelAll(notify: false); // a piece lost in a dead socket would corrupt the file
     _updateClipTimer();
     notifyListeners();
@@ -798,6 +800,7 @@ class ViewerController extends ChangeNotifier {
     final down = m['state'] == 'down';
     if (down == s.peerDown) return;
     s.peerDown = down;
+    if (down) s.blanked = false; // the PC lifts it the moment we are gone
     if (down) files.cancelAll(notify: false);
     if (down && s.restarting && _startReturn(s)) return;
     notifyListeners();
@@ -1106,6 +1109,22 @@ class ViewerController extends ChangeNotifier {
   }
 
   // ---------------------------------------------------------------- restart the other PC / its app, and come back
+  /// Whether the «hide the other screen» entry is offered (the phone's own switch and control; the PC's owner has the real say).
+  bool get blankAvailable => sess != null && canControl && settings.blankButton;
+
+  /// Hide (`true`) or show (`false`) the other PC's screen for the people in front of it. The picture here is unchanged.
+  /// True when the request was sent; the PC's answer (`blank_ok` / `blank_denied`) says what happened.
+  bool requestBlank(bool on) {
+    final s = sess;
+    if (s == null || !s.info.control || !settings.blankButton) return false;
+    if (on && (linkDown || s.peerDown)) {
+      _notice(Notice(t('blank_denied_down'), error: true, seconds: 5));
+      return false;
+    }
+    _send({'t': 'ctrl', 'to': s.id, 'op': 'blank', 'on': on});
+    return true;
+  }
+
   /// Whether the two restart entries are offered (the phone's own switch and control; the PC's owner has the real say, on his side).
   bool get restartAvailable => sess != null && canControl && settings.restartButtons;
 
@@ -1134,6 +1153,24 @@ class ViewerController extends ChangeNotifier {
     switch (m['op']) {
       case 'return':
         if (s != null && from == s.id) _onReturnOffer(s, m);
+      case 'blank_ok':
+        if (s != null && from == s.id) {
+          s.blanked = m['on'] == true;
+          _notice(Notice(t(s.blanked ? 'blank_on' : 'blank_off')));
+          notifyListeners();
+        }
+      case 'blank_denied':
+        if (s != null && from == s.id) {
+          final k = 'blank_denied_${m['reason']}';
+          _notice(Notice(t(kAr.containsKey(k) ? k : 'blank_denied_failed'), error: true, seconds: 6));
+        }
+      case 'blank_state':
+        if (s != null && from == s.id && m['on'] != true) {
+          s.blanked = false;
+          final k = 'blank_state_${m['by']}';
+          _notice(Notice(t(kAr.containsKey(k) ? k : 'blank_state_gone'), seconds: 6));
+          notifyListeners();
+        }
       case 'restart_ok':
         if (s != null && from == s.id) _onRestartOk(s, m);
       case 'restart_denied':

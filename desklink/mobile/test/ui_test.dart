@@ -1003,6 +1003,55 @@ void main() {
     expect(sent.single['force'], isTrue);
   });
 
+  testWidgets('«hide the other screen»: in the menu by default with control; one tap asks, the PC\'s answer flips the entry; a view-only session has none', (tester) async {
+    await boot(tester);
+    await enterSession(tester);
+    await openMenu(tester);
+    expect(find.byKey(const ValueKey('menu-blank')), findsOneWidget, reason: 'on by default');
+    expect(find.text(t('m_blank')), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('menu-blank')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    final asks = pc.received.where((m) => m['t'] == 'ctrl' && m['op'] == 'blank').toList();
+    expect(asks.length, 1);
+    expect(asks.single['on'], isTrue);
+    socket.fromPc({'t': 'ctrl', 'op': 'blank_ok', 'on': true});
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(c.sess!.blanked, isTrue);
+    await openMenu(tester);
+    expect(find.text(t('m_blank_show')), findsOneWidget, reason: 'now the entry brings the screen back');
+    await tester.tap(find.byKey(const ValueKey('menu-blank')));
+    await tester.pump();
+    expect(pc.received.where((m) => m['t'] == 'ctrl' && m['op'] == 'blank').last['on'], isFalse);
+  });
+
+  testWidgets('no «hide the other screen» entry in a view-only session, nor when switched off in Settings; the switch is ON by default and reset restores it', (tester) async {
+    await boot(tester, control: false);
+    await enterSession(tester);
+    await openMenu(tester);
+    expect(find.byKey(const ValueKey('menu-blank')), findsNothing);
+  });
+
+  testWidgets('Settings: «hide the other screen» is ON by default with its honest hint, can be switched off, and reset brings it back', (tester) async {
+    await boot(tester);
+    await tester.tap(find.byKey(const ValueKey('b-settings')));
+    await tester.pumpAndSettle();
+    await reveal(tester, 's-blank');
+    expect(tester.widget<SwitchListTile>(find.byKey(const ValueKey('s-blank'))).value, isTrue);
+    expect(find.text(t('s_blank_hint')), findsOneWidget, reason: 'it says plainly: a visual hiding only, and how the owner brings the screen back');
+    await tester.tap(find.byKey(const ValueKey('s-blank')));
+    await tester.pump();
+    expect(settings.blankButton, isFalse);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    await enterSession(tester);
+    await openMenu(tester);
+    expect(find.byKey(const ValueKey('menu-blank')), findsNothing, reason: 'switched off: no entry');
+    settings.resetToDefaults();
+    expect(settings.blankButton, isTrue);
+  });
+
   testWidgets('«restart the app» has its own confirmation and no force box', (tester) async {
     await boot(tester);
     await enterSession(tester);

@@ -91,6 +91,8 @@ const S = {
   // remote restart / come back (return-gate.js): the PC's owner decides, ON by default, and can switch each off in Settings
   remoteRestart: store.get('remoterestart', true), remoteAppRestart: store.get('remoteapprestart', true),
   autoSecure: store.get('autosecure', true), watchdog: store.get('watchdog', true), returnMin: store.get('returnmin', 15),
+  blankAllowed: store.get('blankout', true),   // may a viewer with control hide this PC's screen from the room (blank-gate.js): ON by default, the owner can switch it off
+  blankers: new Set(), blankAt: 0,   // the viewers whose black-out is on right now
   returns: new Map(), restartAt: 0,   // viewer id -> { viewer, token, control, files, until } (see ZLReturn)
   unattended: store.get('unattended', false), clipSync: store.get('clipsync', true),
   clipFiles: store.get('clipfiles', false),   // opt-in: every Explorer Ctrl+C would otherwise be offered to the peer
@@ -257,7 +259,7 @@ function onPeerState(m) {
   const down = m.state === 'down';
   if (down === s.peerDown) return;
   s.peerDown = down;
-  if (s.role === 'host') { hostAudioSync(); applyHostCfg(); }
+  if (s.role === 'host') { hostAudioSync(); applyHostCfg(); if (down) blankRelease(s.id, 'link lost'); }
   if (down) {
     s.flow?.flush(); s.unackedSince = 0;
     failLiveTransfers(s.id);
@@ -678,6 +680,55 @@ async function tryReturn(m, p) {
   acceptIncoming(m.from, ZLReturn.returnPerms(rec), 240, { auto: true });
   return true;
 }
+/* ---- hiding this PC's screen from the room (the viewer's picture is unchanged; see blackout.rs) ---- */
+async function onBlankOp(m, s) {
+  const on = m.on === true;
+  const why = ZLBlank.blankDecision({ on, allowed: S.blankAllowed, perms: s.perms, peerDown: s.peerDown, now: Date.now(), lastAt: S.blankAt });
+  if (why !== 'ok') { audit(`blackout ${on ? 'on' : 'off'} denied (${why}) ${maskId(s.id)}`); return sendTo(s, { t: 'ctrl', op: 'blank_denied', reason: why }); }
+  if (!on) {
+    if (S.blankers.delete(s.id)) { audit('blackout off by ' + maskId(s.id)); await blankSync(); }
+    return sendTo(s, { t: 'ctrl', op: 'blank_ok', on: false });
+  }
+  S.blankAt = Date.now();
+  if (!S.blankers.size) {
+    try { await invoke('blackout_set', { on: true }); }
+    catch (e) {
+      const reason = ZLBlank.failReason(e);
+      audit(`blackout on failed (${reason}) ${maskId(s.id)}`);
+      return sendTo(s, { t: 'ctrl', op: 'blank_denied', reason });
+    }
+  }
+  if (S.sessions.get(s.id) !== s || s.peerDown) { if (!S.blankers.size) invoke('blackout_set', { on: false }).catch(() => {}); return; }   // the viewer left while it was being set up
+  S.blankers.add(s.id);
+  audit('blackout on by ' + maskId(s.id));
+  sendTo(s, { t: 'ctrl', op: 'blank_ok', on: true });
+}
+// the screen is shown again once nobody who asked for the black-out is left
+async function blankSync() {
+  if (!S.blankers.size) await invoke('blackout_set', { on: false }).catch(() => {});
+}
+// a viewer went away (session ended, link lost) or the owner took the permission back: its black-out ends at once
+function blankRelease(id, why) {
+  if (!S.blankers.delete(id)) return;
+  audit(`blackout off (${why}) ${maskId(id)}`);
+  blankSync();
+}
+function blankReleaseAll(why, by) {
+  const ids = [...S.blankers];
+  if (!ids.length) return;
+  S.blankers.clear();
+  audit('blackout off (' + why + ')');
+  invoke('blackout_set', { on: false }).catch(() => {});
+  for (const id of ids) { const s = S.sessions.get(id); if (s) sendTo(s, { t: 'ctrl', op: 'blank_state', on: false, by }); }
+}
+// the person in front of the PC pressed Ctrl+Alt+Shift+B: the screen is back, and the viewers are told
+setInterval(async () => {
+  if (!S.blankers.size) return;
+  const st = await invoke('blackout_status').catch(() => null);
+  if (!Array.isArray(st) || !S.blankers.size) return;
+  if (st[1] === true || st[0] === false) blankReleaseAll(st[1] === true ? 'hotkey' : 'gone', st[1] === true ? 'local' : 'gone');
+}, 1000);
+
 async function onRestartOp(m, s) {
   const app = m.op === 'restart_app', what = app ? 'app' : 'pc';
   const why = ZLReturn.restartDecision({ allowed: app ? S.remoteAppRestart : S.remoteRestart, perms: s.perms, peerDown: s.peerDown, now: Date.now(), lastAt: S.restartAt });
@@ -872,6 +923,7 @@ function onCtrl(m, s) {
     invoke('lock_workstation').then(() => toast(t('remote_locked'))).catch((e) => console.error('lock_workstation failed', e));
   }
   else if (m.op === 'restart' || m.op === 'restart_app') onRestartOp(m, s);
+  else if (m.op === 'blank') onBlankOp(m, s);
   else if (m.op === 'sas') {
     // Ctrl+Alt+Del: needs control AND the explicit secure grant, a CONNECTED helper, and the input turn.
     // Every failure is reported back to the viewer: it is never silently lost.
@@ -1303,6 +1355,7 @@ function endSession(id, msg, { notify = true, error = false } = {}) {
   voiceSync();
   const wasHost = s.role === 'host';
   if (wasHost && notify) dropReturn(id);   // this PC ended it on purpose: that viewer does not walk back in
+  if (wasHost) blankRelease(id, 'session ended');
   hostAudioSync();
   if (wasHost) syncSecureArm();
   if (S.controller === id) { S.controller = null; if (wasHost) invoke('release_all_input').catch(() => {}); }
@@ -2358,6 +2411,7 @@ $('#btn-settings').addEventListener('click', async () => {
   $('#set-rotate').checked = S.rotate; $('#set-unattended').checked = S.unattended; $('#set-clip').checked = S.clipSync;
   $('#set-clipfiles').checked = S.clipFiles;
   $('#set-remotelock').checked = S.remoteLock === true;
+  $('#set-blankout').checked = S.blankAllowed;
   $('#set-remoterestart').checked = S.remoteRestart; $('#set-remoteapprestart').checked = S.remoteAppRestart;
   $('#set-autosecure').checked = S.autoSecure; $('#set-watchdog').checked = S.watchdog;
   $('#set-returnmin').value = String(ZLReturn.clampWindowMin(S.returnMin) <= 5 ? 5 : ZLReturn.clampWindowMin(S.returnMin) <= 15 ? 15 : ZLReturn.clampWindowMin(S.returnMin) <= 60 ? 60 : 120);
@@ -2387,6 +2441,8 @@ $('#dlg-settings').addEventListener('close', () => {
   S.clipSync = $('#set-clip').checked; store.set('clipsync', S.clipSync);
   S.clipFiles = $('#set-clipfiles').checked; store.set('clipfiles', S.clipFiles);
   S.remoteLock = $('#set-remotelock').checked; store.set('remotelock', S.remoteLock);
+  S.blankAllowed = $('#set-blankout').checked; store.set('blankout', S.blankAllowed);
+  if (!S.blankAllowed) blankReleaseAll('switched off in Settings', 'owner');
   S.remoteRestart = $('#set-remoterestart').checked; store.set('remoterestart', S.remoteRestart);
   S.remoteAppRestart = $('#set-remoteapprestart').checked; store.set('remoteapprestart', S.remoteAppRestart);
   S.autoSecure = $('#set-autosecure').checked; store.set('autosecure', S.autoSecure);

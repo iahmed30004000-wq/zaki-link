@@ -190,6 +190,14 @@ class _SessionPageState extends State<SessionPage> {
           ),
         ),
       ),
+      if (c.blankAvailable)
+        MenuEntry(
+          id: 'blank',
+          icon: c.sess?.blanked == true ? Icons.visibility : Icons.visibility_off,
+          label: t(c.sess?.blanked == true ? 'm_blank_show' : 'm_blank'),
+          active: c.sess?.blanked == true,
+          onTap: act(() => c.requestBlank(c.sess?.blanked != true)),
+        ),
       if (c.restartAvailable)
         MenuEntry(
           id: 'restart',
