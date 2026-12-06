@@ -62,7 +62,7 @@ Identity newIdentity([Random? rnd]) {
 class IdentityStore {
   IdentityStore(this._s);
   final SecretStore _s;
-  static const _idKey = 'relay_id', _secKey = 'relay_key', _pwPrefix = 'pw_';
+  static const _idKey = 'relay_id', _secKey = 'relay_key', _pwPrefix = 'pw_', _retKey = 'return_token';
 
   /// The stored identity, or a new one (which is stored at once).
   Future<Identity> load() async {
@@ -95,4 +95,10 @@ class IdentityStore {
 
   Future<void> forgetPassword(String deviceId) =>
       _s.delete('$_pwPrefix$deviceId');
+
+  // ---- the one-time token that lets this phone walk back in after the PC (or its app) restarted: only the latest one, only until
+  // it expires, only in the secure store (never in preferences, never in a log).
+  Future<void> saveReturn(String json) => _s.write(_retKey, json);
+  Future<String?> loadReturn() => _s.read(_retKey);
+  Future<void> clearReturn() => _s.delete(_retKey);
 }

@@ -51,6 +51,54 @@ class _SessionPageState extends State<SessionPage> {
     }
   }
 
+  /// One confirmation on the phone (the PC shows no countdown and has no cancel button: its owner decided in advance).
+  Future<void> _confirmRestart({required bool app}) async {
+    var force = false;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setD) => AlertDialog(
+          key: ValueKey(app ? 'dlg-restart-app' : 'dlg-restart'),
+          title: Text(t(app ? 'm_restart_app' : 'm_restart')),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(t(app ? 'restart_app_confirm' : 'restart_confirm')),
+              if (!app)
+                CheckboxListTile(
+                  key: const ValueKey('restart-force'),
+                  contentPadding: EdgeInsets.zero,
+                  controlAffinity: ListTileControlAffinity.leading,
+                  title: Text(t('restart_force')),
+                  value: force,
+                  onChanged: (v) => setD(() => force = v ?? false),
+                ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              key: const ValueKey('restart-no'),
+              onPressed: () => Navigator.pop(ctx, false),
+              child: Text(t('no')),
+            ),
+            TextButton(
+              key: const ValueKey('restart-yes'),
+              onPressed: () => Navigator.pop(ctx, true),
+              child: Text(t('restart_do')),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (ok != true) return;
+    if (app) {
+      c.requestAppRestart();
+    } else {
+      c.requestRestart(force: force);
+    }
+  }
+
   void _showPanel(_Panel p) =>
       setState(() => _panel = _panel == p ? _Panel.none : p);
 
@@ -142,6 +190,20 @@ class _SessionPageState extends State<SessionPage> {
           ),
         ),
       ),
+      if (c.restartAvailable)
+        MenuEntry(
+          id: 'restart',
+          icon: Icons.restart_alt,
+          label: t('m_restart'),
+          onTap: act(() => _confirmRestart(app: false)),
+        ),
+      if (c.restartAvailable)
+        MenuEntry(
+          id: 'restart-app',
+          icon: Icons.refresh,
+          label: t('m_restart_app'),
+          onTap: act(() => _confirmRestart(app: true)),
+        ),
       MenuEntry(
         id: 'end',
         icon: Icons.power_settings_new,

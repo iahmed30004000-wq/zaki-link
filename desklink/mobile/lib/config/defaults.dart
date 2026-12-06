@@ -118,6 +118,9 @@ class LinkDefaults {
   final int clipPollMs = 1200; // how often the phone clipboard is looked at during a session (only while the app is on screen)
   final int pasteDelayMs =
       150; // between putting text on the host clipboard and pressing Ctrl+V
+  final int returnFirstDelaySec = 8; // a PC that has just gone down needs a moment before it can be asked
+  final int returnRetryEverySec = 5; // after a restart of the PC / the app: ask to come back this often until the window ends
+  final int returnBadMax = 3; // ... but the PC refusing the token this many times means it no longer knows us: stop
 }
 
 const LinkDefaults kLink = LinkDefaults();
@@ -151,6 +154,8 @@ const bool kDefaultResumeSession = true;
 const bool kDefaultFileTransfer = false; // sending / receiving files; the other PC must also allow files and the phone needs control
 const int kDefaultFileMaxMb = 1024; // biggest file the phone sends or accepts (the desktop app allows 4 GB)
 const int kMinFileMaxMb = 16, kMaxFileMaxMb = 4096, kFileMaxStepMb = 16;
+const bool kDefaultRestartButtons = true; // «restart the PC» / «restart the app» in the session menu (the PC's owner has the real say, on his side)
+const bool kDefaultAutoReturn = true; // come back by itself after a restart or a crash of the other app (with the one-time token)
 const bool kDefaultLockOnEnd = false; // ask the other PC to lock when I end the session (it must allow that on its side too)
 const bool kDefaultClipboardSync = true; // text only; only while a session is open; the clipboard as it was at the start is never sent
 const bool kDefaultAutoQuality =

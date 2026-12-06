@@ -16,6 +16,7 @@ import 'package:zaki_link_mobile/core/identity_store.dart';
 import 'package:zaki_link_mobile/core/platform_io.dart';
 import 'package:zaki_link_mobile/core/protocol.dart';
 import 'package:zaki_link_mobile/core/relay.dart';
+import 'package:zaki_link_mobile/core/return_token.dart';
 import 'package:zaki_link_mobile/core/settings.dart';
 import 'package:zaki_link_mobile/core/viewer.dart';
 import 'package:zaki_link_mobile/l10n/ar.dart';
@@ -57,6 +58,7 @@ void main() {
       prefs: prefs,
       connector: (url) async => lastSocket = await WebSocket.connect(url),
       updateRetryEvery: updateRetryEvery ?? const Duration(milliseconds: 150),
+      returnEvery: const Duration(milliseconds: 150),
       pasteDelay: const Duration(milliseconds: 20),
       fileIO: fileIO,
     );
@@ -513,6 +515,205 @@ void main() {
     v.endSession();
     await host.next((m) => m['t'] == 'bye');
     expect(host.ctrls('lock'), isEmpty, reason: 'no control = the PC would refuse anyway');
+  }, skip: skip);
+
+  // ---------------------------------------------------------------- restart the PC / its app from the phone, and come back
+  group('restart and return', () {
+    final secretRe = RegExp(r'^[0-9a-f]{64}$');
+    String? stored() => ReturnToken.parse(secrets.data['return_token'])?.token;
+    Future<void> switchTo({Map<String, Object> prefsExtra = const {}}) async {
+      v.dispose();
+      v = await makeViewer(extraPrefs: prefsExtra);
+    }
+
+    test('the PC hands the phone a one-time token after the accept: kept in the secure store only, never in preferences or the log', () async {
+      await connected();
+      await until(() => stored() != null, what: 'the token to be stored');
+      expect(stored(), host.returnToken);
+      expect(secretRe.hasMatch(stored()!), isTrue);
+      expect(prefs.getKeys().any((k) => (prefs.get(k) ?? '').toString().contains(host.returnToken!)), isFalse, reason: 'not in plain preferences');
+    });
+
+    test('«restart»: one request with force; the PC confirms; the phone waits, then walks back in with the token and nobody types a password', () async {
+      await connected();
+      await until(() => stored() != null);
+      final firstToken = host.returnToken!;
+      expect(v.restartAvailable, isTrue, reason: 'shown by default (Ahmed: on by default)');
+      expect(v.requestRestart(force: true), isTrue);
+      final ask = await host.next((m) => m['t'] == 'ctrl' && m['op'] == 'restart');
+      expect(ask['force'], isTrue);
+      await until(() => v.sess?.restarting == true, what: 'the PC to confirm');
+      expect(ReturnToken.parse(secrets.data['return_token'])!.restarting, isTrue, reason: 'remembered across a closing of the app');
+      expect(notices.map((n) => n.text), contains(t('restart_ok_pc')));
+
+      // the PC goes down: the phone ends the session on its side and keeps asking
+      await host.close();
+      await until(() => v.sess == null && v.pending?.returning == true, what: 'the phone to wait for the PC');
+      expect(v.connectingLabel, t('return_waiting'));
+
+      // the PC is back (a new app instance that remembers the token) -> accepted by the token, no password typed
+      final back = FakeHost(relay.url, id: host.id)..acceptToken = firstToken;
+      await back.start();
+      await until(() => v.sess != null, what: 'the phone to be let back in');
+      expect(back.usedToken, isTrue);
+      expect(v.sess!.info.control, isTrue);
+      expect(v.pending, isNull);
+      expect(notices.map((n) => n.text), contains(t('return_back')));
+      await until(() => stored() == back.returnToken && stored() != firstToken, what: 'a NEW token');
+      expect(back.got.where((m) => m['t'] == 'auth').single['mac'], hmacHex('RT:$firstToken', back.lastNonce!), reason: 'the answer is the token MAC, not the password');
+      await back.close();
+    });
+
+    test('the token is one-time: a PC that no longer knows it refuses, the phone stops after three tries and says so', () async {
+      await connected();
+      await until(() => stored() != null);
+      v.requestRestart();
+      await until(() => v.sess?.restarting == true);
+      await host.close();
+      await until(() => v.pending?.returning == true);
+      final back = FakeHost(relay.url, id: host.id); // knows no token
+      await back.start();
+      await until(() => v.pending == null, what: 'the phone to give up');
+      expect(v.sess, isNull);
+      expect(v.error, t('return_refused'));
+      expect(back.got.where((m) => m['t'] == 'auth').length, kLink.returnBadMax);
+      expect(secrets.data['return_token'], isNull, reason: 'a refused token is thrown away');
+      await back.close();
+    });
+
+    test('a restart the PC refuses (its owner switched it off) changes nothing and says why', () async {
+      host.restartAnswer = 'denied';
+      await connected();
+      v.requestRestart();
+      await until(() => notices.any((n) => n.text == t('restart_denied_disabled')), what: 'the refusal');
+      expect(v.sess, isNotNull);
+      expect(v.sess!.restarting, isFalse);
+      expect(v.pending, isNull);
+    });
+
+    test('a restart that fails on the PC (or could not save the return) is reported and the session carries on', () async {
+      host.restartAnswer = 'save';
+      await connected();
+      v.requestRestart();
+      await until(() => notices.any((n) => n.text == t('restart_failed_save')));
+      expect(v.sess!.restarting, isFalse);
+    });
+
+    test('«restart the app» asks for the process kill; the watcher brings it back, the phone returns by itself', () async {
+      await connected();
+      await until(() => stored() != null);
+      final tok = host.returnToken!;
+      expect(v.requestAppRestart(), isTrue);
+      expect(await host.next((m) => m['t'] == 'ctrl' && m['op'] == 'restart_app'), isNotNull);
+      await until(() => v.sess?.restarting == true);
+      expect(notices.map((n) => n.text), contains(t('restart_ok_app')));
+      await host.close();
+      await until(() => v.pending?.returning == true);
+      final back = FakeHost(relay.url, id: host.id)..acceptToken = tok;
+      await back.start();
+      await until(() => v.sess != null);
+      expect(back.usedToken, isTrue);
+      await back.close();
+    });
+
+    test('the buttons obey the phone\'s own switch and the control permission; nothing is sent otherwise', () async {
+      await connected();
+      await until(() => stored() != null);
+      host.got.clear();
+      settings.update((s) => s.restartButtons = false);
+      expect(v.restartAvailable, isFalse);
+      expect(v.requestRestart(), isFalse);
+      expect(v.requestAppRestart(), isFalse);
+      await Future<void>.delayed(const Duration(milliseconds: 150));
+      expect(host.ctrls('restart'), isEmpty);
+      expect(host.ctrls('restart_app'), isEmpty);
+      v.endSession();
+      await host.next((m) => m['t'] == 'bye');
+      host.control = false;
+      settings.update((s) => s.restartButtons = true);
+      await connected();
+      expect(v.restartAvailable, isFalse, reason: 'a view-only session has no restart');
+      expect(v.requestRestart(), isFalse);
+    });
+
+    test('with «come back by itself» off no token is kept and a restart does not make the phone wait', () async {
+      await switchTo(prefsExtra: {'auto_return': false});
+      await connected();
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      expect(secrets.data['return_token'], isNull);
+      v.requestRestart();
+      await until(() => notices.any((n) => n.text == t('restart_ok_notoken')));
+      expect(v.sess!.restarting, isFalse);
+    });
+
+    test('ending the session yourself throws the token away; so does the PC ending it on purpose', () async {
+      await connected();
+      await until(() => stored() != null);
+      v.endSession();
+      await until(() => secrets.data['return_token'] == null, what: 'the token to be dropped');
+
+      await connected();
+      await until(() => stored() != null);
+      host.send({'t': 'bye', 'to': v.me.id, 'reason': 'closed'});
+      await until(() => v.sess == null);
+      expect(v.pending, isNull, reason: 'the PC ended it on purpose: no walking back in');
+      await until(() => secrets.data['return_token'] == null);
+    });
+
+    test('the PC\'s app was restarted (by its watcher): bye restarted -> the phone returns by itself', () async {
+      await connected();
+      await until(() => stored() != null);
+      host.acceptToken = host.returnToken;
+      host.send({'t': 'bye', 'to': v.me.id, 'reason': 'restarted'});
+      await until(() => host.usedToken, what: 'the token to be used');
+      await until(() => v.sess != null);
+      expect(v.sess!.info.control, isTrue);
+    });
+
+    test('after a closing of the app the wait goes on: a stored restart is picked up at start', () async {
+      await connected();
+      await until(() => stored() != null);
+      v.requestRestart();
+      await until(() => v.sess?.restarting == true);
+      final saved = secrets.data['return_token']!;
+      final tok = host.returnToken!;
+      await host.close();
+      await until(() => v.pending?.returning == true);
+      // the phone app is closed and opened again (same secure store)
+      v.dispose();
+      SharedPreferences.setMockInitialValues({'server': relay.url});
+      prefs = await SharedPreferences.getInstance();
+      settings = AppSettings(prefs);
+      final keep = secrets;
+      v = ViewerController(
+        settings: settings,
+        identities: IdentityStore(keep),
+        prefs: prefs,
+        connector: (url) async => lastSocket = await WebSocket.connect(url),
+        returnEvery: const Duration(milliseconds: 150),
+      );
+      v.pictureBox = () => const Rect.fromLTWH(0, 0, 400, 300);
+      v.viewportBox = () => const Rect.fromLTWH(0, 0, 400, 300);
+      await v.start();
+      expect(keep.data['return_token'], saved);
+      expect(v.pending?.returning, isTrue, reason: 'still waiting for the PC');
+      final back = FakeHost(relay.url, id: host.id)..acceptToken = tok;
+      await back.start();
+      await until(() => v.sess != null, what: 'the reopened app to be let in');
+      await back.close();
+    });
+
+    test('cancelling the wait stops the attempts and throws the token away', () async {
+      await connected();
+      await until(() => stored() != null);
+      v.requestRestart();
+      await until(() => v.sess?.restarting == true);
+      await host.close();
+      await until(() => v.pending?.returning == true);
+      v.cancelConnect();
+      expect(v.pending, isNull);
+      await until(() => secrets.data['return_token'] == null);
+    });
   }, skip: skip);
 
   // ---------------------------------------------------------------- file transfer (the desktop protocol, nothing new on the wire)

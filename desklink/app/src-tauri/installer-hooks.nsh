@@ -8,8 +8,23 @@
 ; Never run while the installer is only updating the app.
 ;
 ; The same hook also removes the "start with Windows" Run-key value (autostart.rs).
+;
+; The app's small watcher (zakilink.exe --watchdog, see watchdog.rs) starts the app again when it is killed. An installer or
+; uninstaller closes the app on purpose (and, being the same image name, takes the watcher down with it), but to be safe both
+; also leave a "do not restart" marker for the watcher (a far-future time). The next start of the app clears it.
+!macro ZL_PAUSE_WATCHDOG
+  CreateDirectory "$LOCALAPPDATA\ZakiLink\watchdog"
+  FileOpen $9 "$LOCALAPPDATA\ZakiLink\watchdog\pause" w
+  FileWrite $9 "99999999999999"
+  FileClose $9
+!macroend
+
+!macro NSIS_HOOK_PREINSTALL
+  !insertmacro ZL_PAUSE_WATCHDOG
+!macroend
 
 !macro NSIS_HOOK_PREUNINSTALL
+  !insertmacro ZL_PAUSE_WATCHDOG
   ${If} $UpdateMode <> 1
     ; "start with Windows" (Settings, off by default) is one value in this user's Run key: remove it with the app
     DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "ZakiLink"

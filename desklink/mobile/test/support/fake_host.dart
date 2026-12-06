@@ -31,6 +31,15 @@ class FakeHost {
   String? lastNonce;
   String? rejectWith; // when set, answer the auth with this reject reason instead of accepting
   bool updating = false; // answer `incoming` with reject updating
+  // restart + return (what app/ui/app.js does): after an accept it hands out a one-time token, a returning phone proves it with
+  // the key 'RT:<token>' instead of the password, a restart request is answered by [restartAnswer]
+  bool issueReturn = true;
+  String? returnToken; // the last one handed out
+  String? acceptToken; // the one this host will accept (once) instead of the password
+  bool usedToken = false;
+  String restartAnswer = 'ok'; // 'ok' | 'denied' | 'failed' | 'save' | 'none'
+  bool restartAutostart = true;
+  static var _tokenN = 0; // across hosts: a new app instance never repeats a token
 
   Future<void> start() async {
     ws = await WebSocket.connect(url);
@@ -66,7 +75,12 @@ class FakeHost {
         lastNonce = 'nonce-${DateTime.now().microsecondsSinceEpoch}';
         send({'t': 'challenge', 'to': viewerId, 'nonce': lastNonce});
       case 'auth':
-        final ok = m['mac'] == hmacHex(normPw(password), lastNonce!);
+        final tokOk = acceptToken != null && m['mac'] == hmacHex('RT:$acceptToken', lastNonce!);
+        if (tokOk) {
+          acceptToken = null; // one time only
+          usedToken = true;
+        }
+        final ok = tokOk || m['mac'] == hmacHex(normPw(password), lastNonce!);
         Future<void>.delayed(acceptDelay, () {
           if (!ok) {
             send({'t': 'reject', 'to': viewerId, 'reason': 'bad_password'});
@@ -84,8 +98,27 @@ class FakeHost {
               'name': name,
               'caps': {'fa': true, 'aq': true},
             });
+            if (issueReturn) {
+              returnToken = (('${id}x${++_tokenN}').codeUnits.fold<String>('', (a, b) => a + b.toRadixString(16))).padRight(64, 'a').substring(0, 64);
+              send({'t': 'ctrl', 'to': viewerId, 'op': 'return', 'token': returnToken, 'minutes': 15});
+            }
           }
         });
+      case 'ctrl':
+        final op = m['op'];
+        if ((op == 'restart' || op == 'restart_app') && restartAnswer != 'none') {
+          final what = op == 'restart' ? 'pc' : 'app';
+          switch (restartAnswer) {
+            case 'ok':
+              send({'t': 'ctrl', 'to': viewerId, 'op': 'restart_ok', 'what': what, 'force': m['force'] == true, 'minutes': 30, 'autostart': restartAutostart});
+            case 'denied':
+              send({'t': 'ctrl', 'to': viewerId, 'op': 'restart_denied', 'what': what, 'reason': 'disabled'});
+            case 'save':
+              send({'t': 'ctrl', 'to': viewerId, 'op': 'restart_failed', 'what': what, 'reason': 'save'});
+            default:
+              send({'t': 'ctrl', 'to': viewerId, 'op': 'restart_failed', 'what': what, 'reason': 'failed'});
+          }
+        }
     }
   }
 

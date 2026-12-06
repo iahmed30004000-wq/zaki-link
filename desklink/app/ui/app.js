@@ -87,7 +87,12 @@ const S = {
   ws: null, online: false, wsState: 'off',
   id: store.get('id'), key: store.get('key'), pw: store.get('pw'),
   server: store.get('server', DEFAULT_SERVER),
-  rotate: store.get('rotate', true), remoteLock: store.get('remotelock', false), unattended: store.get('unattended', false), clipSync: store.get('clipsync', true),
+  rotate: store.get('rotate', true), remoteLock: store.get('remotelock', false),
+  // remote restart / come back (return-gate.js): the PC's owner decides, ON by default, and can switch each off in Settings
+  remoteRestart: store.get('remoterestart', true), remoteAppRestart: store.get('remoteapprestart', true),
+  autoSecure: store.get('autosecure', true), watchdog: store.get('watchdog', true), returnMin: store.get('returnmin', 15),
+  returns: new Map(), restartAt: 0,   // viewer id -> { viewer, token, control, files, until } (see ZLReturn)
+  unattended: store.get('unattended', false), clipSync: store.get('clipsync', true),
   clipFiles: store.get('clipfiles', false),   // opt-in: every Explorer Ctrl+C would otherwise be offered to the peer
   autoQuality: store.get('autoquality', true),   // a slow line lowers the picture to the "speed" settings for a while (with a notice)
   direct: store.get('direct', false),   // opt-in: peer-to-peer data channel next to the relay (default OFF)
@@ -511,6 +516,7 @@ async function onAuth(m) {
   const p = S.hostPending.get(m.from);
   if (!p || p.authed || typeof m.mac !== 'string') return;
   if (Date.now() < S.lockUntil) { dropHostPending(m.from, false); return send({ t: 'reject', to: m.from, reason: 'locked' }); }
+  if (await tryReturn(m, p)) return;
   const expect = await hmacHex(S.pw, p.nonce);
   // constant-time comparison
   let diff = expect.length ^ m.mac.length;
@@ -523,7 +529,7 @@ async function onAuth(m) {
   }
   S.fails = 0;
   p.authed = true;
-  if (S.unattended) return acceptIncoming(m.from, { control: true, files: true, secure: false });   // never auto-granted
+  if (S.unattended) return acceptIncoming(m.from, { control: true, files: true, secure: false }, 60, { auto: true });
   // ask the user
   if ($('#dlg-incoming').open) return send({ t: 'reject', to: m.from, reason: 'busy' });
   incomingFrom = m.from;
@@ -572,10 +578,13 @@ $('#dlg-incoming').addEventListener('close', () => {
   else { dropHostPending(from, false); send({ t: 'reject', to: from, reason: 'denied' }); }
 });
 
-async function acceptIncoming(from, perms, secureMinutes = 60) {
-  // the secure grant is NOT part of the accept: it is applied (and announced) only after the person at
-  // this PC has consented through the UAC prompt (grantSecure), so a viewer never believes it has it early
-  const wantSecure = !!(perms.control && perms.secure);
+async function acceptIncoming(from, perms, secureMinutes = 60, { auto = false } = {}) {
+  // the secure grant is NOT part of the accept: it is applied (and announced) only after the arming succeeded
+  // (grantSecure), so a viewer never believes it has it early. A person at this PC ticks it (UAC prompt); with no person
+  // (unattended mode, or a viewer coming back after a restart) it is asked for by itself, but only when the helper is
+  // installed in its unattended mode (then arming needs no prompt) and the owner left "Ctrl+Alt+Del from the phone" on.
+  let wantSecure = !!(perms.control && perms.secure);
+  if (auto && perms.control && !wantSecure && await autoSecureWanted()) { wantSecure = true; secureMinutes = 240; audit('auto-secure ' + maskId(from)); }
   perms = { control: !!perms.control, files: !!perms.files, secure: false };
   dropHostPending(from, false);
   if (S.updating) return send({ t: 'reject', to: from, reason: 'updating' });
@@ -601,7 +610,101 @@ async function acceptIncoming(from, perms, secureMinutes = 60) {
     renderSessions(); renderActive();
   }
   broadcastRoster();
+  issueReturn(hs);
   if (wantSecure) grantSecure([hs], secureMinutes);
+}
+
+/* ---- restart from the phone and coming back (decisions in return-gate.js) ---- */
+const audit = (line) => { logEvent('audit', line); invoke('audit_log', { line }).catch(() => {}); };
+const returnEnabled = () => S.remoteRestart || S.remoteAppRestart || S.watchdog;
+async function autoSecureWanted() {
+  if (!S.autoSecure) return false;
+  try { const r = await invoke('secure_status'); return !!(r && r.ok && r.unattended); } catch { return false; }
+}
+// remembered on disk (the token protected with DPAPI), flushed before a restart can happen
+async function persistReturns() {
+  const now = Date.now();
+  for (const [k, r] of S.returns) if (!(r.until > now)) S.returns.delete(k);
+  const text = JSON.stringify([...S.returns.values()]);
+  const d = await invoke('secret_protect', { text });
+  if (typeof d !== 'string') throw new Error('protect');
+  await invoke('return_save', { text: JSON.stringify({ v: 1, d }) });
+}
+async function loadReturns() {
+  try {
+    const raw = await invoke('return_load');
+    if (!raw) return;
+    const d = JSON.parse(raw)?.d;
+    if (typeof d !== 'string') return;
+    const arr = JSON.parse(await invoke('secret_unprotect', { data: d }));
+    const now = Date.now();
+    for (const r of Array.isArray(arr) ? arr : []) {
+      if (r && Number.isInteger(r.viewer) && ZLReturn.validToken(r.token) && r.until > now) S.returns.set(r.viewer, { viewer: r.viewer, token: r.token, control: !!r.control, files: !!r.files, until: Number(r.until) });
+    }
+  } catch { /* nothing usable: the password is needed again, as before */ }
+}
+function dropReturn(id) {
+  if (S.returns.delete(id)) persistReturns().catch(() => {});
+}
+function issueReturn(hs) {
+  if (!returnEnabled()) return;
+  const token = hex(rand(32));
+  const rec = ZLReturn.newRecord({ viewer: hs.id, perms: hs.perms, token, now: Date.now(), windowMin: S.returnMin });
+  S.returns.set(hs.id, rec);
+  persistReturns().catch(() => {});
+  sendTo(hs, { t: 'ctrl', op: 'return', token, minutes: ZLReturn.clampWindowMin(S.returnMin) });
+  audit('return issued ' + maskId(hs.id));
+}
+// the window stays open while the session lives
+setInterval(() => {
+  let any = false;
+  for (const s of S.sessions.values()) {
+    const rec = s.role === 'host' && S.returns.get(s.id);
+    if (rec) { S.returns.set(s.id, ZLReturn.touchRecord(rec, Date.now(), S.returnMin)); any = true; }
+  }
+  if (any) persistReturns().catch(() => {});
+}, 60_000);
+// a viewer that proves it holds the return token comes in without anyone at this PC: same control / files as before, once
+async function tryReturn(m, p) {
+  const rec = S.returns.get(m.from);
+  if (!rec || S.sessions.has(m.from) || !returnEnabled()) return false;
+  const rv = await ZLReturn.verifyReturn({ rec, from: m.from, mac: m.mac, nonce: p.nonce, now: Date.now(), hmac: hmacHex });
+  if (S.hostPending.get(m.from) !== p) return true;   // gone while we computed
+  if (rv === 'expired') { dropReturn(m.from); audit('return expired ' + maskId(m.from)); }
+  if (rv !== 'ok') return false;                      // 'bad': it may still hold the password
+  S.returns.delete(m.from); persistReturns().catch(() => {});
+  S.fails = 0; p.authed = true;
+  audit('return used ' + maskId(m.from));
+  acceptIncoming(m.from, ZLReturn.returnPerms(rec), 240, { auto: true });
+  return true;
+}
+async function onRestartOp(m, s) {
+  const app = m.op === 'restart_app', what = app ? 'app' : 'pc';
+  const why = ZLReturn.restartDecision({ allowed: app ? S.remoteAppRestart : S.remoteRestart, perms: s.perms, peerDown: s.peerDown, now: Date.now(), lastAt: S.restartAt });
+  if (why !== 'ok') { audit(`restart ${what} denied (${why}) ${maskId(s.id)}`); return sendTo(s, { t: 'ctrl', op: 'restart_denied', what, reason: why }); }
+  S.restartAt = Date.now();
+  const force = !app && m.force === true;
+  audit(`restart ${what} force=${force} requested by ${maskId(s.id)}`);
+  // the app must come back by itself after a restart of Windows, and the phone must be able to walk back in
+  let autostart = true;
+  if (!app) {
+    try {
+      if (!(await invoke('autostart_get')).enabled) { await invoke('autostart_set', { on: true }); audit('autostart switched on for the restart'); }
+    } catch { autostart = false; }
+  }
+  const minutes = ZLReturn.clampWindowMin(Math.max(S.returnMin, app ? 5 : 30));
+  const rec = ZLReturn.touchRecord(S.returns.get(s.id), Date.now(), minutes) ?? ZLReturn.newRecord({ viewer: s.id, perms: s.perms, token: hex(rand(32)), now: Date.now(), windowMin: minutes });
+  S.returns.set(s.id, rec);
+  try { await persistReturns(); } catch { audit('restart aborted: could not save the return'); return sendTo(s, { t: 'ctrl', op: 'restart_failed', what, reason: 'save' }); }
+  sendTo(s, { t: 'ctrl', op: 'return', token: rec.token, minutes });
+  sendTo(s, { t: 'ctrl', op: 'restart_ok', what, force, minutes, autostart });
+  setTimeout(() => {
+    audit(`restart ${what} now`);
+    invoke(app ? 'app_hard_restart' : 'system_restart', app ? {} : { force }).catch((e) => {
+      audit(`restart ${what} failed: ${String(e).slice(0, 80)}`);
+      sendTo(s, { t: 'ctrl', op: 'restart_failed', what, reason: 'failed' });
+    });
+  }, 1500);
 }
 
 async function startHostCapture() {
@@ -768,6 +871,7 @@ function onCtrl(m, s) {
     S.lockedAt = Date.now();
     invoke('lock_workstation').then(() => toast(t('remote_locked'))).catch((e) => console.error('lock_workstation failed', e));
   }
+  else if (m.op === 'restart' || m.op === 'restart_app') onRestartOp(m, s);
   else if (m.op === 'sas') {
     // Ctrl+Alt+Del: needs control AND the explicit secure grant, a CONNECTED helper, and the input turn.
     // Every failure is reported back to the viewer: it is never silently lost.
@@ -1198,6 +1302,7 @@ function endSession(id, msg, { notify = true, error = false } = {}) {
   logEvent('session-end', `${s.role} ${maskId(id)} ${msg || ''} ${notify ? '' : '(by peer/relay)'}`);
   voiceSync();
   const wasHost = s.role === 'host';
+  if (wasHost && notify) dropReturn(id);   // this PC ended it on purpose: that viewer does not walk back in
   hostAudioSync();
   if (wasHost) syncSecureArm();
   if (S.controller === id) { S.controller = null; if (wasHost) invoke('release_all_input').catch(() => {}); }
@@ -1242,6 +1347,7 @@ function onBye(m) {
   if (s) {
     const restarted = m.reason === 'restarted';
     const msg = restarted ? t('ended_restarted') : m.reason === 'replaced' ? t('ended_replaced') : m.reason === 'timeout' ? t('ended_timeout') : t('ended_peer');
+    if (s.role === 'host' && m.reason === 'closed' && Date.now() - S.restartAt > 120_000) dropReturn(m.from);   // it left on purpose
     const again = restarted && s.role === 'viewer', quiet = !(S.view === 'session' && S.active === s.id);
     endSession(m.from, msg, { notify: false });
     if (again) autoReconnect(m.from, quiet);   // the other app came back (usually after an update): join it again
@@ -2252,6 +2358,9 @@ $('#btn-settings').addEventListener('click', async () => {
   $('#set-rotate').checked = S.rotate; $('#set-unattended').checked = S.unattended; $('#set-clip').checked = S.clipSync;
   $('#set-clipfiles').checked = S.clipFiles;
   $('#set-remotelock').checked = S.remoteLock === true;
+  $('#set-remoterestart').checked = S.remoteRestart; $('#set-remoteapprestart').checked = S.remoteAppRestart;
+  $('#set-autosecure').checked = S.autoSecure; $('#set-watchdog').checked = S.watchdog;
+  $('#set-returnmin').value = String(ZLReturn.clampWindowMin(S.returnMin) <= 5 ? 5 : ZLReturn.clampWindowMin(S.returnMin) <= 15 ? 15 : ZLReturn.clampWindowMin(S.returnMin) <= 60 ? 60 : 120);
   $('#set-autoupdate').checked = upd.auto;
   $('#set-autoquality').checked = S.autoQuality;
   $('#set-direct').checked = S.direct; $('#set-h264').checked = S.h264;
@@ -2278,6 +2387,14 @@ $('#dlg-settings').addEventListener('close', () => {
   S.clipSync = $('#set-clip').checked; store.set('clipsync', S.clipSync);
   S.clipFiles = $('#set-clipfiles').checked; store.set('clipfiles', S.clipFiles);
   S.remoteLock = $('#set-remotelock').checked; store.set('remotelock', S.remoteLock);
+  S.remoteRestart = $('#set-remoterestart').checked; store.set('remoterestart', S.remoteRestart);
+  S.remoteAppRestart = $('#set-remoteapprestart').checked; store.set('remoteapprestart', S.remoteAppRestart);
+  S.autoSecure = $('#set-autosecure').checked; store.set('autosecure', S.autoSecure);
+  const wdWas = S.watchdog;
+  S.watchdog = $('#set-watchdog').checked; store.set('watchdog', S.watchdog);
+  S.returnMin = ZLReturn.clampWindowMin(Number($('#set-returnmin').value)); store.set('returnmin', S.returnMin);
+  if (wdWas !== S.watchdog) { audit('watchdog ' + (S.watchdog ? 'on' : 'off')); watchdogSync(); }
+  if (!returnEnabled()) { S.returns.clear(); persistReturns().catch(() => {}); }
   upd.auto = $('#set-autoupdate').checked; store.set('autoupdate', upd.auto);
   const aqNow = $('#set-autoquality').checked;
   if (aqNow !== S.autoQuality) { S.autoQuality = aqNow; store.set('autoquality', aqNow); broadcastCaps(); }
@@ -2867,6 +2984,7 @@ async function installUpdate() {
   upd.busy = true; S.updating = true; renderUpdate();
   const b = $('#btn-update');
   let total = 0, got = 0;
+  invoke('watchdog_pause', { minutes: 15 }).catch(() => {});   // the installer closes the app on purpose: the watcher must not bring it back
   try {
     await upd.found.downloadAndInstall((ev) => {
       if (ev.event === 'Started') total = ev.data.contentLength ?? 0;
@@ -2875,6 +2993,7 @@ async function installUpdate() {
     });
     // on Windows the installer takes over and closes the app here
   } catch {
+    invoke('watchdog_pause', { minutes: 0 }).catch(() => {});
     upd.busy = false; S.updating = false; upd.failed = upd.found?.version ?? null;   // do not retry by itself in a loop
     toast(t('update_failed'), true); renderUpdate();
   }
@@ -2885,6 +3004,11 @@ setTimeout(checkUpdate, 15_000);
 setInterval(checkUpdate, 3600_000);
 setInterval(scheduleAutoUpdate, 5000);   // an update found while the app was busy installs once it has been quiet
 
+/* the page tells the small watcher it is alive; with the watcher on, a killed or frozen app starts again by itself */
+function watchdogSync() { invoke('watchdog_set', { on: S.watchdog }).then((started) => { if (started === true) audit('watchdog started'); }).catch(() => {}); }
+setInterval(() => invoke('app_alive').catch(() => {}), 5000);
+setInterval(() => { if (S.watchdog) watchdogSync(); }, 30_000);
+
 window.addEventListener('beforeunload', () => { for (const id of S.sessions.keys()) send({ t: 'bye', to: id, reason: 'closed' }); });
 
 (async function init() {
@@ -2893,6 +3017,15 @@ window.addEventListener('beforeunload', () => { for (const id of S.sessions.keys
   renderIdentity();
   try { S.deviceName = await invoke('device_name'); } catch { /* ignore */ }
   if (window.ZLVideoDecoder) window.ZLVideoDecoder.supported().then((v) => { S.vdecOk = v; }).catch(() => {});
+  await loadReturns();   // before the relay can send the first connection: a phone coming back must find its token
   connectWs();
+  watchdogSync();
+  // "the app opens by itself when Windows starts" is the default (decided once; the owner can switch it off in Settings)
+  if (!store.get('autostart_decided', false)) {
+    store.set('autostart_decided', true);
+    if (S.remoteRestart) {
+      try { if (!(await invoke('autostart_get')).enabled) { await invoke('autostart_set', { on: true }); audit('autostart on by default'); } } catch { /* not Windows */ }
+    }
+  }
   try { $('#home-version').textContent = t('app_version', { v: await window.__TAURI__.app.getVersion() }); } catch { /* ignore */ }
 })();

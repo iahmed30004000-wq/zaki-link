@@ -12,6 +12,7 @@
   <script src="p2p.js" defer></script>
   <script src="secure-gate.js" defer></script>
   <script src="lock-gate.js" defer></script>
+  <script src="return-gate.js" defer></script>
   <script src="voice.js" defer></script>
   <script src="flow.js" defer></script>
   <script src="adapt.js" defer></script>
@@ -263,6 +264,17 @@
       <p class="hint" data-i18n="clip_sync_hint"></p>
       <label class="check"><input type="checkbox" id="set-remotelock"><span data-i18n="set_remotelock"></span></label>
       <p class="hint" data-i18n="set_remotelock_hint"></p>
+      <label class="check"><input type="checkbox" id="set-remoterestart"><span data-i18n="set_remoterestart"></span></label>
+      <p class="hint" data-i18n="set_remoterestart_hint"></p>
+      <label class="check"><input type="checkbox" id="set-remoteapprestart"><span data-i18n="set_remoteapprestart"></span></label>
+      <p class="hint" data-i18n="set_remoteapprestart_hint"></p>
+      <label class="check"><input type="checkbox" id="set-autosecure"><span data-i18n="set_autosecure"></span></label>
+      <p class="hint" data-i18n="set_autosecure_hint"></p>
+      <label class="check"><input type="checkbox" id="set-watchdog"><span data-i18n="set_watchdog"></span></label>
+      <p class="hint" data-i18n="set_watchdog_hint"></p>
+      <label class="inline"><span data-i18n="set_returnmin"></span>
+        <select id="set-returnmin"><option value="5">5</option><option value="15">15</option><option value="60">60</option><option value="120">120</option></select></label>
+      <p class="hint" data-i18n="set_returnmin_hint"></p>
       <label class="check"><input type="checkbox" id="set-clipfiles"><span data-i18n="set_clipfiles"></span></label>
       <p class="hint" data-i18n="set_clipfiles_hint"></p>
       <label class="check"><input type="checkbox" id="set-direct"><span data-i18n="direct_mode"></span></label>
