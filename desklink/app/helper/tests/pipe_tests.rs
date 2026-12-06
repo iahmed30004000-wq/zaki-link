@@ -62,7 +62,16 @@ fn happy_path_hello_enable_input_sas() {
     }
     c.disable().unwrap();
     c.beat().unwrap();
-    assert!(c.recv(Duration::from_millis(300)).unwrap().is_none());
+    // once disarmed it goes quiet. A heartbeat the helper had already queued before it saw `disable` may still arrive (on a slow
+    // machine that is what happens): that is tolerated, anything else is not, and it must stop.
+    let mut late_alive = 0;
+    loop {
+        match c.recv(Duration::from_millis(300)).unwrap() {
+            None => break,
+            Some(Incoming::Ctrl(HelperMsg::Alive)) if late_alive < 3 => late_alive += 1,
+            other => panic!("expected silence after disable, got {}", describe(&other)),
+        }
+    }
 }
 
 #[test]
@@ -230,7 +239,12 @@ fn applied_dacl_for_the_user_pipe_is_exactly_system_plus_user() {
     let s = sd.dacl_string();
     assert!(s.starts_with("D:P"), "{s}");
     assert_eq!(s.matches("(A;").count(), 2, "{s}");
-    assert!(s.contains(&sid) || s.contains("(A;;GRGW;;;"), "{s}");
+    // the second ACE names the current user: as the raw SID, or (SDDL abbreviates well-known accounts) "LA" for the built-in
+    // Administrator (RID 500, which is who a CI runner is); rights are read+write in either order
+    let user_ace = s.split("(A;").skip(1).map(|a| a.trim_end_matches(')')).find(|a| !a.ends_with(";SY")).unwrap_or("");
+    let trustee = user_ace.rsplit(';').next().unwrap_or("");
+    assert!(trustee == sid || (trustee == "LA" && sid.ends_with("-500")), "{s}");
+    assert!(user_ace.contains("GRGW") || user_ace.contains("GWGR"), "{s}");
 }
 
 #[test]
