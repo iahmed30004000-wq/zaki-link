@@ -87,6 +87,28 @@ try {
     check(!!back, 'End task: the watcher starts the app again', apps());
     if (back) guarded = back.pid; else diagnostics('End task failed');
   }
+
+  // After an update: the app asks the watcher to stay out of the way (the installer is about to close it), the installer closes it,
+  // the installer starts the NEW app. Then «restart the app» from the phone must work for the new app: the old pause marker (made
+  // for the old process, 15 minutes long) must not make the watcher believe that this exit is an update too.
+  {
+    const old = guarded;
+    console.log(`-- an update: pause for pid ${old}, the installer closes it, the installer starts the new app`);
+    await evalIn("window.__TAURI__.core.invoke('watchdog_pause', { minutes: 15 }).then(() => 1)");
+    spawnSync('taskkill', ['/PID', String(old), '/F'], { stdio: 'ignore' });
+    check(!!(await until(() => watchers().length === 0 && apps().length === 0, 30000)), 'update: the watcher stood down (nobody brought the old app back)', procs());
+    await sleep(3000);
+    spawn(exe, ['--autostart'], { detached: true, stdio: 'ignore', env: { ...process.env, ZAKILINK_DEBUG_PORT: String(PORT) } }).unref();   // what the installer does
+    check(!!(await until(async () => (await evalIn('typeof S !== "undefined" && typeof invoke === "function"')) === true, 60000, 1000)), 'update: the new app is up');
+    check(!!(await until(() => watchers().length === 1, 30000)), 'update: the new app has a watcher', procs());
+    guarded = apps()[0]?.pid;
+    const fresh = guarded;
+    console.log(`-- hard restart of the NEW app (pid ${fresh}) right after the update`);
+    await evalIn("window.__TAURI__.core.invoke('app_hard_restart').then(() => 1)", { wait: false });
+    const back = await until(() => apps().find((p) => p.pid !== fresh), 45000);
+    check(!!back, 'after an update: «restart the app» brings the app back', procs());
+    if (!back) diagnostics('restart after the update failed');
+  }
 } catch (e) {
   check(false, 'the test itself failed: ' + e);
   diagnostics('error');
