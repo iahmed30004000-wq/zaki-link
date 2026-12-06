@@ -99,8 +99,9 @@ jobs:
           grep -q "package: name='io.zakiai.zakilink'" "$RUNNER_TEMP/badging.txt"
           grep -q "^minSdkVersion:'26'\|^sdkVersion:'26'" "$RUNNER_TEMP/badging.txt"
           grep -q "application-label:'Zaki Link'" "$RUNNER_TEMP/badging.txt"
-          # only these permissions
-          perms=$(grep "^uses-permission:" "$RUNNER_TEMP/badging.txt" | sed -E "s/.*name='([^']+)'.*/\1/" | sort | tr '\n' ' ')
+          # only these permissions (AndroidX adds <package>.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION: a signature permission of the
+          # app's own package, nothing a user is asked about, so it is left out of the comparison)
+          perms=$(grep "^uses-permission:" "$RUNNER_TEMP/badging.txt" | sed -E "s/.*name='([^']+)'.*/\1/" | grep -v '^io\.zakiai\.zakilink\.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION$' | sort | tr '\n' ' ')
           echo "permissions: $perms"
           test "$perms" = "android.permission.INTERNET android.permission.WAKE_LOCK "
           # no backup, no cleartext
