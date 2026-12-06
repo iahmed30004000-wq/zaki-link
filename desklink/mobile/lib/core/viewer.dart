@@ -18,6 +18,7 @@ import 'platform_io.dart';
 import 'protocol.dart';
 import 'relay.dart';
 import 'remote_keys.dart';
+import 'return_token.dart';
 import 'settings.dart';
 
 /// A short message for the person (shown as a snack bar).
@@ -38,6 +39,7 @@ class Session {
   int? monitor; // set once the person picks a screen; until then the PC's own choice stays
   bool secure = false; // the person at the PC allowed the lock screen / UAC / Ctrl+Alt+Del for this session
   bool aqOn = false; // the PC lowered the quality because the line is slow
+  bool restarting = false; // a restart of the PC / its app was confirmed: when it goes down the phone walks back in by itself
   Uint8List? latest;
   bool decoding = false;
 }
@@ -60,6 +62,12 @@ class Pending {
   String? nonce;
   Timer? timer;
   int updTries = 0;
+  // coming back after a restart / crash: answers the challenge with the one-time token instead of a password
+  String? token;
+  bool returning = false;
+  Timer? retry;
+  int bad = 0; // refusals of the token so far
+  DateTime? until;
 }
 
 class ViewerController extends ChangeNotifier {
@@ -71,6 +79,7 @@ class ViewerController extends ChangeNotifier {
     FrameDecoder? decoder,
     this.allowInsecure = false,
     Duration? updateRetryEvery,
+    Duration? returnEvery,
     Duration? handshakeTimeout,
     Duration? pasteDelay,
     DeviceBook? devices,
@@ -86,6 +95,8 @@ class ViewerController extends ChangeNotifier {
        _decoder = decoder ?? decodeJpeg,
        _updateRetryEvery =
            updateRetryEvery ?? Duration(seconds: kLink.updateRetryEverySec),
+       _returnFirst = returnEvery ?? Duration(seconds: kLink.returnFirstDelaySec),
+       _returnEvery = returnEvery ?? Duration(seconds: kLink.returnRetryEverySec),
        _handshakeTimeout =
            handshakeTimeout ?? Duration(seconds: kLink.handshakeTimeoutSec) {
     keys = RemoteKeys(
@@ -140,7 +151,7 @@ class ViewerController extends ChangeNotifier {
   final DateTime Function() _now;
   final Connector? _connector;
   final FrameDecoder _decoder;
-  final Duration _updateRetryEvery, _handshakeTimeout;
+  final Duration _updateRetryEvery, _handshakeTimeout, _returnFirst, _returnEvery;
   late final RemoteKeys keys;
   late final FileTransfers files;
   DateTime _lastInputAt = DateTime.fromMillisecondsSinceEpoch(0);
@@ -165,6 +176,7 @@ class ViewerController extends ChangeNotifier {
       {}; // peers we said bye to: the relay echoes that bye to us too
   Map<String, Object?>? _lastMM;
   String _serverInUse = '';
+  ReturnToken? _ret; // what the PC gave us to come back with (secure store); null = none
 
   final _notices = StreamController<Notice>.broadcast();
   Stream<Notice> get notices => _notices.stream;
@@ -183,6 +195,18 @@ class ViewerController extends ChangeNotifier {
     _started = true;
     me = await identities.load();
     _openLink();
+    // the app was closed while the other PC was restarting: carry on waiting for it
+    final r = ReturnToken.parse(await identities.loadReturn());
+    if (r != null) {
+      if (settings.autoReturn && r.restarting && r.validAt(_now())) {
+        _ret = r;
+        _startReturn(null);
+      } else if (!r.validAt(_now()) || !settings.autoReturn) {
+        unawaited(identities.clearReturn());
+      } else {
+        _ret = r;
+      }
+    }
   }
 
   void _openLink() {
@@ -241,6 +265,7 @@ class ViewerController extends ChangeNotifier {
     _disposed = true;
     settings.removeListener(_onSettings);
     pending?.timer?.cancel();
+    pending?.retry?.cancel();
     _downTimer?.cancel();
     _moveTimer?.cancel();
     _clipTimer?.cancel();
@@ -300,14 +325,21 @@ class ViewerController extends ChangeNotifier {
       case 'error':
         _onServerError(m);
       case 'offline':
-        _failPending(t('err_offline'));
+        final p = pending;
+        if (p != null && p.returning) {
+          _returnLater(p); // the PC is still down: try again in a moment
+        } else {
+          _failPending(t('err_offline'));
+        }
       case 'challenge':
         unawaited(_onChallenge(m));
       case 'accept':
         _onAccept(m);
       case 'reject':
         final p = pending;
-        if (p != null &&
+        if (p != null && p.returning && m['from'] == p.to) {
+          _onReturnRejected(p, m['reason'] as String?);
+        } else if (p != null &&
             m['from'] == p.to &&
             !_retryUpdating(p, m['reason'] as String?)) {
           _failPending(t(rejectKey(m['reason'] as String?)), notifyPeer: false);
@@ -324,6 +356,8 @@ class ViewerController extends ChangeNotifier {
         unawaited(_onClip(m));
       case 'desk':
         _onDesk(m);
+      case 'ctrl':
+        _onCtrl(m);
       case 'file':
         final s = sess;
         if (s != null && m['from'] == s.id) files.onMessage(m);
@@ -357,6 +391,7 @@ class ViewerController extends ChangeNotifier {
     final s = sess;
     if (s != null) {
       if (!live.contains(s.id)) {
+        if ((s.restarting || settings.autoReturn) && _startReturn(s)) return;
         _endSession(t('ended_timeout'), notify: false);
         return;
       }
@@ -367,7 +402,10 @@ class ViewerController extends ChangeNotifier {
   }
 
   void _onClosed() {
-    if (pending != null)
+    final p = pending;
+    if (p != null && p.returning) {
+      p.nonce = null; // the next attempt starts a new handshake
+    } else if (p != null)
       { _failPending(
         t('err_not_connected'),
       ); } // a half-done handshake dies with the socket
@@ -389,7 +427,11 @@ class ViewerController extends ChangeNotifier {
       if (sess != null && to == sess!.id) {
         _endSession(t('ended_lost'), notify: false);
       } else if (pending != null && to == pending!.to) {
-        _failPending(t('err_timeout'), notifyPeer: false);
+        if (pending!.returning) {
+          _returnLater(pending!);
+        } else {
+          _failPending(t('err_timeout'), notifyPeer: false);
+        }
       }
     }
   }
@@ -450,8 +492,10 @@ class ViewerController extends ChangeNotifier {
     final p = pending;
     if (p == null) return;
     p.timer?.cancel();
+    p.retry?.cancel();
     pending = null;
     connectingLabel = '';
+    if (p.returning) _dropReturn(); // given up or cancelled: the token is not kept
     if (notifyPeer) _send({'t': 'bye', 'to': p.to, 'reason': 'cancel'});
     _setError(msg);
   }
@@ -511,7 +555,7 @@ class ViewerController extends ChangeNotifier {
       { return; }
     p.nonce = m['nonce'] as String;
     try {
-      final mac = hmacHex(p.pw!, p.nonce!);
+      final mac = hmacHex(p.token != null ? 'RT:${p.token}' : p.pw!, p.nonce!);
       if (pending != p) return;
       p.pw = null; // the password is never kept
       _send({'t': 'auth', 'to': p.to, 'mac': mac});
@@ -526,8 +570,13 @@ class ViewerController extends ChangeNotifier {
     final p = pending;
     if (p == null || m['from'] != p.to) return;
     p.timer?.cancel();
+    p.retry?.cancel();
     pending = null;
     connectingLabel = '';
+    if (p.returning) {
+      _dropReturn(); // used up: the PC hands out a new one right after this accept
+      _notice(Notice(t('return_back')));
+    }
     // caps: fa = we acknowledge pictures (flow control), aq = we understand the automatic quality drop. No h264 / voice / files yet.
     // `aq` only if the person wants the PC to lower the quality by itself on a slow line (Settings); it is told once, here
     _send({
@@ -546,6 +595,7 @@ class ViewerController extends ChangeNotifier {
     if (p != null && m['from'] == p.to) {
       // the relay sends our own bye back to us as well: do not let it kill a connection we started right after ending
       final ended = _endedAt[p.to];
+      if (p.returning) return; // the old session's goodbyes (restarted / closed) are expected: keep trying
       if (m['reason'] == 'closed' &&
           ended != null &&
           DateTime.now().difference(ended) < const Duration(seconds: 3))
@@ -556,6 +606,9 @@ class ViewerController extends ChangeNotifier {
     final s = sess;
     if (s != null && m['from'] == s.id) {
       final r = m['reason'];
+      // the PC was restarted (by us or by itself), or its app was: walk back in with the one-time token
+      if ((s.restarting || (settings.autoReturn && (r == 'restarted' || r == 'timeout'))) && _startReturn(s)) return;
+      if (r != 'restarted' && r != 'timeout') _dropReturn(); // the other side ended it on purpose
       _endSession(
         r == 'restarted'
             ? t('ended_restarted')
@@ -674,6 +727,7 @@ class ViewerController extends ChangeNotifier {
     frame = null;
     if (byMe) {
       error = '';
+      _dropReturn(); // the person left on purpose
     } else {
       error = msg;
     }
@@ -745,6 +799,7 @@ class ViewerController extends ChangeNotifier {
     if (down == s.peerDown) return;
     s.peerDown = down;
     if (down) files.cancelAll(notify: false);
+    if (down && s.restarting && _startReturn(s)) return;
     notifyListeners();
     if (!down) {
       _sendCfg(inBackground ? kLink.backgroundFps : null);
@@ -1048,6 +1103,129 @@ class ViewerController extends ChangeNotifier {
       vp.center.dx - cur.x * base.width * k - base.left,
       vp.center.dy - cur.y * base.height * k - base.top,
     );
+  }
+
+  // ---------------------------------------------------------------- restart the other PC / its app, and come back
+  /// Whether the two restart entries are offered (the phone's own switch and control; the PC's owner has the real say, on his side).
+  bool get restartAvailable => sess != null && canControl && settings.restartButtons;
+
+  /// "Restart the PC" (Windows). [force] closes hung programs too. No countdown and no cancel button on the PC: the PC's owner
+  /// decided that in advance (Settings there). True when the request was sent.
+  bool requestRestart({bool force = false}) => _askRestart('restart', force);
+
+  /// "Restart the app": ends the Zaki Link process on the PC the hard way, its watcher starts it again.
+  bool requestAppRestart() => _askRestart('restart_app', false);
+
+  bool _askRestart(String op, bool force) {
+    final s = sess;
+    if (s == null || !s.info.control || !settings.restartButtons) return false;
+    if (linkDown || s.peerDown) {
+      _notice(Notice(t('restart_denied_down'), error: true, seconds: 5));
+      return false;
+    }
+    _send({'t': 'ctrl', 'to': s.id, 'op': op, if (op == 'restart') 'force': force});
+    _notice(Notice(t('restart_asked')));
+    return true;
+  }
+
+  void _onCtrl(Map<String, dynamic> m) {
+    final s = sess, p = pending;
+    final from = m['from'];
+    switch (m['op']) {
+      case 'return':
+        if (s != null && from == s.id) _onReturnOffer(s, m);
+      case 'restart_ok':
+        if (s != null && from == s.id) _onRestartOk(s, m);
+      case 'restart_denied':
+        if (s != null && from == s.id) {
+          s.restarting = false;
+          final k = 'restart_denied_${m['reason']}';
+          _notice(Notice(t(kAr.containsKey(k) ? k : 'restart_failed'), error: true, seconds: 5));
+        }
+      case 'restart_failed':
+        if (s != null && from == s.id) {
+          s.restarting = false;
+          _notice(Notice(t(m['reason'] == 'save' ? 'restart_failed_save' : 'restart_failed'), error: true, seconds: 6));
+          if (_ret != null) _saveReturn(_ret!.copyWith(restarting: false));
+        } else if (p != null && p.returning && from == p.to) {
+          _failPending(t('restart_failed'), notifyPeer: false); // it never went down: stop waiting
+        }
+    }
+  }
+
+  // the PC hands this phone its token (once the session was accepted, and again with a longer window before a restart)
+  void _onReturnOffer(Session s, Map<String, dynamic> m) {
+    if (!settings.autoReturn || !ReturnToken.validToken(m['token'])) return;
+    final until = _now().add(Duration(minutes: ReturnToken.clampMinutes(m['minutes'])));
+    _saveReturn(ReturnToken(host: s.id, token: m['token'] as String, until: until, name: s.info.name, restarting: s.restarting));
+  }
+
+  void _saveReturn(ReturnToken r) {
+    _ret = r;
+    unawaited(identities.saveReturn(r.toJson()));
+  }
+
+  void _dropReturn() {
+    if (_ret == null) return;
+    _ret = null;
+    unawaited(identities.clearReturn());
+  }
+
+  void _onRestartOk(Session s, Map<String, dynamic> m) {
+    final app = m['what'] == 'app';
+    final r = _ret;
+    if (r == null || r.host != s.id || !r.validAt(_now())) {
+      _notice(Notice(t('restart_ok_notoken'), error: true, seconds: 7));
+      return;
+    }
+    s.restarting = true;
+    _saveReturn(r.copyWith(until: _now().add(Duration(minutes: ReturnToken.clampMinutes(m['minutes']))), restarting: true, name: s.info.name));
+    _notice(Notice(t(app ? 'restart_ok_app' : 'restart_ok_pc'), seconds: 6));
+    if (m['autostart'] == false) _notice(Notice(t('restart_no_autostart'), error: true, seconds: 8));
+    notifyListeners();
+  }
+
+  /// The other PC went down (it restarted, or its app did): end the session on this side without a goodbye and keep asking to
+  /// come back, answering its challenge with the token, until the window ends. [s] is null when the app itself was reopened.
+  bool _startReturn(Session? s) {
+    final r = _ret;
+    if (r == null || !r.validAt(_now()) || (s != null && r.host != s.id) || pending != null) return false;
+    if (s != null) _endSession('', notify: false);
+    final p = Pending(r.host, null)
+      ..token = r.token
+      ..returning = true
+      ..until = r.until;
+    pending = p;
+    connectingLabel = t('return_waiting');
+    notifyListeners();
+    _returnLater(p, first: true);
+    return true;
+  }
+
+  void _returnLater(Pending p, {bool first = false}) {
+    if (pending != p) return;
+    p.timer?.cancel();
+    p.nonce = null;
+    p.retry?.cancel();
+    p.retry = Timer(first ? _returnFirst : _returnEvery, () => _returnAttempt(p));
+  }
+
+  void _returnAttempt(Pending p) {
+    if (pending != p || _disposed) return;
+    if (!(p.until?.isAfter(_now()) ?? false)) return _failPending(t('return_expired'), notifyPeer: false);
+    if (!online) return _returnLater(p);
+    p.nonce = null;
+    p.timer?.cancel();
+    p.timer = Timer(_handshakeTimeout, () => _returnLater(p));
+    _send({'t': 'connect', 'to': p.to});
+  }
+
+  void _onReturnRejected(Pending p, String? reason) {
+    if (reason == 'denied') return _failPending(t('err_denied'), notifyPeer: false);
+    if (reason == 'bad_password' && ++p.bad >= kLink.returnBadMax) {
+      return _failPending(t('return_refused'), notifyPeer: false);
+    }
+    _returnLater(p); // busy / locked / updating / the PC still shutting down: again in a moment
   }
 
   // ---------------------------------------------------------------- Ctrl+Alt+Del

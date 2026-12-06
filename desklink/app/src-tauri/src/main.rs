@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod audio;
+mod audit;
 mod autostart;
 mod audio_excl;
 mod capture;
@@ -20,7 +21,9 @@ mod own_window;
 mod picture;
 mod power;
 mod route;
+mod restart;
 mod secret;
+mod watchdog;
 
 use audio::Audio;
 use capture::{CaptureCfg, CaptureState, MonitorInfo};
@@ -411,7 +414,69 @@ fn autostart_set(on: bool) -> Result<(), String> {
 
 #[tauri::command]
 fn restart_app(app: tauri::AppHandle) {
+    // Tauri starts the new instance itself: the watcher must see a normal exit, not a kill
+    watchdog::mark_clean(std::process::id());
     app.restart();
+}
+
+/// Restart this PC now (a viewer with control asked and the owner left that option on). `force` closes hung programs too.
+/// The caller has already written down how the viewer comes back and told it.
+#[tauri::command]
+fn system_restart(force: bool) -> Result<(), String> {
+    restart::system_restart(force)
+}
+
+/// One line in the per-user audit log (restarts, returns, kills of the app). The page never sends secrets here.
+#[tauri::command]
+fn audit_log(line: String) {
+    audit::log(&line);
+}
+
+/// The viewers allowed to come back after a restart: written and flushed to disk (a hard kill may follow at once).
+#[tauri::command]
+fn return_save(text: String) -> Result<(), String> {
+    audit::save_return(&text)
+}
+
+#[tauri::command]
+fn return_load() -> Option<String> {
+    audit::load_return()
+}
+
+/// The page is alive: called every few seconds (the watcher kills and restarts an app whose page stops answering).
+#[tauri::command]
+fn app_alive() {
+    watchdog::beat(std::process::id());
+}
+
+/// Make sure a watcher runs (it is started once; true = started now). Off: the current watcher stands down.
+#[tauri::command]
+fn watchdog_set(on: bool) -> Result<bool, String> {
+    if on {
+        watchdog::ensure()
+    } else {
+        watchdog::mark_clean(std::process::id());
+        Ok(false)
+    }
+}
+
+/// The app is about to be closed on purpose by an update: the watcher must not start it again (for at most 30 minutes).
+#[tauri::command]
+fn watchdog_pause(minutes: u32) {
+    watchdog::pause_for(u64::from(minutes));
+}
+
+/// "Restart the app" from the phone: end this process the hard way (like End task in Task Manager) and let the watcher start it
+/// again. With no watcher available Tauri restarts the app itself.
+#[tauri::command]
+fn app_hard_restart(app: tauri::AppHandle) {
+    match watchdog::ensure() {
+        Ok(_) => std::process::exit(86),
+        Err(_) => {
+            watchdog::mark_clean(std::process::id());
+            app.restart();
+        }
+    }
 }
 
 /// WebRtcHideLocalIpsWithMdns is disabled so the direct (P2P) mode can use real LAN addresses in its
@@ -428,6 +493,12 @@ const BASE_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenPro
 const LOW_MEM_ARGS: &str = "--disable-gpu --disable-gpu-compositing";
 
 fn main() {
+    // `zakilink.exe --watchdog <pid>`: the small watcher process, no window, nothing else of the app
+    if let Some(pid) = watchdog::requested(std::env::args()) {
+        std::process::exit(watchdog::run_main(pid));
+    }
+    // a fresh start of the app: whatever pause an installer or an earlier update left for the watcher is over
+    watchdog::pause_for(0);
     input::init();
     // started by the Windows Run key (nobody asked for this window): open minimised and keep the focus where it is
     let quiet_start = autostart::launched_by_autostart(std::env::args());
@@ -525,6 +596,14 @@ fn main() {
             autostart_get,
             autostart_set,
             restart_app,
+            system_restart,
+            app_alive,
+            audit_log,
+            return_save,
+            return_load,
+            watchdog_set,
+            watchdog_pause,
+            app_hard_restart,
             secure_status,
             secure_request_arm,
             secure_helper_info,
@@ -534,6 +613,12 @@ fn main() {
             secure_sas,
             lock_workstation,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Zaki Link");
+        .build(tauri::generate_context!())
+        .expect("error while building Zaki Link")
+        .run(|_app, event| {
+            // a normal exit: the watcher must not treat it as a kill
+            if let tauri::RunEvent::Exit = event {
+                watchdog::mark_clean(std::process::id());
+            }
+        });
 }

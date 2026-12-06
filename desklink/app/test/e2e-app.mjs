@@ -29,6 +29,7 @@ const shim = (cfg) => `(() => {
   try {
     const set = (k, v) => localStorage.setItem('dl.' + k, JSON.stringify(v));
     set('id', CFG.id); set('key', CFG.key); set('pw', CFG.pw); set('server', CFG.server);
+    if (!sessionStorage.getItem('zl.init')) { sessionStorage.setItem('zl.init', '1'); localStorage.removeItem('dl.autostart_decided'); localStorage.removeItem('zl.return'); }   // a clean install; a reload keeps what the app saved
     set('direct', CFG.direct); set('h264', CFG.h264); set('unattended', true); set('rotate', false);
   } catch { /* about:blank */ }
   // counters: what crossed the relay, what objects were ever created
@@ -50,7 +51,8 @@ const shim = (cfg) => `(() => {
     for (let at = 0; at + 4 <= b.byteLength;) { const n = dv.getUint32(at); frames.push(new Uint8Array(b, at + 4, n)); at += 4 + n; }
   });
   const H = { ch: null, cfg: null, timer: null, idx: 0, seq: 0, needKey: true, inputs: [], cfgLog: [], sent: { 1: 0, 5: 0 }, released: 0,
-    injects: [], autostart: false, autostartCalls: [], secArm: [], armCalls: [], sasCalls: 0, secState: null, secFrame: null, secureOn: false, arm: null };
+    injects: [], autostart: false, autostartCalls: [], secArm: [], armCalls: [], sasCalls: 0, secState: null, secFrame: null, secureOn: false, arm: null,
+    audit: [], calls: [], returnSaves: 0, alive: 0 };
   window.__H = H;
   let jpegN = 0;
   async function tick() {
@@ -87,7 +89,7 @@ const shim = (cfg) => `(() => {
       case 'request_frame': H.needKey = true; return null;
       case 'stop_capture': clearInterval(H.timer); H.ch = null; return null;
       case 'inject_input': H.inputs.push(args.ev); H.injects.push({ ev: args.ev, secureOk: args.secureOk }); return null;
-      case 'secure_status': return { ok: true, installed: !H.notInstalled, running: true, trusted: true, armed: false, unattended: false, sas_ready: true, ver: '0.4.0', bundled: !H.notBundled };
+      case 'secure_status': return { ok: true, installed: !H.notInstalled, running: true, trusted: true, armed: false, unattended: !!CFG.helperUnattended, sas_ready: true, ver: '0.4.0', bundled: !H.notBundled };
       case 'secure_request_arm': H.armCalls.push(args.minutes); return H.arm || 'armed';
       case 'secure_arm': H.secArm.push({ on: args.on, hasFrame: !!args.onFrame }); if (args.on) { H.secState = args.onState; H.secFrame = args.onFrame; } return null;
       case 'secure_sas': H.sasCalls++; return null;
@@ -96,6 +98,17 @@ const shim = (cfg) => `(() => {
       case 'get_low_memory': return false;
       case 'autostart_get': return { enabled: H.autostart, stale: false };
       case 'autostart_set': H.autostartCalls.push(args.on); H.autostart = args.on; return null;
+      // remote restart / return: what the Rust side would do, recorded. The return file survives a page reload (= a restart of the app).
+      case 'secret_protect': return 'P:' + args.text;
+      case 'secret_unprotect': return String(args.data).slice(2);
+      case 'return_save': localStorage.setItem('zl.return', args.text); H.returnSaves++; return null;
+      case 'return_load': return localStorage.getItem('zl.return');
+      case 'audit_log': H.audit.push(args.line); return null;
+      case 'system_restart': H.calls.push({ cmd, args }); return null;
+      case 'app_hard_restart': H.calls.push({ cmd, args }); return null;
+      case 'watchdog_set': H.calls.push({ cmd, args }); return args.on === true;
+      case 'watchdog_pause': H.calls.push({ cmd, args }); return null;
+      case 'app_alive': H.alive++; return null;
       default: return null;
     }
   };
@@ -401,6 +414,117 @@ async function autostartScenario() {
   } finally { await page.close(); }
 }
 
+
+/* ---------------------------------------------------------------- remote restart from the phone, and coming back with the token */
+async function returnScenario() {
+  const L = (x) => `return: ${x}`;
+  const common = { server: `ws://127.0.0.1:${RELAY}`, pw: 'TESTPW12', direct: false, h264: false, helperUnattended: true };
+  const host = await openPage(`http://localhost:${PORT}/index.html`, { ...common, id: 111111111, key: 'h'.repeat(32), name: 'HOSTPC' });
+  const mac = async (k, nonce) => {
+    const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(k), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+    return Buffer.from(await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(nonce))).toString('hex');
+  };
+  const phone = async (id, key) => {   // stands in for the Android app: just the relay protocol
+    const ws = new WebSocket(`ws://127.0.0.1:${RELAY}`);
+    const inbox = [];
+    ws.onmessage = (e) => { if (typeof e.data === 'string') inbox.push(JSON.parse(e.data)); };
+    await new Promise((r) => { ws.onopen = r; });
+    const send = (o) => ws.send(JSON.stringify(o));
+    const take = async (pred, ms = 8000) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { const i = inbox.findIndex(pred); if (i >= 0) return inbox.splice(i, 1)[0]; await sleep(30); } return null; };
+    send({ t: 'register', id, key });
+    await take((m) => m.t === 'registered');
+    // 'password' or { token }: answers the host's challenge the way the phone does
+    const connect = async (answer) => {
+      send({ t: 'connect', to: 111111111 });
+      const ch = await take((m) => m.t === 'challenge');
+      if (!ch) return { error: 'no challenge' };
+      send({ t: 'auth', to: 111111111, mac: await mac(answer.token ? 'RT:' + answer.token : answer.pw, ch.nonce) });
+      return await take((m) => m.t === 'accept' || m.t === 'reject' || m.t === 'bye') ?? { error: 'no answer' };
+    };
+    return { ws, send, take, connect, inbox };
+  };
+  const hasSystemRestart = (force) => host.ev(`__H.calls.filter((c) => c.cmd === "system_restart" && c.args.force === ${force}).length`);
+  let p1, p2, p3;
+  try {
+    check(L('host online'), await host.until('S.online'));
+    check(L('the page tells the watcher it is alive, and asks for one'), await host.until('__H.alive >= 1 && __H.calls.some((c) => c.cmd === "watchdog_set" && c.args.on === true)'));
+    check(L('autostart is switched on by default, once'), await host.until('__H.autostartCalls.includes(true)'));
+
+    // 1. a phone comes in with the password (unattended mode): accepted, gets a token, the secure grant is requested by itself
+    p1 = await phone(444444444, 'p'.repeat(32));
+    const acc = await p1.connect({ pw: 'TESTPW12' });
+    check(L('phone accepted with control'), acc.t === 'accept' && acc.perms?.control === true, acc);
+    check(L('the accept itself never carries the secure grant'), acc.perms?.secure === false, acc);
+    const ret = await p1.take((m) => m.t === 'ctrl' && m.op === 'return');
+    check(L('host hands the phone a one-time token (64 hex) and a window'), !!ret && /^[0-9a-f]{64}$/.test(ret.token) && ret.minutes === 15, ret);
+    check(L('Ctrl+Alt+Del: the secure grant is requested by itself (helper in unattended mode)'), await host.until('__H.armCalls.length === 1'));
+    check(L('...and the phone is told it has it'), !!(await p1.take((m) => m.t === 'desk' && m.state === 'secure_granted')));
+    check(L('the token is written to disk, protected, and not in the audit log'), (await host.until('__H.returnSaves >= 1')) && !(await host.ev('__H.audit.join("\\n")')).includes(ret.token));
+    check(L('audit: issue + auto-secure recorded'), (await host.ev('__H.audit.join("\\n")')).includes('return issued') && (await host.ev('__H.audit.join("\\n")')).includes('auto-secure'));
+
+    // 2. restart Windows from the phone: answered first, executed after a moment, with force
+    p1.send({ t: 'ctrl', to: 111111111, op: 'restart', force: true });
+    const ok = await p1.take((m) => m.t === 'ctrl' && m.op === 'restart_ok');
+    check(L('restart_ok names what and force, and the window is at least 30 min'), ok?.what === 'pc' && ok.force === true && ok.minutes >= 30 && typeof ok.autostart === 'boolean', ok);
+    check(L('no restart before the phone was told'), (await hasSystemRestart(true)) === 0);
+    check(L('Windows is restarted with force, with no countdown and no dialog on this PC'), await host.until('__H.calls.some((c) => c.cmd === "system_restart" && c.args.force === true)', 5000) && (await host.ev('document.querySelector("#dlg-incoming").open')) === false);
+    p1.send({ t: 'ctrl', to: 111111111, op: 'restart' });
+    const rate = await p1.take((m) => m.t === 'ctrl' && m.op === 'restart_denied');
+    check(L('a second request within seconds is refused (rate limit)'), rate?.reason === 'rate', rate);
+    check(L('audit: request + restart now recorded'), (await host.ev('__H.audit.join("\\n")')).includes('restart pc force=true') && (await host.ev('__H.audit.join("\\n")')).includes('restart pc now'));
+
+    // 3. the PC restarts (the app starts again: page reload), the phone walks back in with the token, nobody at the PC
+    const newToken = (await p1.take((m) => m.t === 'ctrl' && m.op === 'return'))?.token ?? ret.token;
+    p1.ws.close();
+    await host.ev('location.reload(); 1');
+    await sleep(500);
+    check(L('host back online after the restart'), await host.until('S.online'));
+    check(L('the return record survived the restart'), await host.until('S.returns.size === 1'), await host.ev('JSON.stringify({ ls: localStorage.getItem("zl.return"), n: S.returns.size })'));
+    p2 = await phone(444444444, 'p'.repeat(32));
+    const back = await p2.connect({ token: newToken });
+    check(L('the phone comes back with its token: accepted with control + files, secure NOT in the accept'), back.t === 'accept' && back.perms?.control === true && back.perms?.files === true && back.perms?.secure === false, back);
+    check(L('...with nobody answering a dialog on this PC'), (await host.ev('document.querySelector("#dlg-incoming").open')) === false);
+    check(L('...and the secure grant is requested again by itself'), await host.until('__H.armCalls.length === 1'));
+    check(L('audit: return used'), await host.until('__H.audit.some((l) => l.startsWith("return used"))'));
+    check(L('the token is used up'), (await host.ev('S.returns.get(444444444)?.token === undefined || S.returns.get(444444444).token !== "' + newToken + '"')) === true);
+    const fresh = await p2.take((m) => m.t === 'ctrl' && m.op === 'return');
+    check(L('the returning phone gets a NEW token'), !!fresh && fresh.token !== newToken, fresh);
+
+    // 4. the used token is worthless, and so is it for another phone
+    p2.ws.close(); await sleep(300);
+    p3 = await phone(444444444, 'p'.repeat(32));
+    const again = await p3.connect({ token: newToken });
+    check(L('the same token a second time -> refused (bad password path)'), again.t === 'reject', again);
+    p3.ws.close();
+    const other = await phone(555555555, 'q'.repeat(32));
+    const stolen = await other.connect({ token: fresh.token });
+    check(L('another phone cannot use that token'), stolen.t === 'reject', stolen);
+    other.ws.close();
+
+    // 5. the owner's switches: restart off in Settings -> denied; auto Ctrl+Alt+Del off -> no automatic request
+    const p4 = await phone(666666666, 'r'.repeat(32));
+    await p4.connect({ pw: 'TESTPW12' });
+    await host.ev('S.remoteRestart = false; S.restartAt = 0; 1');
+    p4.send({ t: 'ctrl', to: 111111111, op: 'restart' });
+    const off = await p4.take((m) => m.t === 'ctrl' && m.op === 'restart_denied');
+    check(L('"restart" switched off in Settings -> denied, nothing runs'), off?.reason === 'disabled' && (await hasSystemRestart(false)) === 0, off);
+    p4.send({ t: 'ctrl', to: 111111111, op: 'restart_app' });
+    await host.ev('S.remoteAppRestart = true; S.restartAt = 0; 1');
+    p4.send({ t: 'ctrl', to: 111111111, op: 'restart_app' });
+    const okApp = await p4.take((m) => m.t === 'ctrl' && m.op === 'restart_ok');
+    check(L('"restart the app" -> kill the process (app_hard_restart) after the phone was told'), okApp?.what === 'app' && await host.until('__H.calls.some((c) => c.cmd === "app_hard_restart")', 5000), okApp);
+    p4.ws.close(); await sleep(300);
+    await host.ev('S.autoSecure = false; 1');
+    const armBefore = await host.ev('__H.armCalls.length');
+    const p5 = await phone(777777777, 's'.repeat(32));
+    await p5.connect({ pw: 'TESTPW12' });
+    await sleep(600);
+    check(L('auto Ctrl+Alt+Del switched off -> no secure request'), (await host.ev('__H.armCalls.length')) === armBefore);
+    p5.ws.close();
+    check(L('no page errors'), host.logs.length === 0, host.logs);
+  } finally { await host.close(); for (const p of [p1, p2, p3]) { try { p?.ws.close(); } catch { /* gone */ } } }
+}
+
 /* ---------------------------------------------------------------- main */
 await new Promise((r) => server.listen(PORT, '127.0.0.1', r));
 const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zl-e2e-'));
@@ -416,6 +540,7 @@ try {
   if (process.env.ONLY === 'aq') await aqScenario();
   else if (process.env.ONLY === 'updating') await updatingScenario();
   else if (process.env.ONLY === 'autostart') await autostartScenario();
+  else if (process.env.ONLY === 'return') await returnScenario();
   else {
     if (process.env.ONLY !== 'jpeg') await scenario('toggles ON', true);
     await scenario('toggles OFF (default)', false);
@@ -424,6 +549,7 @@ try {
     await aqScenario();
     await updatingScenario();
     await autostartScenario();
+    await returnScenario();
   }
   results.edge = (await (await fetch(`http://127.0.0.1:${CDP}/json/version`)).json()).Browser;
   console.log(JSON.stringify(results, null, 1));

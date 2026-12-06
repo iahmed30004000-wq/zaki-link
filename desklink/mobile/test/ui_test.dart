@@ -979,6 +979,73 @@ void main() {
     expect(settings.lockOnEnd, isFalse, reason: 'back to the defaults it is off again');
   });
 
+  testWidgets('restart entries: shown by default with control; «restart the PC» asks once, with the force box, and sends the request; saying no sends nothing', (tester) async {
+    await boot(tester);
+    await enterSession(tester);
+    await openMenu(tester);
+    expect(find.byKey(const ValueKey('menu-restart')), findsOneWidget, reason: 'on by default');
+    expect(find.byKey(const ValueKey('menu-restart-app')), findsOneWidget);
+    // a first look and "no": nothing goes out
+    await menuTap(tester, 'restart');
+    expect(find.byKey(const ValueKey('dlg-restart')), findsOneWidget);
+    expect(find.text(t('restart_confirm')), findsOneWidget, reason: 'it says plainly: no countdown, no cancel on the PC');
+    await tester.tap(find.byKey(const ValueKey('restart-no')));
+    await tester.pumpAndSettle();
+    expect(pc.received.where((m) => m['t'] == 'ctrl' && m['op'] == 'restart'), isEmpty);
+    // yes + force
+    await menuTap(tester, 'restart');
+    await tester.tap(find.byKey(const ValueKey('restart-force')));
+    await tester.pump();
+    await tester.tap(find.byKey(const ValueKey('restart-yes')));
+    await tester.pumpAndSettle();
+    final sent = pc.received.where((m) => m['t'] == 'ctrl' && m['op'] == 'restart').toList();
+    expect(sent.length, 1);
+    expect(sent.single['force'], isTrue);
+  });
+
+  testWidgets('«restart the app» has its own confirmation and no force box', (tester) async {
+    await boot(tester);
+    await enterSession(tester);
+    await menuTap(tester, 'restart-app');
+    expect(find.byKey(const ValueKey('dlg-restart-app')), findsOneWidget);
+    expect(find.byKey(const ValueKey('restart-force')), findsNothing);
+    await tester.tap(find.byKey(const ValueKey('restart-yes')));
+    await tester.pumpAndSettle();
+    expect(pc.received.where((m) => m['t'] == 'ctrl' && m['op'] == 'restart_app').length, 1);
+  });
+
+  testWidgets('no restart entries in a view-only session, nor when switched off in Settings (both switches are in Settings and come back on with the defaults)', (tester) async {
+    await boot(tester, control: false);
+    await enterSession(tester);
+    await openMenu(tester);
+    expect(find.byKey(const ValueKey('menu-restart')), findsNothing);
+    expect(find.byKey(const ValueKey('menu-restart-app')), findsNothing);
+    expect(c.restartAvailable, isFalse);
+  });
+
+  testWidgets('Settings: «restart buttons» and «come back by itself» are ON by default, can be switched off, and reset brings them back', (tester) async {
+    await boot(tester);
+    await tester.tap(find.byKey(const ValueKey('b-settings')));
+    await tester.pumpAndSettle();
+    await reveal(tester, 's-restart-btns');
+    expect(tester.widget<SwitchListTile>(find.byKey(const ValueKey('s-restart-btns'))).value, isTrue);
+    expect(tester.widget<SwitchListTile>(find.byKey(const ValueKey('s-auto-return'))).value, isTrue);
+    expect(find.text(t('s_restart_btns_hint')), findsOneWidget, reason: 'it says the PC\'s owner has the real say');
+    await tester.tap(find.byKey(const ValueKey('s-restart-btns')));
+    await tester.pump();
+    await reveal(tester, 's-auto-return');
+    await tester.tap(find.byKey(const ValueKey('s-auto-return')));
+    await tester.pump();
+    expect((settings.restartButtons, settings.autoReturn), (false, false));
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    await enterSession(tester);
+    await openMenu(tester);
+    expect(find.byKey(const ValueKey('menu-restart')), findsNothing, reason: 'switched off: no entry');
+    settings.resetToDefaults();
+    expect((settings.restartButtons, settings.autoReturn), (true, true));
+  });
+
   testWidgets('Settings: file transfer is off by default (with its size limit), and while it is off the menu has no Files entry', (tester) async {
     await boot(tester, files: true);
     await tester.tap(find.byKey(const ValueKey('b-settings')));

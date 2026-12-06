@@ -54,6 +54,8 @@ class AppSettings extends ChangeNotifier {
   double acceleration = kAccel.acceleration;
   bool clipboardSync = kDefaultClipboardSync;
   bool lockOnEnd = kDefaultLockOnEnd;
+  bool restartButtons = kDefaultRestartButtons;
+  bool autoReturn = kDefaultAutoReturn;
   bool fileTransfer = kDefaultFileTransfer;
   int fileMaxMb = kDefaultFileMaxMb;
   bool autoQuality = kDefaultAutoQuality;
@@ -82,6 +84,8 @@ class AppSettings extends ChangeNotifier {
     accel: 'accel',
     clip: 'clip_sync',
     lockEnd: 'lock_on_end',
+    restartBtn: 'restart_buttons',
+    autoReturn: 'auto_return',
     files: 'file_transfer',
     fileMb: 'file_max_mb',
     aq: 'auto_quality',
@@ -133,6 +137,8 @@ class AppSettings extends ChangeNotifier {
     );
     clipboardSync = _prefs.getBool(_k.clip) ?? clipboardSync;
     lockOnEnd = _prefs.getBool(_k.lockEnd) ?? lockOnEnd;
+    restartButtons = _prefs.getBool(_k.restartBtn) ?? restartButtons;
+    autoReturn = _prefs.getBool(_k.autoReturn) ?? autoReturn;
     fileTransfer = _prefs.getBool(_k.files) ?? fileTransfer;
     fileMaxMb = (_prefs.getInt(_k.fileMb) ?? fileMaxMb).clamp(
       kMinFileMaxMb,
@@ -225,6 +231,8 @@ class AppSettings extends ChangeNotifier {
     await _prefs.setDouble(_k.accel, acceleration);
     await _prefs.setBool(_k.clip, clipboardSync);
     await _prefs.setBool(_k.lockEnd, lockOnEnd);
+    await _prefs.setBool(_k.restartBtn, restartButtons);
+    await _prefs.setBool(_k.autoReturn, autoReturn);
     await _prefs.setBool(_k.files, fileTransfer);
     await _prefs.setInt(_k.fileMb, fileMaxMb);
     await _prefs.setBool(_k.aq, autoQuality);
@@ -254,6 +262,8 @@ class AppSettings extends ChangeNotifier {
     s.acceleration = kAccel.acceleration;
     s.clipboardSync = kDefaultClipboardSync;
     s.lockOnEnd = kDefaultLockOnEnd;
+    s.restartButtons = kDefaultRestartButtons;
+    s.autoReturn = kDefaultAutoReturn;
     s.fileTransfer = kDefaultFileTransfer;
     s.fileMaxMb = kDefaultFileMaxMb;
     s.autoQuality = kDefaultAutoQuality;
