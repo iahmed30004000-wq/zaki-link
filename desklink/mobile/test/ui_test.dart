@@ -10,6 +10,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:zaki_link_mobile/app.dart';
 import 'package:zaki_link_mobile/config/defaults.dart';
 import 'package:zaki_link_mobile/core/gestures.dart';
+import 'package:zaki_link_mobile/core/file_transfer.dart';
 import 'package:zaki_link_mobile/core/identity_store.dart';
 import 'package:zaki_link_mobile/core/key_diff.dart';
 import 'package:zaki_link_mobile/core/protocol.dart';
@@ -18,6 +19,7 @@ import 'package:zaki_link_mobile/core/viewer.dart';
 import 'package:zaki_link_mobile/l10n/ar.dart';
 import 'package:zaki_link_mobile/ui/screen_view.dart';
 
+import 'support/fake_file_io.dart';
 import 'support/fake_socket.dart';
 import 'support/screens.dart';
 
@@ -33,6 +35,7 @@ void main() {
   final orientations = <String>[];
   late FakeClipboard clip;
   late FakeSaver saver;
+  late FakeFileIO fileIO;
 
   setUpAll(() async {
     font = await loadTestFont();
@@ -42,6 +45,7 @@ void main() {
     WidgetTester tester, {
     Map<String, Object> prefs = const {},
     bool control = true,
+    bool files = false,
   }) async {
     tester.view.physicalSize = const Size(1080, 2200);
     tester.view.devicePixelRatio = 2.75;
@@ -50,11 +54,12 @@ void main() {
     final p = await SharedPreferences.getInstance();
     settings = AppSettings(p);
     secrets = MemorySecretStore();
-    pc = FakePc(control: control, picture: desktopJpeg());
+    pc = FakePc(control: control, files: files, picture: desktopJpeg());
     awake.clear();
     orientations.clear();
     clip = FakeClipboard();
     saver = FakeSaver();
+    fileIO = FakeFileIO();
     c = ViewerController(
       settings: settings,
       identities: IdentityStore(secrets),
@@ -64,6 +69,7 @@ void main() {
       updateRetryEvery: const Duration(milliseconds: 50),
       clipboard: clip,
       saver: saver,
+      fileIO: fileIO,
       clipPoll: const Duration(milliseconds: 100),
     );
     addTearDown(c.dispose);
@@ -971,6 +977,114 @@ void main() {
     expect(kinds, ['lock', 'bye']);
     settings.resetToDefaults();
     expect(settings.lockOnEnd, isFalse, reason: 'back to the defaults it is off again');
+  });
+
+  testWidgets('Settings: file transfer is off by default (with its size limit), and while it is off the menu has no Files entry', (tester) async {
+    await boot(tester, files: true);
+    await tester.tap(find.byKey(const ValueKey('b-settings')));
+    await tester.pumpAndSettle();
+    await reveal(tester, 's-files');
+    expect(tester.widget<SwitchListTile>(find.byKey(const ValueKey('s-files'))).value, isFalse);
+    expect(find.text(t('s_files_hint')), findsOneWidget, reason: 'it says the other PC has to allow it too');
+    await reveal(tester, 's-file-max');
+    expect(tester.widget<Slider>(find.byKey(const ValueKey('s-file-max'))).value, kDefaultFileMaxMb.toDouble(), reason: 'the limit comes from defaults.dart (1 GB)');
+    expect(kDefaultFileMaxMb, 1024);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    await enterSession(tester);
+    await openMenu(tester);
+    expect(find.byKey(const ValueKey('menu-files')), findsNothing, reason: 'off: no entry even though the PC allows files');
+    expect(c.filesAvailable, isFalse);
+  });
+
+  testWidgets('Settings: switching file transfer on shows the Files entry only when the PC allowed files (and control); reset turns it off again', (tester) async {
+    await boot(tester, files: true);
+    await tester.tap(find.byKey(const ValueKey('b-settings')));
+    await tester.pumpAndSettle();
+    await reveal(tester, 's-files');
+    await tester.tap(find.byKey(const ValueKey('s-files')));
+    await tester.pump();
+    expect(settings.fileTransfer, isTrue);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    await enterSession(tester);
+    await openMenu(tester);
+    expect(find.byKey(const ValueKey('menu-files')), findsOneWidget);
+    await closeMenuByTapOutside(tester);
+    settings.resetToDefaults();
+    expect(settings.fileTransfer, isFalse);
+    expect(settings.fileMaxMb, kDefaultFileMaxMb);
+
+  });
+
+  testWidgets('no Files entry when the PC did not allow files, nor in a view-only session, even with the setting on', (tester) async {
+    await boot(tester, prefs: {'file_transfer': true}, files: false);
+    await enterSession(tester);
+    await openMenu(tester);
+    expect(find.byKey(const ValueKey('menu-files')), findsNothing);
+  });
+
+  testWidgets('no Files entry in a view-only session even if files are allowed', (tester) async {
+    await boot(tester, prefs: {'file_transfer': true}, files: true, control: false);
+    await enterSession(tester);
+    await openMenu(tester);
+    expect(find.byKey(const ValueKey('menu-files')), findsNothing);
+    expect(c.filesAvailable, isFalse);
+  });
+
+  testWidgets('an offer from the PC shows a banner with accept / decline; nothing is saved until accept; accepting answers the PC', (tester) async {
+    await boot(tester, prefs: {'file_transfer': true}, files: true);
+    await enterSession(tester);
+    socket.fromPc({'t': 'file', 'op': 'offer', 'tid': 4242, 'name': 'report.pdf', 'size': 3 * 1024 * 1024});
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(find.byKey(const ValueKey('offer-banner')), findsOneWidget);
+    expect(find.textContaining('report.pdf'), findsWidgets);
+    expect(find.text('3.0 MB'), findsOneWidget);
+    expect(fileIO.sinks, isEmpty, reason: 'nothing is created before accept');
+    expect(pc.received.where((m) => m['t'] == 'file'), isEmpty);
+    await shot(tester, boundary, '16-file-offer');
+    await tester.tap(find.byKey(const ValueKey('banner-accept')));
+    await settle(tester, 80);
+    expect(pc.received.where((m) => m['t'] == 'file' && m['op'] == 'accept' && m['tid'] == 4242), hasLength(1));
+    expect(fileIO.sinks.single.name, 'report.pdf');
+    expect(find.byKey(const ValueKey('offer-banner')), findsNothing);
+    await menuTap(tester, 'files');
+    expect(find.byKey(const ValueKey('ft-4242')), findsOneWidget);
+    expect(find.text(t('ft_active')), findsOneWidget);
+    await shot(tester, boundary, '17-files-sheet');
+  });
+
+  testWidgets('declining from the banner tells the PC; a risky file shows its warning', (tester) async {
+    await boot(tester, prefs: {'file_transfer': true}, files: true);
+    await enterSession(tester);
+    socket.fromPc({'t': 'file', 'op': 'offer', 'tid': 9, 'name': 'update.apk', 'size': 1000});
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(find.text(t('files_risky')), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('banner-decline')));
+    await tester.pump();
+    expect(pc.received.where((m) => m['t'] == 'file' && m['op'] == 'cancel' && m['tid'] == 9), hasLength(1));
+    expect(find.byKey(const ValueKey('offer-banner')), findsNothing);
+    expect(fileIO.sinks, isEmpty);
+  });
+
+  testWidgets('the Files sheet sends through the picker: an offer goes to the PC and nothing else until it accepts', (tester) async {
+    await boot(tester, prefs: {'file_transfer': true}, files: true);
+    await enterSession(tester);
+    fileIO.toPick = [FakePicked('holiday.jpg', patternBytes(5000))];
+    await menuTap(tester, 'files');
+    await tester.tap(find.byKey(const ValueKey('files-send')));
+    await settle(tester, 80);
+    final offer = pc.received.where((m) => m['t'] == 'file' && m['op'] == 'offer').single;
+    expect(offer['name'], 'holiday.jpg');
+    expect(offer['size'], 5000);
+    expect(find.text(t('ft_waiting')), findsOneWidget);
+    expect(find.byKey(ValueKey('ft-cancel-${offer['tid']}')), findsOneWidget);
+    await tester.tap(find.byKey(ValueKey('ft-cancel-${offer['tid']}')));
+    await tester.pump();
+    expect(pc.received.where((m) => m['t'] == 'file' && m['op'] == 'cancel' && m['tid'] == offer['tid']), hasLength(1));
+    expect(c.files.items.single.state, TransferState.canceled);
   });
 
   testWidgets('auto quality off: the PC is told this phone does not do it', (

@@ -11,10 +11,11 @@ import 'package:zaki_link_mobile/core/protocol.dart';
 import 'fake_host.dart' show sampleJpeg;
 
 class FakePc {
-  FakePc({this.id = 555000111, this.password = 'ABCD1234', this.control = true, Uint8List? picture}) : picture = picture ?? sampleJpeg(w: 320, h: 180);
+  FakePc({this.id = 555000111, this.password = 'ABCD1234', this.control = true, this.files = false, Uint8List? picture}) : picture = picture ?? sampleJpeg(w: 320, h: 180);
   final int id;
   final String password;
   bool control;
+  bool files;
   bool twoScreens = true;
   final Uint8List picture;
   final List<Map<String, dynamic>> received = [];
@@ -70,7 +71,7 @@ class FakeRelaySocket extends Stream<dynamic> implements WebSocket {
           _emit({
             't': 'accept',
             'from': pc.id,
-            'perms': {'control': pc.control, 'files': false},
+            'perms': {'control': pc.control, 'files': pc.files},
             'screens': [
               {'index': 0, 'width': 1920, 'height': 1080, 'primary': true},
               if (pc.twoScreens)

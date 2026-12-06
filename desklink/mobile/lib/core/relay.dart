@@ -156,6 +156,11 @@ class RelayLink {
     if (isOpen) _ws!.add(jsonEncode(m));
   }
 
+  /// A binary frame (file pieces). Dropped when the socket is not open: the caller never sends pieces without checking first.
+  void sendBinary(Uint8List frame) {
+    if (isOpen) _ws!.add(frame);
+  }
+
   /// close the socket and do not come back (new relay address, app closing)
   Future<void> close() async {
     _closed = true;

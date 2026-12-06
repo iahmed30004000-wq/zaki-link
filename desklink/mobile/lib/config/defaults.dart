@@ -92,6 +92,9 @@ const int kRecentMax = 8;
 
 /// The gallery folder screenshots of the remote screen are saved in (the Pictures folder, inside a folder with this name).
 const String kScreenshotFolder = 'Zaki Link';
+
+/// Received files go to Download/ZakiLink (the folder name the desktop app uses on Windows).
+const String kDownloadFolder = 'ZakiLink';
 const int kDeviceNameMax = 60;
 
 /// Connection behaviour.
@@ -119,6 +122,22 @@ class LinkDefaults {
 
 const LinkDefaults kLink = LinkDefaults();
 
+/// File transfer (the desktop protocol: offer / accept / ack / done / cancel + binary kind 2). Numbers match app/ui/app.js.
+class FileDefaults {
+  const FileDefaults();
+  final int chunkBytes = 64 * 1024;
+  final int windowBytes = 1024 * 1024; // un-acknowledged bytes in flight; hosts acknowledge every 128 KB (older ones every 512 KB)
+  final int ackEveryBytes = 128 * 1024;
+  final int pendingOffersMax = 5; // unanswered incoming offers kept; more are declined
+  final int offerWaitSec = 120; // an offer nobody accepted within this is dropped
+  final int stallSec = 60; // no progress for this long: the transfer is abandoned
+  final int touchPauseMs = 20; // pause between pieces while a finger is on the screen, so the mouse stays smooth
+  final int spareBytes = 64 * 1024 * 1024; // free space that must remain after a received file
+  final int nameMax = 120;
+}
+
+const FileDefaults kFile = FileDefaults();
+
 /// Defaults of the switches in Settings.
 const bool kDefaultDirectTouch =
     false; // false = trackpad mode (phones), true = the finger is the pointer
@@ -129,6 +148,9 @@ const bool kDefaultHaptics = true;
 const bool kDefaultRememberPassword =
     false; // the password is NEVER kept unless the person turns this on
 const bool kDefaultResumeSession = true;
+const bool kDefaultFileTransfer = false; // sending / receiving files; the other PC must also allow files and the phone needs control
+const int kDefaultFileMaxMb = 1024; // biggest file the phone sends or accepts (the desktop app allows 4 GB)
+const int kMinFileMaxMb = 16, kMaxFileMaxMb = 4096, kFileMaxStepMb = 16;
 const bool kDefaultLockOnEnd = false; // ask the other PC to lock when I end the session (it must allow that on its side too)
 const bool kDefaultClipboardSync = true; // text only; only while a session is open; the clipboard as it was at the start is never sent
 const bool kDefaultAutoQuality =

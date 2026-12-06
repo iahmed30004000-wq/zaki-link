@@ -54,6 +54,8 @@ class AppSettings extends ChangeNotifier {
   double acceleration = kAccel.acceleration;
   bool clipboardSync = kDefaultClipboardSync;
   bool lockOnEnd = kDefaultLockOnEnd;
+  bool fileTransfer = kDefaultFileTransfer;
+  int fileMaxMb = kDefaultFileMaxMb;
   bool autoQuality = kDefaultAutoQuality;
   String orientation = kDefaultOrientation; // 'auto' | 'landscape' | 'portrait'
   String menuSide = kDefaultMenuSide; // 'right' | 'left'
@@ -80,6 +82,8 @@ class AppSettings extends ChangeNotifier {
     accel: 'accel',
     clip: 'clip_sync',
     lockEnd: 'lock_on_end',
+    files: 'file_transfer',
+    fileMb: 'file_max_mb',
     aq: 'auto_quality',
     orient: 'orientation',
     side: 'menu_side',
@@ -129,6 +133,11 @@ class AppSettings extends ChangeNotifier {
     );
     clipboardSync = _prefs.getBool(_k.clip) ?? clipboardSync;
     lockOnEnd = _prefs.getBool(_k.lockEnd) ?? lockOnEnd;
+    fileTransfer = _prefs.getBool(_k.files) ?? fileTransfer;
+    fileMaxMb = (_prefs.getInt(_k.fileMb) ?? fileMaxMb).clamp(
+      kMinFileMaxMb,
+      kMaxFileMaxMb,
+    );
     autoQuality = _prefs.getBool(_k.aq) ?? autoQuality;
     orientation = _oneOf(_prefs.getString(_k.orient), const [
       'auto',
@@ -184,6 +193,7 @@ class AppSettings extends ChangeNotifier {
     longMs = longMs.clamp(kMinLongMs, kMaxLongMs);
     acceleration = acceleration.clamp(kMinAccel, kMaxAccel);
     menuAnimMs = menuAnimMs.clamp(kMinMenuAnimMs, kMaxMenuAnimMs);
+    fileMaxMb = fileMaxMb.clamp(kMinFileMaxMb, kMaxFileMaxMb);
     orientation = _oneOf(orientation, const [
       'auto',
       'landscape',
@@ -215,6 +225,8 @@ class AppSettings extends ChangeNotifier {
     await _prefs.setDouble(_k.accel, acceleration);
     await _prefs.setBool(_k.clip, clipboardSync);
     await _prefs.setBool(_k.lockEnd, lockOnEnd);
+    await _prefs.setBool(_k.files, fileTransfer);
+    await _prefs.setInt(_k.fileMb, fileMaxMb);
     await _prefs.setBool(_k.aq, autoQuality);
     await _prefs.setString(_k.orient, orientation);
     await _prefs.setString(_k.side, menuSide);
@@ -242,6 +254,8 @@ class AppSettings extends ChangeNotifier {
     s.acceleration = kAccel.acceleration;
     s.clipboardSync = kDefaultClipboardSync;
     s.lockOnEnd = kDefaultLockOnEnd;
+    s.fileTransfer = kDefaultFileTransfer;
+    s.fileMaxMb = kDefaultFileMaxMb;
     s.autoQuality = kDefaultAutoQuality;
     s.orientation = kDefaultOrientation;
     s.menuSide = kDefaultMenuSide;

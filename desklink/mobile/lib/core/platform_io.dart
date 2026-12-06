@@ -3,6 +3,7 @@
 import 'package:flutter/services.dart';
 
 import '../config/defaults.dart';
+import 'file_transfer.dart';
 
 abstract class ClipboardIO {
   Future<String?> readText();
@@ -64,3 +65,65 @@ typedef OrientationApplier = Future<void> Function(String mode);
 
 Future<void> applySystemOrientation(String mode) =>
     SystemChrome.setPreferredOrientations(orientationsFor(mode));
+
+/// The system file picker and the saving of received files, through MainActivity (FileBridge.kt). Neither needs a storage
+/// permission: the picker hands out only what the person chose, received files go to Download/ZakiLink through MediaStore
+/// (Android 10+) or the app's own downloads folder (Android 8/9).
+class ChannelFileIO implements FileIO {
+  const ChannelFileIO();
+  static const _channel = MethodChannel('io.zakiai.zakilink/files');
+
+  @override
+  Future<List<PickedFile>> pick() async {
+    final r = await _channel.invokeListMethod<Map<Object?, Object?>>('pick') ?? const [];
+    return [
+      for (final m in r)
+        _ChannelPicked(m['id']! as int, m['name']! as String, (m['size']! as num).toInt()),
+    ];
+  }
+
+  @override
+  Future<int?> freeBytes() async {
+    try {
+      return (await _channel.invokeMethod<num>('free'))?.toInt();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  @override
+  Future<FileSink> openSink(String name, int size) async {
+    try {
+      final id = await _channel.invokeMethod<int>('open', {'name': name, 'size': size, 'folder': kDownloadFolder});
+      if (id == null) throw const FileIOException('failed');
+      return _ChannelSink(id);
+    } on PlatformException catch (e) {
+      throw FileIOException(e.code == 'space' ? 'space' : 'failed');
+    }
+  }
+}
+
+class _ChannelPicked implements PickedFile {
+  _ChannelPicked(this._id, this.name, this.size);
+  final int _id;
+  @override
+  final String name;
+  @override
+  final int size;
+  @override
+  Future<Uint8List> read(int offset, int length) async =>
+      (await ChannelFileIO._channel.invokeMethod<Uint8List>('read', {'id': _id, 'offset': offset, 'length': length})) ?? Uint8List(0);
+  @override
+  Future<void> release() => ChannelFileIO._channel.invokeMethod<void>('release', {'id': _id});
+}
+
+class _ChannelSink implements FileSink {
+  _ChannelSink(this._id);
+  final int _id;
+  @override
+  Future<void> write(Uint8List data) => ChannelFileIO._channel.invokeMethod<void>('write', {'id': _id, 'bytes': data});
+  @override
+  Future<String?> finish() => ChannelFileIO._channel.invokeMethod<String>('finish', {'id': _id});
+  @override
+  Future<void> abort() => ChannelFileIO._channel.invokeMethod<void>('abort', {'id': _id});
+}

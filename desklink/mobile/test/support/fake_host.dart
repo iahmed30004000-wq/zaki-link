@@ -15,11 +15,12 @@ Uint8List sampleJpeg({int w = 64, int h = 48, int shade = 120}) {
 }
 
 class FakeHost {
-  FakeHost(this.url, {this.id = 555000111, this.password = 'ABCD1234', this.control = true, this.acceptDelay = Duration.zero});
+  FakeHost(this.url, {this.id = 555000111, this.password = 'ABCD1234', this.control = true, this.files = false, this.acceptDelay = Duration.zero});
   final String url;
   final int id;
   String password;
   bool control;
+  bool files; // the owner allowed file transfer for this session
   Duration acceptDelay;
   String name = 'مكتب';
   WebSocket? ws;
@@ -75,7 +76,7 @@ class FakeHost {
             send({
               't': 'accept',
               'to': viewerId,
-              'perms': {'control': control, 'files': false},
+              'perms': {'control': control, 'files': files},
               'screens': [
                 {'index': 0, 'width': 1920, 'height': 1080, 'primary': true},
                 {'index': 1, 'width': 1280, 'height': 1024, 'primary': false},
@@ -101,6 +102,25 @@ class FakeHost {
   }
 
   List<Map<String, dynamic>> inputs([String? k]) => got.where((m) => m['t'] == 'input' && (k == null || m['k'] == k)).toList();
+  /// file messages from the viewer (offer / accept / ack / done / cancel)
+  List<Map<String, dynamic>> fileMsgs([String? op]) => got.where((m) => m['t'] == 'file' && (op == null || m['op'] == op)).toList();
+
+  /// the file pieces the viewer sent: [peer][2][tid][data] -> (tid, data)
+  List<({int tid, Uint8List data})> pieces() => [
+    for (final b in gotBinary)
+      if (b.length >= 9 && b[4] == 2) (tid: ByteData.sublistView(b).getUint32(5), data: Uint8List.sublistView(b, 9)),
+  ];
+
+  /// a piece of a file for the viewer: [u32 peer id][u8 kind=2][u32 tid][data]
+  void sendPiece(int tid, Uint8List data) {
+    final b = BytesBuilder()
+      ..add((ByteData(4)..setUint32(0, viewerId!)).buffer.asUint8List())
+      ..addByte(2)
+      ..add((ByteData(4)..setUint32(0, tid)).buffer.asUint8List())
+      ..add(data);
+    ws!.add(b.toBytes());
+  }
+
   List<Map<String, dynamic>> ctrls([String? op]) => got.where((m) => m['t'] == 'ctrl' && (op == null || m['op'] == op)).toList();
 
   /// a picture frame: [u32 peer id][u8 kind=1][jpeg]

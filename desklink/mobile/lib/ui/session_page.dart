@@ -6,6 +6,7 @@ import '../core/gestures.dart';
 import '../core/viewer.dart';
 import '../l10n/ar.dart';
 import 'edge_menu.dart';
+import 'files_sheet.dart';
 import 'keyboard_catcher.dart';
 import 'keys_panel.dart';
 import 'screen_sheet.dart';
@@ -98,6 +99,14 @@ class _SessionPageState extends State<SessionPage> {
           active: _panel == _Panel.keys,
           onTap: act(() => _showPanel(_Panel.keys)),
         ),
+      if (c.filesAvailable)
+        MenuEntry(
+          id: 'files',
+          icon: Icons.folder_open,
+          label: t('m_files'),
+          detail: c.files.offers.isEmpty ? null : '${c.files.offers.length}',
+          onTap: act(() => showFilesSheet(context, c)),
+        ),
       MenuEntry(
         id: 'screens',
         icon: Icons.desktop_windows,
@@ -146,7 +155,7 @@ class _SessionPageState extends State<SessionPage> {
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
-      listenable: Listenable.merge([c, c.settings, _menu]),
+      listenable: Listenable.merge([c, c.settings, _menu, c.files]),
       builder: (context, _) {
         final control = c.canControl;
         final note = _note();
@@ -204,6 +213,7 @@ class _SessionPageState extends State<SessionPage> {
                           animMs: c.settings.menuAnimMs,
                           haptics: c.settings.haptics,
                         ),
+                        OfferBanner(files: c.files),
                       ],
                     ),
                   ),
