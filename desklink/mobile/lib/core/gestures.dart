@@ -80,34 +80,46 @@ class GestureConfig {
     this.minScale = 1,
     this.maxScale = 6,
     this.invertScroll = false,
+    this.accel = 0,
+    this.accelRef = 8,
+    this.accelCap = 3,
   });
   factory GestureConfig.defaults() => GestureConfig(
-        tapMs: kTouch.tapMs,
-        longMs: kTouch.longMs,
-        doubleMs: kTouch.doubleMs,
-        doubleDist: kTouch.doubleDist,
-        slop: kTouch.slop,
-        pinchSlop: kTouch.pinchSlop,
-        scrollSlop: kTouch.scrollSlop,
-        sens: kTouch.sensitivity,
-        wheelK: kTouch.wheelK,
-        wheelMax: kTouch.wheelMax,
-        minScale: kTouch.minZoom,
-        maxScale: kTouch.maxZoom,
-      );
+    tapMs: kTouch.tapMs,
+    longMs: kTouch.longMs,
+    doubleMs: kTouch.doubleMs,
+    doubleDist: kTouch.doubleDist,
+    slop: kTouch.slop,
+    pinchSlop: kTouch.pinchSlop,
+    scrollSlop: kTouch.scrollSlop,
+    sens: kTouch.sensitivity,
+    wheelK: kTouch.wheelK,
+    wheelMax: kTouch.wheelMax,
+    minScale: kTouch.minZoom,
+    maxScale: kTouch.maxZoom,
+    accel: 0, // the engine alone is the plain port of the phone page; the app sets it from Settings
+    accelRef: kAccel.refPx,
+    accelCap: kAccel.cap,
+  );
   int tapMs, longMs, doubleMs;
   double doubleDist, slop, pinchSlop, scrollSlop, sens, wheelK;
   int wheelMax;
   double minScale, maxScale;
   bool invertScroll;
+
+  /// pointer acceleration in trackpad mode (0 = off), see [AccelDefaults]
+  double accel, accelRef, accelCap;
+
+  /// how many times faster than [sens] the pointer moves for a finger that moved [px] pixels in one event
+  double gain(double px) =>
+      sens * (1 + accel * math.min(px / accelRef, accelCap));
 }
 
-double _clamp(num v, num lo, num hi) => math.min(hi, math.max(lo, v)).toDouble();
+double _clamp(num v, num lo, num hi) =>
+    math.min(hi, math.max(lo, v)).toDouble();
 
 class _Ptr {
-  _Ptr(this.x0, this.y0, this.t0)
-      : x = x0,
-        y = y0;
+  _Ptr(this.x0, this.y0, this.t0) : x = x0, y = y0;
   final double x0, y0;
   double x, y;
   final double t0;
@@ -117,7 +129,11 @@ class _Touch {
   _Touch(this.t0);
   final double t0;
   int max = 0;
-  bool moved = false, multi = false, long = false, armed = false, dragging = false;
+  bool moved = false,
+      multi = false,
+      long = false,
+      armed = false,
+      dragging = false;
   double lx = 0, ly = 0;
   String? mode2;
   _Ref? ref;
@@ -141,8 +157,8 @@ class GestureEngine {
     required this.base,
     Rect Function()? viewport,
     TouchMode mode = TouchMode.trackpad,
-  })  : _viewport = viewport, // ignore: prefer_initializing_formals
-        _mode = mode; // ignore: prefer_initializing_formals
+  }) : _viewport = viewport, // ignore: prefer_initializing_formals
+       _mode = mode; // ignore: prefer_initializing_formals
 
   final GestureConfig config;
   final void Function(GestureEvent) emit;
@@ -173,19 +189,28 @@ class GestureEngine {
     _cy = _clamp(y, 0, 1);
   }
 
-  ({double scale, double tx, double ty}) get view => (scale: _scale, tx: _tx, ty: _ty);
+  ({double scale, double tx, double ty}) get view =>
+      (scale: _scale, tx: _tx, ty: _ty);
   List<int> get heldButtons => _held.toList();
   bool get active => _pointers.isNotEmpty;
 
   /// where the picture is drawn now (zoom and pan applied)
   Rect drawn() {
     final b = base();
-    return Rect.fromLTWH(b.left + _tx, b.top + _ty, b.width * _scale, b.height * _scale);
+    return Rect.fromLTWH(
+      b.left + _tx,
+      b.top + _ty,
+      b.width * _scale,
+      b.height * _scale,
+    );
   }
 
   ({double x, double y}) norm(double px, double py) {
     final r = drawn();
-    return (x: _clamp((px - r.left) / r.width, 0, 1), y: _clamp((py - r.top) / r.height, 0, 1));
+    return (
+      x: _clamp((px - r.left) / r.width, 0, 1),
+      y: _clamp((py - r.top) / r.height, 0, 1),
+    );
   }
 
   void _press(int b) {
@@ -226,8 +251,12 @@ class GestureEngine {
     scale = _clamp(scale, config.minScale, config.maxScale);
     final w = b.width * scale, h = b.height * scale;
     var left = b.left + tx, top = b.top + ty;
-    left = w <= v.width ? v.left + (v.width - w) / 2 : _clamp(left, v.left + v.width - w, v.left);
-    top = h <= v.height ? v.top + (v.height - h) / 2 : _clamp(top, v.top + v.height - h, v.top);
+    left = w <= v.width
+        ? v.left + (v.width - w) / 2
+        : _clamp(left, v.left + v.width - w, v.left);
+    top = h <= v.height
+        ? v.top + (v.height - h) / 2
+        : _clamp(top, v.top + v.height - h, v.top);
     tx = left - b.left;
     ty = top - b.top;
     if (scale == _scale && tx == _tx && ty == _ty) return;
@@ -242,7 +271,11 @@ class GestureEngine {
   ({double cx, double cy, double d}) _pair() {
     final it = _pointers.values.toList();
     final a = it[0], c = it[1];
-    return (cx: (a.x + c.x) / 2, cy: (a.y + c.y) / 2, d: math.sqrt(math.pow(a.x - c.x, 2) + math.pow(a.y - c.y, 2)));
+    return (
+      cx: (a.x + c.x) / 2,
+      cy: (a.y + c.y) / 2,
+      d: math.sqrt(math.pow(a.x - c.x, 2) + math.pow(a.y - c.y, 2)),
+    );
   }
 
   void pointerDown(int id, double x, double y, double t) {
@@ -256,7 +289,10 @@ class GestureEngine {
       s.lx = x;
       s.ly = y;
       final lt = _lastTap;
-      if (lt != null && t - lt.t <= config.doubleMs && math.sqrt(math.pow(x - lt.x, 2) + math.pow(y - lt.y, 2)) <= config.doubleDist) {
+      if (lt != null &&
+          t - lt.t <= config.doubleMs &&
+          math.sqrt(math.pow(x - lt.x, 2) + math.pow(y - lt.y, 2)) <=
+              config.doubleDist) {
         s.armed = true; // double tap + hold: the second touch presses the button right away
         if (_mode == TouchMode.direct) {
           final n = norm(x, y);
@@ -305,7 +341,9 @@ class GestureEngine {
         _moveTo(n.x, n.y);
       } else {
         final r = drawn();
-        _moveTo(_cx + (x - s.lx) * config.sens / r.width, _cy + (y - s.ly) * config.sens / r.height);
+        final dx = x - s.lx, dy = y - s.ly;
+        final k = config.gain(math.sqrt(dx * dx + dy * dy));
+        _moveTo(_cx + dx * k / r.width, _cy + dy * k / r.height);
       }
       s.lx = x;
       s.ly = y;
@@ -322,7 +360,10 @@ class GestureEngine {
     }
     final r = s.ref!;
     if (s.mode2 == null) {
-      final dMove = (cur.d - r.sd).abs(), cMove = math.sqrt(math.pow(cur.cx - r.sx, 2) + math.pow(cur.cy - r.sy, 2));
+      final dMove = (cur.d - r.sd).abs(),
+          cMove = math.sqrt(
+            math.pow(cur.cx - r.sx, 2) + math.pow(cur.cy - r.sy, 2),
+          );
       if (dMove >= config.pinchSlop && dMove >= cMove) {
         s.mode2 = 'pinch';
       } else if (cMove >= config.scrollSlop) {
@@ -338,18 +379,43 @@ class GestureEngine {
     }
     if (s.mode2 == 'pinch') {
       final rect = drawn();
-      final u = (r.cx - rect.left) / rect.width, w = (r.cy - rect.top) / rect.height; // the picture point under the old centre
-      final ns = _clamp(_scale * (r.d > 0 ? cur.d / r.d : 1), config.minScale, config.maxScale);
+      final u = (r.cx - rect.left) / rect.width,
+          w =
+              (r.cy - rect.top) /
+              rect.height; // the picture point under the old centre
+      final ns = _clamp(
+        _scale * (r.d > 0 ? cur.d / r.d : 1),
+        config.minScale,
+        config.maxScale,
+      );
       final b = base();
       final left = cur.cx - u * b.width * ns, top = cur.cy - w * b.height * ns;
       setView(ns, left - b.left, top - b.top);
     } else {
       if (_scale > 1.001) {
-        setView(_scale, _tx + (cur.cx - r.cx), _ty + (cur.cy - r.cy)); // the picture follows the fingers, clamped to the screen
+        setView(
+          _scale,
+          _tx + (cur.cx - r.cx),
+          _ty + (cur.cy - r.cy),
+        ); // the picture follows the fingers, clamped to the screen
       } else {
         final sign = config.invertScroll ? -1 : 1;
-        final dy = (_clamp(((cur.cy - r.cy) * config.wheelK).roundToDouble(), -config.wheelMax, config.wheelMax) * sign).round(); // finger down -> scroll up
-        final dx = (_clamp((-(cur.cx - r.cx) * config.wheelK).roundToDouble(), -config.wheelMax, config.wheelMax) * sign).round(); // finger right -> scroll left
+        final dy =
+            (_clamp(
+                      ((cur.cy - r.cy) * config.wheelK).roundToDouble(),
+                      -config.wheelMax,
+                      config.wheelMax,
+                    ) *
+                    sign)
+                .round(); // finger down -> scroll up
+        final dx =
+            (_clamp(
+                      (-(cur.cx - r.cx) * config.wheelK).roundToDouble(),
+                      -config.wheelMax,
+                      config.wheelMax,
+                    ) *
+                    sign)
+                .round(); // finger right -> scroll left
         if (dx != 0 || dy != 0) emit(Wheel(dx, dy));
       }
     }
@@ -404,7 +470,13 @@ class GestureEngine {
   /// call once, `longMs` after the first touch (or periodically), so a long press fires while the finger is still down
   void tick(double t) {
     final s = _s;
-    if (s == null || s.long || s.moved || s.multi || s.armed || _pointers.length != 1) return;
+    if (s == null ||
+        s.long ||
+        s.moved ||
+        s.multi ||
+        s.armed ||
+        _pointers.length != 1)
+      { return; }
     final p = _pointers.values.first;
     if (t - p.t0 < config.longMs) return;
     s.long = true;

@@ -10,8 +10,10 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../config/defaults.dart';
 import '../l10n/ar.dart';
+import 'device_book.dart';
 import 'gestures.dart';
 import 'identity_store.dart';
+import 'platform_io.dart';
 import 'protocol.dart';
 import 'relay.dart';
 import 'remote_keys.dart';
@@ -32,6 +34,9 @@ class Session {
   bool peerDown = false;
   bool protectedDesk = false;
   int frames = 0;
+  int? monitor; // set once the person picks a screen; until then the PC's own choice stays
+  bool secure = false; // the person at the PC allowed the lock screen / UAC / Ctrl+Alt+Del for this session
+  bool aqOn = false; // the PC lowered the quality because the line is slow
   Uint8List? latest;
   bool decoding = false;
 }
@@ -67,10 +72,20 @@ class ViewerController extends ChangeNotifier {
     Duration? updateRetryEvery,
     Duration? handshakeTimeout,
     Duration? pasteDelay,
-  })  : _connector = connector, // ignore: prefer_initializing_formals
-        _decoder = decoder ?? decodeJpeg,
-        _updateRetryEvery = updateRetryEvery ?? Duration(seconds: kLink.updateRetryEverySec),
-        _handshakeTimeout = handshakeTimeout ?? Duration(seconds: kLink.handshakeTimeoutSec) {
+    DeviceBook? devices,
+    this.clipboard = const SystemClipboardIO(),
+    this.saver = const GalleryScreenshotSaver(),
+    Duration? clipPoll,
+    DateTime Function()? now,
+  }) : devices = devices ?? DeviceBook(prefs),
+       _clipPoll = clipPoll ?? Duration(milliseconds: kLink.clipPollMs),
+       _now = now ?? DateTime.now,
+       _connector = connector, // ignore: prefer_initializing_formals
+       _decoder = decoder ?? decodeJpeg,
+       _updateRetryEvery =
+           updateRetryEvery ?? Duration(seconds: kLink.updateRetryEverySec),
+       _handshakeTimeout =
+           handshakeTimeout ?? Duration(seconds: kLink.handshakeTimeoutSec) {
     keys = RemoteKeys(
       sendIn: _sendIn,
       sendClip: (text) {
@@ -90,7 +105,8 @@ class ViewerController extends ChangeNotifier {
         ..sens = settings.sensitivity
         ..wheelK = settings.wheelK
         ..longMs = settings.longMs
-        ..invertScroll = settings.invertScroll,
+        ..invertScroll = settings.invertScroll
+        ..accel = settings.acceleration,
       emit: _onGesture,
       base: () => pictureBox(),
       viewport: () => viewportBox(),
@@ -103,6 +119,11 @@ class ViewerController extends ChangeNotifier {
   final IdentityStore identities;
   final SharedPreferences prefs;
   final bool allowInsecure;
+  final DeviceBook devices;
+  final ClipboardIO clipboard;
+  final ScreenshotSaver saver;
+  final Duration _clipPoll;
+  final DateTime Function() _now;
   final Connector? _connector;
   final FrameDecoder _decoder;
   final Duration _updateRetryEvery, _handshakeTimeout;
@@ -124,7 +145,8 @@ class ViewerController extends ChangeNotifier {
   ui.Image? frame;
   int frameCount = 0;
   Timer? _downTimer;
-  final Map<int, DateTime> _endedAt = {}; // peers we said bye to: the relay echoes that bye to us too
+  final Map<int, DateTime> _endedAt =
+      {}; // peers we said bye to: the relay echoes that bye to us too
   Map<String, Object?>? _lastMM;
   String _serverInUse = '';
 
@@ -171,14 +193,24 @@ class ViewerController extends ChangeNotifier {
       ..sens = settings.sensitivity
       ..wheelK = settings.wheelK
       ..longMs = settings.longMs
-      ..invertScroll = settings.invertScroll;
+      ..invertScroll = settings.invertScroll
+      ..accel = settings.acceleration;
+    if (settings.clipboardSync && !_clipWas)
+      { unawaited(
+        _clipBaseline(),
+      ); } // switched on now: what is on the clipboard now is not sent
+    _clipWas = settings.clipboardSync;
+    _updateClipTimer();
     if (sess != null && _qualityKey() != _sentQuality) {
       // only a change of the picture numbers is worth telling the PC (not haptics, pointer speed ...)
       _sendCfg(inBackground ? kLink.backgroundFps : null);
       if (!inBackground) _send({'t': 'ctrl', 'to': sess!.id, 'op': 'refresh'});
     }
     // a new relay address applies when nothing is open
-    if (settings.server != _serverInUse && sess == null && pending == null && _started) {
+    if (settings.server != _serverInUse &&
+        sess == null &&
+        pending == null &&
+        _started) {
       final old = _link;
       _link = null;
       unawaited(old?.close());
@@ -194,6 +226,7 @@ class ViewerController extends ChangeNotifier {
     pending?.timer?.cancel();
     _downTimer?.cancel();
     _moveTimer?.cancel();
+    _clipTimer?.cancel();
     unawaited(_link?.close());
     frame?.dispose();
     frame = null;
@@ -227,24 +260,37 @@ class ViewerController extends ChangeNotifier {
         _onAccept(m);
       case 'reject':
         final p = pending;
-        if (p != null && m['from'] == p.to && !_retryUpdating(p, m['reason'] as String?)) {
+        if (p != null &&
+            m['from'] == p.to &&
+            !_retryUpdating(p, m['reason'] as String?)) {
           _failPending(t(rejectKey(m['reason'] as String?)), notifyPeer: false);
         }
       case 'bye':
         _onBye(m);
       case 'aq':
-        if (sess != null && m['from'] == sess!.id) _notice(Notice(t(m['on'] == true ? 'aq_on' : 'aq_off')));
+        if (sess != null && m['from'] == sess!.id) {
+          sess!.aqOn = m['on'] == true;
+          _notice(Notice(t(m['on'] == true ? 'aq_on' : 'aq_off')));
+          notifyListeners();
+        }
+      case 'clip':
+        unawaited(_onClip(m));
       case 'desk':
         _onDesk(m);
       case 'file':
         final s = sess;
         if (m['op'] == 'offer' && s != null && m['from'] == s.id) {
           final tid = m['tid'];
-          _send({'t': 'file', 'to': s.id, 'op': 'cancel', 'tid': tid is num ? tid.toInt() & 0xffffffff : 0});
+          _send({
+            't': 'file',
+            'to': s.id,
+            'op': 'cancel',
+            'tid': tid is num ? tid.toInt() & 0xffffffff : 0,
+          });
           _notice(Notice(t('file_declined')));
         }
       default:
-        break; // hello / roster / cursors / audio / chat / ctrl: nothing to do in phase 1
+        break; // hello / roster / cursors / audio / chat / ctrl: nothing to do
     }
   }
 
@@ -263,7 +309,12 @@ class ViewerController extends ChangeNotifier {
 
   void _onRegistered(Map<String, dynamic> m) {
     _link?.registered();
-    final live = m['sessions'] is List ? (m['sessions'] as List).whereType<num>().map((e) => e.toInt()).toList() : <int>[];
+    final live = m['sessions'] is List
+        ? (m['sessions'] as List)
+              .whereType<num>()
+              .map((e) => e.toInt())
+              .toList()
+        : <int>[];
     final s = sess;
     if (s != null) {
       if (!live.contains(s.id)) {
@@ -277,8 +328,12 @@ class ViewerController extends ChangeNotifier {
   }
 
   void _onClosed() {
-    if (pending != null) _failPending(t('err_not_connected')); // a half-done handshake dies with the socket
-    if (sess != null) _onLinkDown(); // an accepted session is kept by the relay for ~2 minutes
+    if (pending != null)
+      { _failPending(
+        t('err_not_connected'),
+      ); } // a half-done handshake dies with the socket
+    if (sess != null)
+      { _onLinkDown(); } // an accepted session is kept by the relay for ~2 minutes
   }
 
   void _onServerError(Map<String, dynamic> m) {
@@ -305,7 +360,8 @@ class ViewerController extends ChangeNotifier {
   void connect(String idText, String pwRaw) {
     _setError('');
     final digits = idText.replaceAll(RegExp(r'\s+'), '');
-    if (!RegExp(r'^\d{9}$').hasMatch(digits)) return _setError(t('err_invalid_id'));
+    if (!RegExp(r'^\d{9}$').hasMatch(digits))
+      { return _setError(t('err_invalid_id')); }
     final id = int.parse(digits);
     final pw = normPw(pwRaw);
     if (pw.isEmpty) return _setError(t('err_no_password'));
@@ -324,8 +380,17 @@ class ViewerController extends ChangeNotifier {
     }
   }
 
+  /// One tap on a device of the list: connects with its saved password. False when none is saved (the page then asks).
+  Future<bool> connectSaved(String id) async {
+    final pw = await identities.passwordFor(id);
+    if (pw == null) return false;
+    connect(id, pw);
+    return true;
+  }
+
   bool _retryUpdating(Pending p, String? reason) {
-    if (!shouldRetryUpdate(reason, p.updTries, kLink.updateRetries)) return false;
+    if (!shouldRetryUpdate(reason, p.updTries, kLink.updateRetries))
+      { return false; }
     p.updTries++;
     p.timer?.cancel();
     p.nonce = null;
@@ -364,14 +429,31 @@ class ViewerController extends ChangeNotifier {
     return true;
   }
 
-  /// Forget the saved device and its password.
+  /// Forget the saved passwords (of every device in the list and the last one typed); the list itself stays.
   Future<void> forgetSaved() async {
-    await identities.forgetPassword();
+    for (final id in {
+      ...devices.ids,
+      if (settings.lastDeviceId.isNotEmpty) settings.lastDeviceId,
+    }) {
+      await identities.forgetPassword(id);
+    }
     settings.update((s) => s.lastDeviceId = '');
   }
 
+  /// Forget one device: its password and its place in the list.
+  Future<void> forgetDevice(String id) async {
+    await identities.forgetPassword(id);
+    devices.remove(id);
+    if (settings.lastDeviceId == id)
+      { settings.update((s) => s.lastDeviceId = ''); }
+  }
+
   @visibleForTesting
-  void debugEnterSession(AcceptInfo info, {int id = 555000111, ui.Image? picture}) {
+  void debugEnterSession(
+    AcceptInfo info, {
+    int id = 555000111,
+    ui.Image? picture,
+  }) {
     sess = Session(id, info);
     frame = picture;
     gestures.setMode(settings.touchMode);
@@ -383,7 +465,11 @@ class ViewerController extends ChangeNotifier {
 
   Future<void> _onChallenge(Map<String, dynamic> m) async {
     final p = pending;
-    if (p == null || m['from'] != p.to || p.nonce != null || m['nonce'] is! String) return;
+    if (p == null ||
+        m['from'] != p.to ||
+        p.nonce != null ||
+        m['nonce'] is! String)
+      { return; }
     p.nonce = m['nonce'] as String;
     try {
       final mac = hmacHex(p.pw!, p.nonce!);
@@ -404,8 +490,16 @@ class ViewerController extends ChangeNotifier {
     pending = null;
     connectingLabel = '';
     // caps: fa = we acknowledge pictures (flow control), aq = we understand the automatic quality drop. No h264 / voice / files yet.
-    _send({'t': 'hello', 'to': p.to, 'name': t('device_name'), 'caps': {'fa': true, 'aq': true}});
-    _startSession(p.to, parseAccept(m), resumed: false);
+    // `aq` only if the person wants the PC to lower the quality by itself on a slow line (Settings); it is told once, here
+    _send({
+      't': 'hello',
+      'to': p.to,
+      'name': t('device_name'),
+      'caps': {'fa': true, 'aq': settings.autoQuality},
+    });
+    final info = parseAccept(m);
+    devices.touch(p.to.toString(), info.name);
+    _startSession(p.to, info, resumed: false);
   }
 
   void _onBye(Map<String, dynamic> m) {
@@ -413,7 +507,10 @@ class ViewerController extends ChangeNotifier {
     if (p != null && m['from'] == p.to) {
       // the relay sends our own bye back to us as well: do not let it kill a connection we started right after ending
       final ended = _endedAt[p.to];
-      if (m['reason'] == 'closed' && ended != null && DateTime.now().difference(ended) < const Duration(seconds: 3)) return;
+      if (m['reason'] == 'closed' &&
+          ended != null &&
+          DateTime.now().difference(ended) < const Duration(seconds: 3))
+        { return; }
       _failPending(t('err_rejected'), notifyPeer: false);
       return;
     }
@@ -421,7 +518,13 @@ class ViewerController extends ChangeNotifier {
     if (s != null && m['from'] == s.id) {
       final r = m['reason'];
       _endSession(
-        r == 'restarted' ? t('ended_restarted') : r == 'replaced' ? t('ended_replaced') : r == 'timeout' ? t('ended_timeout') : t('ended_peer'),
+        r == 'restarted'
+            ? t('ended_restarted')
+            : r == 'replaced'
+            ? t('ended_replaced')
+            : r == 'timeout'
+            ? t('ended_timeout')
+            : t('ended_peer'),
         notify: false,
       );
     }
@@ -443,6 +546,10 @@ class ViewerController extends ChangeNotifier {
     gestures.setMode(settings.touchMode); // also lets go of anything held
     gestures.setCursor(0.5, 0.5);
     gestures.resetView();
+    _fitPending = settings.fit == 'original';
+    _clipWas = settings.clipboardSync;
+    unawaited(_clipBaseline()); // what is on the phone clipboard when the session opens is not sent (only what is copied after)
+    _updateClipTimer();
     if (!resumed) _notice(Notice(info.name.isNotEmpty ? info.name : fmtId(id)));
     _sendCfg();
     _send({'t': 'ctrl', 'to': id, 'op': 'refresh'});
@@ -456,17 +563,19 @@ class ViewerController extends ChangeNotifier {
   void _saveSess() {
     final s = sess;
     if (s == null) return;
-    unawaited(prefs.setString(
-      'sess',
-      jsonEncode({
-        'id': s.id,
-        'control': s.info.control,
-        'files': s.info.files,
-        'name': s.info.name,
-        'monitor': s.info.monitor,
-        'screens': s.info.screens.map((e) => e.toJson()).toList(),
-      }),
-    ));
+    unawaited(
+      prefs.setString(
+        'sess',
+        jsonEncode({
+          'id': s.id,
+          'control': s.info.control,
+          'files': s.info.files,
+          'name': s.info.name,
+          'monitor': s.info.monitor,
+          'screens': s.info.screens.map((e) => e.toJson()).toList(),
+        }),
+      ),
+    );
   }
 
   // The OS may have killed the app while it was in the background: the relay still has the session.
@@ -494,7 +603,8 @@ class ViewerController extends ChangeNotifier {
   }
 
   /// The person ends it ([notify]: tell the other PC) or the other side did.
-  void endSession({bool notify = true}) => _endSession('', notify: notify, byMe: true);
+  void endSession({bool notify = true}) =>
+      _endSession('', notify: notify, byMe: true);
 
   void _endSession(String msg, {bool notify = true, bool byMe = false}) {
     final s = sess;
@@ -513,6 +623,7 @@ class ViewerController extends ChangeNotifier {
     _moveTimer?.cancel();
     _pendingMove = null;
     _pendingWheel = null;
+    _updateClipTimer();
     unawaited(prefs.remove('sess'));
     frame?.dispose();
     frame = null;
@@ -535,9 +646,17 @@ class ViewerController extends ChangeNotifier {
     if (s == null) return;
     final q = settings.qualityNumbers;
     _sentQuality = _qualityKey();
-    // no `monitor` field on purpose: the host keeps ONE capture monitor shared by every viewer (last writer wins),
-    // and the phone has no monitor picker, so it must never move it
-    _send({'t': 'ctrl', 'to': s.id, 'op': 'cfg', 'fps': fps ?? q.fps, 'quality': q.quality, 'scale': q.scale});
+    // `monitor` only after the person picked a screen: the host keeps ONE capture monitor shared by every viewer
+    // (last writer wins), so a phone that never chose one must not move it
+    _send({
+      't': 'ctrl',
+      'to': s.id,
+      'op': 'cfg',
+      if (s.monitor != null) 'monitor': s.monitor,
+      'fps': fps ?? q.fps,
+      'quality': q.quality,
+      'scale': q.scale,
+    });
   }
 
   void refresh() {
@@ -549,15 +668,20 @@ class ViewerController extends ChangeNotifier {
   void _onLinkDown() {
     if (linkDown || sess == null) return;
     linkDown = true;
+    _updateClipTimer();
     notifyListeners();
     _downTimer?.cancel();
-    _downTimer = Timer(Duration(seconds: kLink.linkLostEndsAfterSec), () => _endSession(t('err_conn_lost'), notify: false));
+    _downTimer = Timer(
+      Duration(seconds: kLink.linkLostEndsAfterSec),
+      () => _endSession(t('err_conn_lost'), notify: false),
+    );
   }
 
   void _onLinkRestored() {
     _downTimer?.cancel();
     if (!linkDown) return;
     linkDown = false;
+    _updateClipTimer();
     notifyListeners();
     _notice(Notice(t('link_back')));
     if (!inBackground) {
@@ -581,20 +705,54 @@ class ViewerController extends ChangeNotifier {
     }
   }
 
-  // The host is on its lock screen / UAC prompt. This client never holds the secure-desktop grant, so it receives no
-  // pixels of it: say so instead of leaving a frozen picture.
+  // The host's input desktop changed, a secure-desktop grant came or went, or a Ctrl+Alt+Del request finished.
   void _onDesk(Map<String, dynamic> m) {
     final s = sess;
     if (s == null || m['from'] != s.id) return;
     final st = '${m['state']}';
-    if (st == 'secure' || st == 'protected') {
-      s.protectedDesk = true;
-    } else if (st == 'user' || st == 'helper_down') {
-      s.protectedDesk = false;
-    } else {
-      return;
+    switch (st) {
+      case 'sas_ok':
+        _notice(Notice(t('sas_done')));
+        return;
+      case 'sas_fail':
+        final k = 'sas_fail_${m['code']}';
+        _notice(
+          Notice(
+            t(kAr.containsKey(k) ? k : 'sas_unavailable'),
+            error: true,
+            seconds: 5,
+          ),
+        );
+        return;
+      case 'sas_unavailable':
+        _notice(Notice(t('sas_unavailable'), error: true, seconds: 5));
+        return;
+      case 'secure_granted':
+        s.secure = s.info.control;
+        _notice(Notice(t('secure_granted_viewer'), seconds: 5));
+        notifyListeners();
+        return;
+      case 'secure_denied':
+        _notice(Notice(t('secure_denied_viewer'), error: true, seconds: 5));
+        return;
+      case 'helper_down':
+        s.secure = false;
+        s.protectedDesk = false;
+        _notice(Notice(t('secure_down_viewer'), error: true, seconds: 5));
+        notifyListeners();
+        refresh();
+        return;
+      case 'secure':
+        s.protectedDesk = !s.secure; // with the grant the PC sends its secure desktop and it is shown like any other
+      case 'protected':
+        s.protectedDesk = true;
+      case 'user':
+        s.protectedDesk = false;
+      default:
+        return;
     }
     notifyListeners();
+    refresh(); // a fresh picture of the new desktop
   }
 
   /// The app left / came back to the front.
@@ -604,7 +762,9 @@ class ViewerController extends ChangeNotifier {
     final s = sess;
     if (bg) {
       if (s != null) {
-        _releaseAll(sendRelease: true); // nothing may stay pressed on the host while the phone is away
+        _releaseAll(
+          sendRelease: true,
+        ); // nothing may stay pressed on the host while the phone is away
         _sendCfg(kLink.backgroundFps); // and nobody needs a full frame rate
         s.latest = null;
       }
@@ -616,6 +776,7 @@ class ViewerController extends ChangeNotifier {
         _link?.probe();
       }
     }
+    _updateClipTimer();
     notifyListeners();
   }
 
@@ -695,11 +856,13 @@ class ViewerController extends ChangeNotifier {
     }
   }
 
-  void _schedule() => _moveTimer ??= Timer(const Duration(milliseconds: 16), _flushMotion);
+  void _schedule() =>
+      _moveTimer ??= Timer(const Duration(milliseconds: 16), _flushMotion);
 
   /// events out of the gesture engine (also public so a test or the UI can feed it)
   final _gestureListeners = <void Function(GestureEvent)>[];
-  void listenGestures(void Function(GestureEvent) f) => _gestureListeners.add(f);
+  void listenGestures(void Function(GestureEvent) f) =>
+      _gestureListeners.add(f);
 
   void _onGesture(GestureEvent e) {
     for (final f in _gestureListeners) {
@@ -740,7 +903,8 @@ class ViewerController extends ChangeNotifier {
     gestures.cancel(); // emits Release while the session still exists
     keys.releaseAll();
     final s = sess;
-    if (sendRelease && s != null) _send({'t': 'ctrl', 'to': s.id, 'op': 'release'});
+    if (sendRelease && s != null)
+      { _send({'t': 'ctrl', 'to': s.id, 'op': 'release'}); }
   }
 
   /// The "language" button: the host presses its keyboard-language switch.
@@ -752,15 +916,217 @@ class ViewerController extends ChangeNotifier {
   void setTouchMode(TouchMode m) {
     settings.update((s) => s.directTouch = m == TouchMode.direct);
     gestures.setMode(m);
-    _notice(Notice(t(m == TouchMode.direct ? 'mode_direct_on' : 'mode_trackpad_on')));
+    _notice(
+      Notice(t(m == TouchMode.direct ? 'mode_direct_on' : 'mode_trackpad_on')),
+    );
     notifyListeners();
   }
 
   /// Quality button: speed -> balanced -> (custom, if it is what the person chose in Settings) -> speed
   void cycleQuality() {
     settings.update((s) {
-      s.quality = switch (s.quality) { 'speed' => 'balanced', 'balanced' => 'speed', _ => 'speed' };
+      s.quality = switch (s.quality) {
+        'speed' => 'balanced',
+        'balanced' => 'speed',
+        _ => 'speed',
+      };
     });
     // _onSettings sends cfg + refresh
+  }
+
+  void setQuality(String q) {
+    if (q != 'speed' && q != 'balanced' && q != 'custom') return;
+    settings.update((s) => s.quality = q);
+  }
+
+  // ---------------------------------------------------------------- screens (monitors)
+  /// The screen of the other PC that is shown (the person's choice, else the PC's own).
+  int get monitor => sess?.monitor ?? sess?.info.monitor ?? 0;
+
+  void switchMonitor(int index) {
+    final s = sess;
+    if (s == null || !s.info.screens.any((e) => e.index == index)) return;
+    if (index == monitor && s.monitor != null) return;
+    s.monitor = index;
+    gestures.setCursor(0.5, 0.5);
+    gestures.resetView();
+    _sendCfg(inBackground ? kLink.backgroundFps : null);
+    refresh();
+    _notice(
+      Notice(
+        t('screen_switched', {
+          'n': '${s.info.screens.indexWhere((e) => e.index == index) + 1}',
+        }),
+      ),
+    );
+    notifyListeners();
+  }
+
+  // ---------------------------------------------------------------- fit / original size
+  /// The shown picture is zoomed in on the phone (anything but "fit").
+  bool get zoomedIn => gestures.view.scale > 1.001;
+
+  /// 1 pixel of the other screen = 1 logical pixel of the phone, centred on the pointer; or back to fit-to-screen.
+  void toggleOriginalSize() {
+    if (zoomedIn) {
+      gestures.resetView();
+      settings.update((s) => s.fit = 'fit');
+    } else {
+      settings.update((s) => s.fit = 'original');
+      _applyOriginal();
+    }
+  }
+
+  bool _fitPending = false;
+
+  /// The screen widget calls this after it has measured the picture: a session that starts in "original size" is zoomed once.
+  void applyPendingFit() {
+    if (!_fitPending || sess == null || frame == null) return;
+    _fitPending = false;
+    _applyOriginal();
+  }
+
+  void _applyOriginal() {
+    final s = sess;
+    if (s == null) return;
+    final base = pictureBox(), vp = viewportBox();
+    final scr = s.info.screens.where((e) => e.index == monitor).firstOrNull;
+    if (scr == null || scr.width <= 0 || base.width <= 0) return;
+    final k =
+        scr.width / base.width; // clamped by the engine to its zoom limits
+    final cur = gestures.cursor;
+    gestures.setView(
+      k,
+      vp.center.dx - cur.x * base.width * k - base.left,
+      vp.center.dy - cur.y * base.height * k - base.top,
+    );
+  }
+
+  // ---------------------------------------------------------------- Ctrl+Alt+Del
+  /// True when it was sent. Needs the grant the person at the PC gave (see `secure_granted`).
+  bool sendCtrlAltDel() {
+    final s = sess;
+    if (s == null || !s.info.control) return false;
+    if (!s.secure) {
+      _notice(Notice(t('sas_need_grant'), error: true, seconds: 6));
+      return false;
+    }
+    _send({'t': 'ctrl', 'to': s.id, 'op': 'sas'});
+    _notice(Notice(t('sas_requested')));
+    return true;
+  }
+
+  // ---------------------------------------------------------------- screenshot (of the other screen, into the phone's pictures)
+  Future<bool> takeScreenshot() async {
+    final img = frame;
+    if (img == null || sess == null) {
+      _notice(Notice(t('shot_none'), error: true));
+      return false;
+    }
+    bool ok;
+    try {
+      final data = await img.toByteData(format: ui.ImageByteFormat.png);
+      if (data == null) throw StateError('no data');
+      final d = _now();
+      String two(int n) => n.toString().padLeft(2, '0');
+      final name =
+          'zakilink-${d.year}${two(d.month)}${two(d.day)}-${two(d.hour)}${two(d.minute)}${two(d.second)}';
+      ok = await saver.savePng(
+        data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes),
+        name,
+      );
+    } catch (_) {
+      ok = false;
+    }
+    _notice(
+      Notice(
+        t(ok ? 'shot_saved' : 'shot_failed'),
+        error: !ok,
+        seconds: ok ? 3 : 5,
+      ),
+    );
+    return ok;
+  }
+
+  // ---------------------------------------------------------------- clipboard (text, both ways)
+  Timer? _clipTimer;
+  String _clipLast = '';
+  bool _clipWas = false, _clipBusy = false;
+
+  void setClipboardSync(bool on) {
+    settings.update((s) => s.clipboardSync = on);
+    _notice(Notice(t(on ? 'clip_sync_on' : 'clip_sync_off')));
+  }
+
+  Future<void> _clipBaseline() async {
+    _clipLast = (await clipboard.readText()) ?? '';
+  }
+
+  bool get _clipWanted =>
+      sess != null &&
+      canControl &&
+      settings.clipboardSync &&
+      !inBackground &&
+      !linkDown &&
+      !_disposed;
+
+  void _updateClipTimer() {
+    if (_clipWanted) {
+      _clipTimer ??= Timer.periodic(_clipPoll, (_) => unawaited(_clipTick()));
+    } else {
+      _clipTimer?.cancel();
+      _clipTimer = null;
+    }
+  }
+
+  /// Phone -> PC: whatever the person copied on the phone since the last look.
+  Future<void> _clipTick() async {
+    if (_clipBusy || !_clipWanted) return;
+    _clipBusy = true;
+    try {
+      final s = sess;
+      final text = await clipboard.readText();
+      if (s == null ||
+          sess != s ||
+          !_clipWanted ||
+          text == null ||
+          text.isEmpty ||
+          text == _clipLast)
+        { return; }
+      _clipLast = text;
+      if (text.length > kLink.clipMaxChars) {
+        _notice(Notice(t('clip_too_long'), error: true));
+        return;
+      }
+      if (_lastMM != null)
+        { _sendIn({
+          'k': 'mm',
+          ..._lastMM!,
+        }); } // the PC takes a clipboard only from the viewer that drives it
+      _send({'t': 'clip', 'to': s.id, 'text': text});
+      _notice(Notice(t('clip_out'), seconds: 2));
+    } finally {
+      _clipBusy = false;
+    }
+  }
+
+  /// PC -> phone.
+  Future<void> _onClip(Map<String, dynamic> m) async {
+    final s = sess;
+    final text = m['text'];
+    if (s == null ||
+        m['from'] != s.id ||
+        !settings.clipboardSync ||
+        text is! String ||
+        text.isEmpty ||
+        text.length > kLink.clipMaxChars)
+      { return; }
+    _clipLast = text; // it came from the PC: never send it straight back
+    try {
+      await clipboard.writeText(text);
+      _notice(Notice(t('clip_in'), seconds: 2));
+    } catch (_) {
+      /* the phone refused: nothing to do */
+    }
   }
 }

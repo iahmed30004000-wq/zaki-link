@@ -16,7 +16,9 @@ class SettingsPage extends StatefulWidget {
 }
 
 class _SettingsPageState extends State<SettingsPage> {
-  late final TextEditingController _server = TextEditingController(text: widget.controller.settings.server);
+  late final TextEditingController _server = TextEditingController(
+    text: widget.controller.settings.server,
+  );
   String? _serverErr;
 
   ViewerController get c => widget.controller;
@@ -39,7 +41,9 @@ class _SettingsPageState extends State<SettingsPage> {
     s.update((x) => x.server = n);
   }
 
-  void _toast(String key) => ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(t(key))));
+  void _toast(String key) =>
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(t(key))));
 
   Future<bool> _confirm(String key) async =>
       await showDialog<bool>(
@@ -47,8 +51,14 @@ class _SettingsPageState extends State<SettingsPage> {
         builder: (ctx) => AlertDialog(
           content: Text(t(key)),
           actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text(t('no'))),
-            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: Text(t('yes'))),
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: Text(t('no')),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: Text(t('yes')),
+            ),
           ],
         ),
       ) ??
@@ -63,124 +73,316 @@ class _SettingsPageState extends State<SettingsPage> {
         body: Center(
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 560),
-            child: ListView(padding: const EdgeInsets.fromLTRB(16, 8, 16, 32), children: [
-              _Section(t('s_server')),
-              TextField(
-                key: const ValueKey('s-server'),
-                controller: _server,
-                keyboardType: TextInputType.url,
-                textDirection: TextDirection.ltr,
-                autocorrect: false,
-                decoration: InputDecoration(
-                  labelText: t('s_server_addr'),
-                  helperText: _serverErr == null ? '${t('s_server_hint')}\n${t('s_server_apply')}' : null,
-                  helperMaxLines: 3,
-                  errorText: _serverErr,
-                  border: const OutlineInputBorder(),
+            child: ListView(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
+              children: [
+                _Section(t('s_server')),
+                TextField(
+                  key: const ValueKey('s-server'),
+                  controller: _server,
+                  keyboardType: TextInputType.url,
+                  textDirection: TextDirection.ltr,
+                  autocorrect: false,
+                  decoration: InputDecoration(
+                    labelText: t('s_server_addr'),
+                    helperText: _serverErr == null
+                        ? '${t('s_server_hint')}\n${t('s_server_apply')}'
+                        : null,
+                    helperMaxLines: 3,
+                    errorText: _serverErr,
+                    border: const OutlineInputBorder(),
+                  ),
+                  onSubmitted: (_) => _saveServer(),
+                  onTapOutside: (_) => _saveServer(),
                 ),
-                onSubmitted: (_) => _saveServer(),
-                onTapOutside: (_) => _saveServer(),
-              ),
-              _Section(t('s_picture')),
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: 4),
-                child: SegmentedButton<String>(
-                  key: const ValueKey('s-quality'),
-                  segments: [
-                    ButtonSegment(value: 'speed', label: Text(t('q_speed'))),
-                    ButtonSegment(value: 'balanced', label: Text(t('q_balanced'))),
-                    ButtonSegment(value: 'custom', label: Text(t('q_custom'))),
-                  ],
-                  selected: {s.quality},
-                  onSelectionChanged: (v) => s.update((x) => x.quality = v.first),
-                ),
-              ),
-              if (s.quality == 'custom') ...[
-                _Slider(
-                  keyName: 's-fps', label: t('s_fps'), unit: t('s_unit_fps'), value: s.customFps.toDouble(), min: kMinFps.toDouble(), max: kMaxFps.toDouble(),
-                  divisions: kMaxFps - kMinFps, text: '${s.customFps}', onChanged: (v) => s.update((x) => x.customFps = v.round()),
-                ),
-                _Slider(
-                  keyName: 's-jpeg', label: t('s_jpeg'), value: s.customJpeg.toDouble(), min: kMinJpegQuality.toDouble(), max: kMaxJpegQuality.toDouble(),
-                  divisions: (kMaxJpegQuality - kMinJpegQuality) ~/ 5, text: '${s.customJpeg}%', onChanged: (v) => s.update((x) => x.customJpeg = v.round()),
-                ),
-                _Slider(
-                  keyName: 's-scale', label: t('s_scale'), value: s.customScale, min: kMinScale, max: kMaxScale, divisions: 15,
-                  text: '${(s.customScale * 100).round()}%', onChanged: (v) => s.update((x) => x.customScale = (v * 20).round() / 20),
-                ),
-              ] else
+                _Section(t('s_picture')),
                 Padding(
-                  padding: const EdgeInsets.only(bottom: 6),
-                  child: Text(
-                    '${s.qualityNumbers.fps} ${t('s_unit_fps')} · ${s.qualityNumbers.quality}% · ${(s.qualityNumbers.scale * 100).round()}%',
-                    key: const ValueKey('quality-numbers'),
-                    style: const TextStyle(color: kMutedColor, fontSize: 13),
+                  padding: const EdgeInsets.symmetric(vertical: 4),
+                  child: SegmentedButton<String>(
+                    key: const ValueKey('s-quality'),
+                    segments: [
+                      ButtonSegment(value: 'speed', label: Text(t('q_speed'))),
+                      ButtonSegment(
+                        value: 'balanced',
+                        label: Text(t('q_balanced')),
+                      ),
+                      ButtonSegment(
+                        value: 'custom',
+                        label: Text(t('q_custom')),
+                      ),
+                    ],
+                    selected: {s.quality},
+                    onSelectionChanged: (v) =>
+                        s.update((x) => x.quality = v.first),
                   ),
                 ),
-              _Section(t('s_touch')),
-              SwitchListTile(
-                key: const ValueKey('s-direct'), title: Text(t('s_direct')), subtitle: Text(t('s_direct_hint')),
-                value: s.directTouch, onChanged: (v) => s.update((x) => x.directTouch = v),
-              ),
-              _Slider(
-                keyName: 's-sens', label: t('s_sens'), value: s.sensitivity, min: kMinSensitivity, max: kMaxSensitivity, divisions: 14,
-                text: s.sensitivity.toStringAsFixed(1), onChanged: (v) => s.update((x) => x.sensitivity = (v * 10).round() / 10),
-              ),
-              _Slider(
-                keyName: 's-wheel', label: t('s_wheel'), value: s.wheelK, min: kMinWheelK, max: kMaxWheelK, divisions: 14,
-                text: s.wheelK.toStringAsFixed(1), onChanged: (v) => s.update((x) => x.wheelK = (v * 2).round() / 2),
-              ),
-              SwitchListTile(key: const ValueKey('s-invert'), title: Text(t('s_invert')), value: s.invertScroll, onChanged: (v) => s.update((x) => x.invertScroll = v)),
-              _Slider(
-                keyName: 's-long', label: t('s_long'), unit: t('s_unit_ms'), value: s.longMs.toDouble(), min: kMinLongMs.toDouble(), max: kMaxLongMs.toDouble(),
-                divisions: (kMaxLongMs - kMinLongMs) ~/ 50, text: '${s.longMs}', onChanged: (v) => s.update((x) => x.longMs = v.round()),
-              ),
-              SwitchListTile(key: const ValueKey('s-pointer'), title: Text(t('s_pointer')), value: s.showPointer, onChanged: (v) => s.update((x) => x.showPointer = v)),
-              SwitchListTile(key: const ValueKey('s-haptics'), title: Text(t('s_haptics')), value: s.haptics, onChanged: (v) => s.update((x) => x.haptics = v)),
-              _Section(t('s_device')),
-              SwitchListTile(key: const ValueKey('s-awake'), title: Text(t('s_keep_awake')), value: s.keepAwake, onChanged: (v) => s.update((x) => x.keepAwake = v)),
-              SwitchListTile(key: const ValueKey('s-resume'), title: Text(t('s_resume')), value: s.resumeSession, onChanged: (v) => s.update((x) => x.resumeSession = v)),
-              SwitchListTile(
-                key: const ValueKey('s-remember'), title: Text(t('s_remember')), subtitle: Text(t('s_remember_hint')),
-                value: s.rememberPassword,
-                onChanged: (v) {
-                  s.update((x) => x.rememberPassword = v);
-                  if (!v) c.forgetSaved();
-                },
-              ),
-              ListTile(
-                key: const ValueKey('s-forget'), leading: const Icon(Icons.delete_outline), title: Text(t('s_forget')),
-                onTap: () async {
-                  await c.forgetSaved();
-                  if (mounted) _toast('s_forgot');
-                },
-              ),
-              _Section(t('s_identity')),
-              ListTile(
-                title: Text(fmtId(c.me.id), key: const ValueKey('s-my-id'), textDirection: TextDirection.ltr, style: const TextStyle(fontSize: 20, letterSpacing: 2)),
-                subtitle: Text(t('s_identity_hint')),
-              ),
-              ListTile(
-                key: const ValueKey('s-new-id'), leading: const Icon(Icons.refresh), title: Text(t('s_new_identity')),
-                enabled: c.sess == null && !c.connecting,
-                onTap: () async {
-                  if (await _confirm('s_identity_hint') && await c.renewIdentity() && mounted) _toast('s_identity_done');
-                },
-              ),
-              const Divider(height: 28),
-              OutlinedButton.icon(
-                key: const ValueKey('s-reset'), icon: const Icon(Icons.restore), label: Text(t('reset_defaults')),
-                onPressed: () async {
-                  if (await _confirm('reset_confirm')) {
-                    s.resetToDefaults();
-                    _server.text = s.server;
-                    if (mounted) _toast('reset_done');
-                  }
-                },
-              ),
-              _Section(t('s_about')),
-              ListTile(title: Text('${t('app_name')} · ${t('s_version')} $kAppVersion', textDirection: TextDirection.ltr)),
-            ]),
+                if (s.quality == 'custom') ...[
+                  _Slider(
+                    keyName: 's-fps',
+                    label: t('s_fps'),
+                    unit: t('s_unit_fps'),
+                    value: s.customFps.toDouble(),
+                    min: kMinFps.toDouble(),
+                    max: kMaxFps.toDouble(),
+                    divisions: kMaxFps - kMinFps,
+                    text: '${s.customFps}',
+                    onChanged: (v) => s.update((x) => x.customFps = v.round()),
+                  ),
+                  _Slider(
+                    keyName: 's-jpeg',
+                    label: t('s_jpeg'),
+                    value: s.customJpeg.toDouble(),
+                    min: kMinJpegQuality.toDouble(),
+                    max: kMaxJpegQuality.toDouble(),
+                    divisions: (kMaxJpegQuality - kMinJpegQuality) ~/ 5,
+                    text: '${s.customJpeg}%',
+                    onChanged: (v) => s.update((x) => x.customJpeg = v.round()),
+                  ),
+                  _Slider(
+                    keyName: 's-scale',
+                    label: t('s_scale'),
+                    value: s.customScale,
+                    min: kMinScale,
+                    max: kMaxScale,
+                    divisions: 15,
+                    text: '${(s.customScale * 100).round()}%',
+                    onChanged: (v) =>
+                        s.update((x) => x.customScale = (v * 20).round() / 20),
+                  ),
+                ] else
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 6),
+                    child: Text(
+                      '${s.qualityNumbers.fps} ${t('s_unit_fps')} · ${s.qualityNumbers.quality}% · ${(s.qualityNumbers.scale * 100).round()}%',
+                      key: const ValueKey('quality-numbers'),
+                      style: const TextStyle(color: kMutedColor, fontSize: 13),
+                    ),
+                  ),
+                SwitchListTile(
+                  key: const ValueKey('s-auto-quality'),
+                  title: Text(t('s_auto_quality')),
+                  subtitle: Text(t('s_auto_quality_hint')),
+                  value: s.autoQuality,
+                  onChanged: (v) => s.update((x) => x.autoQuality = v),
+                ),
+                SwitchListTile(
+                  key: const ValueKey('s-fit-original'),
+                  title: Text(t('s_fit_original')),
+                  value: s.fit == 'original',
+                  onChanged: (v) =>
+                      s.update((x) => x.fit = v ? 'original' : 'fit'),
+                ),
+                _Row(
+                  t('s_orientation'),
+                  SegmentedButton<String>(
+                    key: const ValueKey('s-orientation'),
+                    segments: [
+                      ButtonSegment(value: 'auto', label: Text(t('rot_auto'))),
+                      ButtonSegment(
+                        value: 'landscape',
+                        label: Text(t('rot_landscape')),
+                      ),
+                      ButtonSegment(
+                        value: 'portrait',
+                        label: Text(t('rot_portrait')),
+                      ),
+                    ],
+                    selected: {s.orientation},
+                    onSelectionChanged: (v) =>
+                        s.update((x) => x.orientation = v.first),
+                  ),
+                ),
+                _Section(t('s_touch')),
+                SwitchListTile(
+                  key: const ValueKey('s-direct'),
+                  title: Text(t('s_direct')),
+                  subtitle: Text(t('s_direct_hint')),
+                  value: s.directTouch,
+                  onChanged: (v) => s.update((x) => x.directTouch = v),
+                ),
+                _Slider(
+                  keyName: 's-sens',
+                  label: t('s_sens'),
+                  value: s.sensitivity,
+                  min: kMinSensitivity,
+                  max: kMaxSensitivity,
+                  divisions: 14,
+                  text: s.sensitivity.toStringAsFixed(1),
+                  onChanged: (v) =>
+                      s.update((x) => x.sensitivity = (v * 10).round() / 10),
+                ),
+                _Slider(
+                  keyName: 's-wheel',
+                  label: t('s_wheel'),
+                  value: s.wheelK,
+                  min: kMinWheelK,
+                  max: kMaxWheelK,
+                  divisions: 14,
+                  text: s.wheelK.toStringAsFixed(1),
+                  onChanged: (v) =>
+                      s.update((x) => x.wheelK = (v * 2).round() / 2),
+                ),
+                _Slider(
+                  keyName: 's-accel',
+                  label: t('s_accel'),
+                  value: s.acceleration,
+                  min: kMinAccel,
+                  max: kMaxAccel,
+                  divisions: 20,
+                  text: s.acceleration == 0
+                      ? t('s_off')
+                      : s.acceleration.toStringAsFixed(1),
+                  onChanged: (v) =>
+                      s.update((x) => x.acceleration = (v * 10).round() / 10),
+                ),
+                Text(
+                  t('s_accel_hint'),
+                  style: const TextStyle(color: kMutedColor, fontSize: 12),
+                ),
+                SwitchListTile(
+                  key: const ValueKey('s-invert'),
+                  title: Text(t('s_invert')),
+                  value: s.invertScroll,
+                  onChanged: (v) => s.update((x) => x.invertScroll = v),
+                ),
+                _Slider(
+                  keyName: 's-long',
+                  label: t('s_long'),
+                  unit: t('s_unit_ms'),
+                  value: s.longMs.toDouble(),
+                  min: kMinLongMs.toDouble(),
+                  max: kMaxLongMs.toDouble(),
+                  divisions: (kMaxLongMs - kMinLongMs) ~/ 50,
+                  text: '${s.longMs}',
+                  onChanged: (v) => s.update((x) => x.longMs = v.round()),
+                ),
+                SwitchListTile(
+                  key: const ValueKey('s-pointer'),
+                  title: Text(t('s_pointer')),
+                  value: s.showPointer,
+                  onChanged: (v) => s.update((x) => x.showPointer = v),
+                ),
+                SwitchListTile(
+                  key: const ValueKey('s-haptics'),
+                  title: Text(t('s_haptics')),
+                  value: s.haptics,
+                  onChanged: (v) => s.update((x) => x.haptics = v),
+                ),
+                _Section(t('s_menu')),
+                _Row(
+                  t('s_menu_side'),
+                  SegmentedButton<String>(
+                    key: const ValueKey('s-menu-side'),
+                    segments: [
+                      ButtonSegment(
+                        value: 'left',
+                        label: Text(t('s_side_left')),
+                      ),
+                      ButtonSegment(
+                        value: 'right',
+                        label: Text(t('s_side_right')),
+                      ),
+                    ],
+                    selected: {s.menuSide},
+                    onSelectionChanged: (v) =>
+                        s.update((x) => x.menuSide = v.first),
+                  ),
+                ),
+                _Slider(
+                  keyName: 's-menu-anim',
+                  label: t('s_menu_speed'),
+                  unit: t('s_unit_ms'),
+                  value: s.menuAnimMs.toDouble(),
+                  min: kMinMenuAnimMs.toDouble(),
+                  max: kMaxMenuAnimMs.toDouble(),
+                  divisions: (kMaxMenuAnimMs - kMinMenuAnimMs) ~/ 40,
+                  text: '${s.menuAnimMs}',
+                  onChanged: (v) => s.update((x) => x.menuAnimMs = v.round()),
+                ),
+                _Section(t('s_clipboard')),
+                SwitchListTile(
+                  key: const ValueKey('s-clip-sync'),
+                  title: Text(t('s_clip_sync')),
+                  subtitle: Text(t('clip_sync_hint')),
+                  value: s.clipboardSync,
+                  onChanged: (v) => s.update((x) => x.clipboardSync = v),
+                ),
+                _Section(t('s_device')),
+                SwitchListTile(
+                  key: const ValueKey('s-awake'),
+                  title: Text(t('s_keep_awake')),
+                  value: s.keepAwake,
+                  onChanged: (v) => s.update((x) => x.keepAwake = v),
+                ),
+                SwitchListTile(
+                  key: const ValueKey('s-resume'),
+                  title: Text(t('s_resume')),
+                  value: s.resumeSession,
+                  onChanged: (v) => s.update((x) => x.resumeSession = v),
+                ),
+                SwitchListTile(
+                  key: const ValueKey('s-remember'),
+                  title: Text(t('s_remember')),
+                  subtitle: Text(t('s_remember_hint')),
+                  value: s.rememberPassword,
+                  onChanged: (v) {
+                    s.update((x) => x.rememberPassword = v);
+                    if (!v) c.forgetSaved();
+                  },
+                ),
+                ListTile(
+                  key: const ValueKey('s-forget'),
+                  leading: const Icon(Icons.delete_outline),
+                  title: Text(t('s_forget')),
+                  onTap: () async {
+                    await c.forgetSaved();
+                    if (mounted) _toast('s_forgot');
+                  },
+                ),
+                _Section(t('s_identity')),
+                ListTile(
+                  title: Text(
+                    fmtId(c.me.id),
+                    key: const ValueKey('s-my-id'),
+                    textDirection: TextDirection.ltr,
+                    style: const TextStyle(fontSize: 20, letterSpacing: 2),
+                  ),
+                  subtitle: Text(t('s_identity_hint')),
+                ),
+                ListTile(
+                  key: const ValueKey('s-new-id'),
+                  leading: const Icon(Icons.refresh),
+                  title: Text(t('s_new_identity')),
+                  enabled: c.sess == null && !c.connecting,
+                  onTap: () async {
+                    if (await _confirm('s_identity_hint') &&
+                        await c.renewIdentity() &&
+                        mounted)
+                      { _toast('s_identity_done'); }
+                  },
+                ),
+                const Divider(height: 28),
+                OutlinedButton.icon(
+                  key: const ValueKey('s-reset'),
+                  icon: const Icon(Icons.restore),
+                  label: Text(t('reset_defaults')),
+                  onPressed: () async {
+                    if (await _confirm('reset_confirm')) {
+                      s.resetToDefaults();
+                      _server.text = s.server;
+                      if (mounted) _toast('reset_done');
+                    }
+                  },
+                ),
+                _Section(t('s_about')),
+                ListTile(
+                  title: Text(
+                    '${t('app_name')} · ${t('s_version')} $kAppVersion',
+                    textDirection: TextDirection.ltr,
+                  ),
+                ),
+              ],
+            ),
           ),
         ),
       ),
@@ -188,32 +390,82 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 }
 
+class _Row extends StatelessWidget {
+  const _Row(this.label, this.child);
+  final String label;
+  final Widget child;
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.symmetric(vertical: 6),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(label),
+        const SizedBox(height: 6),
+        SizedBox(width: double.infinity, child: child),
+      ],
+    ),
+  );
+}
+
 class _Section extends StatelessWidget {
   const _Section(this.title);
   final String title;
   @override
   Widget build(BuildContext context) => Padding(
-        padding: const EdgeInsets.only(top: 22, bottom: 6),
-        child: Text(title, style: const TextStyle(color: kBrandLight, fontWeight: FontWeight.w700, fontSize: 14)),
-      );
+    padding: const EdgeInsets.only(top: 22, bottom: 6),
+    child: Text(
+      title,
+      style: const TextStyle(
+        color: kBrandLight,
+        fontWeight: FontWeight.w700,
+        fontSize: 14,
+      ),
+    ),
+  );
 }
 
 class _Slider extends StatelessWidget {
-  const _Slider({required this.keyName, required this.label, required this.value, required this.min, required this.max, required this.text, required this.onChanged, this.divisions, this.unit});
+  const _Slider({
+    required this.keyName,
+    required this.label,
+    required this.value,
+    required this.min,
+    required this.max,
+    required this.text,
+    required this.onChanged,
+    this.divisions,
+    this.unit,
+  });
   final String keyName, label, text;
   final String? unit;
   final double value, min, max;
   final int? divisions;
   final ValueChanged<double> onChanged;
   @override
-  Widget build(BuildContext context) => Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Padding(
-          padding: const EdgeInsets.only(top: 6),
-          child: Row(children: [
+  Widget build(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      Padding(
+        padding: const EdgeInsets.only(top: 6),
+        child: Row(
+          children: [
             Expanded(child: Text(label)),
-            Text(unit == null ? text : '$text $unit', style: const TextStyle(color: kMutedColor)),
-          ]),
+            Text(
+              unit == null ? text : '$text $unit',
+              style: const TextStyle(color: kMutedColor),
+            ),
+          ],
         ),
-        Slider(key: ValueKey(keyName), value: value.clamp(min, max), min: min, max: max, divisions: divisions, onChanged: onChanged),
-      ]);
+      ),
+      Slider(
+        key: ValueKey(keyName),
+        value: value.clamp(min, max),
+        min: min,
+        max: max,
+        divisions: divisions,
+        onChanged: onChanged,
+      ),
+    ],
+  );
 }

@@ -57,6 +57,7 @@ class _ScreenViewState extends State<ScreenView> {
     final pic = fitRect(vp, _pic.width, _pic.height);
     c.viewportBox = () => vp;
     c.pictureBox = () => pic;
+    if (img != null) scheduleMicrotask(c.applyPendingFit);
     if (size != _last) {
       _last = size;
       final v = c.gestures.view;

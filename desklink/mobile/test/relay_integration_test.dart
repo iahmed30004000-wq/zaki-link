@@ -11,6 +11,7 @@ import 'dart:ui' show Rect;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:zaki_link_mobile/core/identity_store.dart';
+import 'package:zaki_link_mobile/core/platform_io.dart';
 import 'package:zaki_link_mobile/core/protocol.dart';
 import 'package:zaki_link_mobile/core/relay.dart';
 import 'package:zaki_link_mobile/core/settings.dart';
@@ -373,6 +374,98 @@ void main() {
     await host.next((m) => m['t'] == 'ctrl' && m['op'] == 'cfg', fromStart: true);
   }, skip: skip);
 
+  test('clipboard text goes both ways through the real relay, never echoed, and only while the switch is on', () async {
+    final clip = _MemClip()..text = 'before';
+    v.dispose();
+    SharedPreferences.setMockInitialValues({'server': relay.url});
+    prefs = await SharedPreferences.getInstance();
+    settings = AppSettings(prefs);
+    v = ViewerController(
+      settings: settings,
+      identities: IdentityStore(MemorySecretStore()),
+      prefs: prefs,
+      connector: (url) async => lastSocket = await WebSocket.connect(url),
+      clipboard: clip,
+      clipPoll: const Duration(milliseconds: 40),
+      pasteDelay: const Duration(milliseconds: 20),
+    );
+    v.pictureBox = () => const Rect.fromLTWH(0, 0, 400, 300);
+    v.viewportBox = () => const Rect.fromLTWH(0, 0, 400, 300);
+    v.notices.listen(notices.add);
+    await v.start();
+    await until(() => v.online);
+    await connected();
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+    expect(
+      host.got.where((m) => m['t'] == 'clip'),
+      isEmpty,
+      reason: 'the clipboard of before the session stays on the phone',
+    );
+    clip.text = 'من الهاتف';
+    final got = await host.next((m) => m['t'] == 'clip');
+    expect(got['text'], 'من الهاتف');
+    host.send({'t': 'clip', 'to': v.me.id, 'text': 'من الكمبيوتر'});
+    await until(
+      () => clip.text == 'من الكمبيوتر',
+      what: 'the PC text on the phone clipboard',
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 250));
+    expect(
+      host.got.where((m) => m['t'] == 'clip').length,
+      1,
+      reason: 'what came from the PC is not sent back',
+    );
+    v.setClipboardSync(false);
+    clip.text = 'private';
+    host.send({'t': 'clip', 'to': v.me.id, 'text': 'ignored'});
+    await Future<void>.delayed(const Duration(milliseconds: 250));
+    expect(host.got.where((m) => m['t'] == 'clip').length, 1);
+    expect(clip.text, 'private');
+  }, skip: skip);
+
+  test('monitor: named in cfg only after the person picked one; Ctrl+Alt+Del needs the owner\'s grant and its result is shown', () async {
+    await connected();
+    await host.next(
+      (m) => m['t'] == 'ctrl' && m['op'] == 'cfg',
+      fromStart: true,
+    );
+    v.switchMonitor(1);
+    final cfg = await host.next(
+      (m) => m['t'] == 'ctrl' && m['op'] == 'cfg' && m['monitor'] == 1,
+    );
+    expect(cfg['monitor'], 1);
+    v.switchMonitor(7); // not one of the host's screens: nothing happens
+    expect(v.monitor, 1);
+    // Ctrl+Alt+Del
+    expect(v.sendCtrlAltDel(), isFalse, reason: 'no grant yet');
+    host.send({'t': 'desk', 'to': v.me.id, 'state': 'secure_granted'});
+    await until(() => v.sess!.secure, what: 'the grant');
+    expect(v.sendCtrlAltDel(), isTrue);
+    await host.next((m) => m['t'] == 'ctrl' && m['op'] == 'sas');
+    host.send({'t': 'desk', 'to': v.me.id, 'state': 'sas_ok'});
+    await until(() => notices.any((n) => n.text == t('sas_done')));
+    host.send({
+      't': 'desk',
+      'to': v.me.id,
+      'state': 'sas_fail',
+      'code': 'rate',
+    });
+    await until(
+      () => notices.any((n) => n.text == t('sas_fail_rate') && n.error),
+    );
+  }, skip: skip);
+
+  test('the device list learns the PC\'s name at accept; auto quality off is told in hello', () async {
+    settings.update((s) => s.autoQuality = false);
+    await connected();
+    final hello = await host.next((m) => m['t'] == 'hello', fromStart: true);
+    expect((hello['caps'] as Map)['aq'], isFalse);
+    final d = v.devices.find('${host.id}');
+    expect(d, isNotNull);
+    expect(d!.name, host.name);
+    expect(v.devices.recents.map((e) => e.id), ['${host.id}']);
+  }, skip: skip);
+
   test('relay link: a server that is not there keeps trying and reports off; the pause grows', () async {
     final states = <WsState>[];
     final link = RelayLink(
@@ -398,4 +491,12 @@ void main() {
     expect(normalizeServer('wss://host/path?x=1'), isNull);
     expect(normalizeServer(''), isNull);
   });
+}
+
+class _MemClip implements ClipboardIO {
+  String? text;
+  @override
+  Future<String?> readText() async => text;
+  @override
+  Future<void> writeText(String t) async => text = t;
 }

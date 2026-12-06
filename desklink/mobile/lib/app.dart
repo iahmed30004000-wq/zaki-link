@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
+import 'core/platform_io.dart';
 import 'core/viewer.dart';
 import 'l10n/ar.dart';
 import 'ui/connect_page.dart';
@@ -14,12 +15,21 @@ import 'ui/session_page.dart';
 import 'ui/theme.dart';
 
 class ZakiApp extends StatefulWidget {
-  const ZakiApp({super.key, required this.controller, this.fontFamily, this.keepAwake = _wakelock});
+  const ZakiApp({
+    super.key,
+    required this.controller,
+    this.fontFamily,
+    this.keepAwake = _wakelock,
+    this.applyOrientation = applySystemOrientation,
+  });
   final ViewerController controller;
   final String? fontFamily; // tests load a font that has Arabic letters
   final Future<void> Function(bool on) keepAwake;
+  final OrientationApplier
+  applyOrientation; // 'auto' | 'landscape' | 'portrait'
 
-  static Future<void> _wakelock(bool on) => on ? WakelockPlus.enable() : WakelockPlus.disable();
+  static Future<void> _wakelock(bool on) =>
+      on ? WakelockPlus.enable() : WakelockPlus.disable();
 
   @override
   State<ZakiApp> createState() => _ZakiAppState();
@@ -27,6 +37,7 @@ class ZakiApp extends StatefulWidget {
 
 class _ZakiAppState extends State<ZakiApp> with WidgetsBindingObserver {
   bool _awake = false;
+  String _orientation = 'auto';
 
   ViewerController get c => widget.controller;
 
@@ -52,12 +63,19 @@ class _ZakiAppState extends State<ZakiApp> with WidgetsBindingObserver {
       _awake = want;
       unawaited(widget.keepAwake(want).catchError((_) {}));
     }
+    // the orientation setting only counts while a session is open; the first screen turns freely
+    final orient = c.sess != null ? c.settings.orientation : 'auto';
+    if (orient != _orientation) {
+      _orientation = orient;
+      unawaited(widget.applyOrientation(orient).catchError((_) {}));
+    }
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     // `inactive` is only a dialog / the app switcher opening: the picture is still wanted. `hidden`/`paused` = gone.
-    if (state == AppLifecycleState.paused || state == AppLifecycleState.hidden) {
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden) {
       c.setBackground(true);
     } else if (state == AppLifecycleState.resumed) {
       c.setBackground(false);
@@ -79,7 +97,9 @@ class _ZakiAppState extends State<ZakiApp> with WidgetsBindingObserver {
       ),
       home: ListenableBuilder(
         listenable: c,
-        builder: (context, _) => c.sess == null ? ConnectPage(controller: c) : SessionPage(controller: c),
+        builder: (context, _) => c.sess == null
+            ? ConnectPage(controller: c)
+            : SessionPage(controller: c),
       ),
     );
   }

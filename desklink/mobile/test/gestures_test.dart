@@ -386,4 +386,46 @@ void main() {
     expect(open, 0);
     expect(r.g.heldButtons, isEmpty);
   });
+
+  test('pointer acceleration: off = one steady speed; on = a quick finger goes further than a slow one for the same distance', () {
+    double travel(double accel, int steps) {
+      final r = Rig(config: GestureConfig.defaults()..accel = accel);
+      double t = 0;
+      r.g.pointerDown(1, 200, 200, t);
+      final per = 24 / steps;
+      for (var i = 1; i <= steps; i++) {
+        t += 16;
+        r.g.pointerMove(1, 200 + per * i, 200, t);
+      }
+      r.g.pointerUp(1, 224, 200, t + 600);
+      return r.g.cursor.x - 0.5;
+    }
+
+    final slowOff = travel(0, 30), fastOff = travel(0, 2);
+    expect(
+      fastOff,
+      closeTo(slowOff, 0.02),
+      reason:
+          'no acceleration: the same distance goes the same way, however fast',
+    );
+    final slowOn = travel(1, 30), fastOn = travel(1, 2);
+    expect(
+      fastOn,
+      greaterThan(slowOn * 1.4),
+      reason: 'fast=$fastOn slow=$slowOn',
+    );
+    expect(
+      slowOn,
+      greaterThanOrEqualTo(slowOff),
+      reason: 'acceleration never slows the pointer down',
+    );
+    // the gain is capped (a flick cannot throw the pointer across the screen unboundedly)
+    final c = GestureConfig.defaults()..accel = 1;
+    expect(c.gain(10000), c.gain(c.accelRef * c.accelCap));
+    expect(
+      GestureConfig.defaults().gain(5),
+      GestureConfig.defaults().sens,
+      reason: 'the plain engine has acceleration 0',
+    );
+  });
 }

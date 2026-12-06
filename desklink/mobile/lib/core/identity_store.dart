@@ -1,5 +1,5 @@
 // What must NOT sit in ordinary preferences: the phone's identity at the relay (9-digit id + 32-hex key; the key "owns" the
-// id) and, only if the person asked for it, the last device's password. They live in flutter_secure_storage: on Android
+// id) and, only if the person asked for it, the passwords of devices (one entry each). They live in flutter_secure_storage: on Android
 // that is encrypted with a key held in the Android Keystore, and the manifest forbids backups (allowBackup=false), so
 // neither leaves the phone. Logs never contain them.
 import 'dart:math';
@@ -15,7 +15,8 @@ abstract class SecretStore {
 }
 
 class SecureSecretStore implements SecretStore {
-  SecureSecretStore([FlutterSecureStorage? s]) : _s = s ?? const FlutterSecureStorage();
+  SecureSecretStore([FlutterSecureStorage? s])
+    : _s = s ?? const FlutterSecureStorage();
   final FlutterSecureStorage _s;
   @override
   Future<String?> read(String key) async {
@@ -27,7 +28,8 @@ class SecureSecretStore implements SecretStore {
   }
 
   @override
-  Future<void> write(String key, String value) => _s.write(key: key, value: value);
+  Future<void> write(String key, String value) =>
+      _s.write(key: key, value: value);
   @override
   Future<void> delete(String key) => _s.delete(key: key);
 }
@@ -48,7 +50,8 @@ class Identity {
   final String key;
 }
 
-String _hex(List<int> b) => b.map((x) => x.toRadixString(16).padLeft(2, '0')).join();
+String _hex(List<int> b) =>
+    b.map((x) => x.toRadixString(16).padLeft(2, '0')).join();
 
 Identity newIdentity([Random? rnd]) {
   final r = rnd ?? Random.secure();
@@ -59,13 +62,16 @@ Identity newIdentity([Random? rnd]) {
 class IdentityStore {
   IdentityStore(this._s);
   final SecretStore _s;
-  static const _idKey = 'relay_id', _secKey = 'relay_key', _pwKey = 'device_pw';
+  static const _idKey = 'relay_id', _secKey = 'relay_key', _pwPrefix = 'pw_';
 
   /// The stored identity, or a new one (which is stored at once).
   Future<Identity> load() async {
     final id = int.tryParse(await _s.read(_idKey) ?? '');
     final key = await _s.read(_secKey);
-    if (validRelayId(id) && key != null && RegExp(r'^[0-9a-f]{32}$').hasMatch(key)) return Identity(id!, key);
+    if (validRelayId(id) &&
+        key != null &&
+        RegExp(r'^[0-9a-f]{32}$').hasMatch(key))
+      { return Identity(id!, key); }
     return renew();
   }
 
@@ -79,15 +85,14 @@ class IdentityStore {
   /// `id_taken` from the relay: somebody else owns this id with another key: make a new one.
   Future<Identity> replace() => renew();
 
-  // ---- the password of the last device, only when "remember password" is on
-  Future<void> savePassword(String deviceId, String pw) => _s.write(_pwKey, '$deviceId:$pw');
+  // ---- passwords of devices, one entry per device, only when "remember password" is on
+  Future<void> savePassword(String deviceId, String pw) =>
+      _s.write('$_pwPrefix$deviceId', pw);
   Future<String?> passwordFor(String deviceId) async {
-    final v = await _s.read(_pwKey);
-    if (v == null) return null;
-    final i = v.indexOf(':');
-    if (i < 0 || v.substring(0, i) != deviceId) return null;
-    return v.substring(i + 1);
+    final v = await _s.read('$_pwPrefix$deviceId');
+    return v == null || v.isEmpty ? null : v;
   }
 
-  Future<void> forgetPassword() => _s.delete(_pwKey);
+  Future<void> forgetPassword(String deviceId) =>
+      _s.delete('$_pwPrefix$deviceId');
 }

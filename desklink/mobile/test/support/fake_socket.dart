@@ -5,6 +5,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:zaki_link_mobile/core/platform_io.dart';
 import 'package:zaki_link_mobile/core/protocol.dart';
 
 import 'fake_host.dart' show sampleJpeg;
@@ -14,6 +15,7 @@ class FakePc {
   final int id;
   final String password;
   bool control;
+  bool twoScreens = true;
   final Uint8List picture;
   final List<Map<String, dynamic>> received = [];
   String? rejectReason;
@@ -71,6 +73,8 @@ class FakeRelaySocket extends Stream<dynamic> implements WebSocket {
             'perms': {'control': pc.control, 'files': false},
             'screens': [
               {'index': 0, 'width': 1920, 'height': 1080, 'primary': true},
+              if (pc.twoScreens)
+                {'index': 1, 'width': 1280, 'height': 1024, 'primary': false},
             ],
             'name': 'مكتب أحمد',
           });
@@ -105,4 +109,28 @@ class FakeRelaySocket extends Stream<dynamic> implements WebSocket {
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+/// The phone's clipboard, for tests.
+class FakeClipboard implements ClipboardIO {
+  String? text;
+  final List<String> written = [];
+  @override
+  Future<String?> readText() async => text;
+  @override
+  Future<void> writeText(String t) async {
+    text = t;
+    written.add(t);
+  }
+}
+
+/// "Save to the gallery", for tests.
+class FakeSaver implements ScreenshotSaver {
+  final List<({String name, Uint8List png})> saved = [];
+  bool ok = true;
+  @override
+  Future<bool> savePng(Uint8List png, String name) async {
+    if (ok) saved.add((name: name, png: png));
+    return ok;
+  }
 }

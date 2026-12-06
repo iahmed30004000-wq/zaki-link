@@ -4,10 +4,12 @@ import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:image/image.dart' as img;
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:zaki_link_mobile/app.dart';
 import 'package:zaki_link_mobile/config/defaults.dart';
+import 'package:zaki_link_mobile/core/gestures.dart';
 import 'package:zaki_link_mobile/core/identity_store.dart';
 import 'package:zaki_link_mobile/core/key_diff.dart';
 import 'package:zaki_link_mobile/core/protocol.dart';
@@ -28,12 +30,19 @@ void main() {
   late AppSettings settings;
   late MemorySecretStore secrets;
   final awake = <bool>[];
+  final orientations = <String>[];
+  late FakeClipboard clip;
+  late FakeSaver saver;
 
   setUpAll(() async {
     font = await loadTestFont();
   });
 
-  Future<void> boot(WidgetTester tester, {Map<String, Object> prefs = const {}, bool control = true}) async {
+  Future<void> boot(
+    WidgetTester tester, {
+    Map<String, Object> prefs = const {},
+    bool control = true,
+  }) async {
     tester.view.physicalSize = const Size(1080, 2200);
     tester.view.devicePixelRatio = 2.75;
     addTearDown(tester.view.reset);
@@ -43,6 +52,9 @@ void main() {
     secrets = MemorySecretStore();
     pc = FakePc(control: control, picture: desktopJpeg());
     awake.clear();
+    orientations.clear();
+    clip = FakeClipboard();
+    saver = FakeSaver();
     c = ViewerController(
       settings: settings,
       identities: IdentityStore(secrets),
@@ -50,19 +62,31 @@ void main() {
       connector: (url) async => socket = FakeRelaySocket(pc),
       pasteDelay: const Duration(milliseconds: 10),
       updateRetryEvery: const Duration(milliseconds: 50),
+      clipboard: clip,
+      saver: saver,
+      clipPoll: const Duration(milliseconds: 100),
     );
     addTearDown(c.dispose);
-    await tester.pumpWidget(RepaintBoundary(
-      key: boundary,
-      child: ZakiApp(controller: c, fontFamily: font, keepAwake: (on) async => awake.add(on)),
-    ));
+    await tester.pumpWidget(
+      RepaintBoundary(
+        key: boundary,
+        child: ZakiApp(
+          controller: c,
+          fontFamily: font,
+          keepAwake: (on) async => awake.add(on),
+          applyOrientation: (m) async => orientations.add(m),
+        ),
+      ),
+    );
     await c.start();
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 50));
   }
 
   Future<void> settle(WidgetTester tester, [int ms = 120]) async {
-    await tester.runAsync(() => Future<void>.delayed(Duration(milliseconds: ms)));
+    await tester.runAsync(
+      () => Future<void>.delayed(Duration(milliseconds: ms)),
+    );
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 50));
   }
@@ -77,27 +101,97 @@ void main() {
     await settle(tester, 250); // the picture is decoded by the engine
   }
 
-  List<Map<String, dynamic>> inputs(String k) => pc.received.where((m) => m['t'] == 'input' && m['k'] == k).toList();
+  // the quick menu on the screen edge: tap its handle, then one of its entries
+  Future<void> openMenu(WidgetTester tester) async {
+    await tester.tap(find.byKey(const ValueKey('menu-handle')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+  }
 
-  testWidgets('connect page: Arabic, right-to-left, shows the relay state and the phone number', (tester) async {
+  Future<void> closeMenuByTapOutside(WidgetTester tester) async {
+    await tester.tapAt(const Offset(20, 300)); // the dim area beside the menu
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+  }
+
+  // real time passes too: the touch engine reads a real clock (double-tap windows)
+  Future<void> realWait(WidgetTester tester, [int ms = 400]) async {
+    await tester.runAsync(
+      () => Future<void>.delayed(Duration(milliseconds: ms)),
+    );
+    await tester.pump();
+  }
+
+  // fake time for timers (the clipboard poll), in small steps so futures in between complete
+  Future<void> advance(WidgetTester tester, int ms) async {
+    for (var t = 0; t < ms; t += 50) {
+      await tester.pump(const Duration(milliseconds: 50));
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 1)),
+      );
+    }
+  }
+
+  Future<void> menuTap(WidgetTester tester, String id) async {
+    if (find.byKey(const ValueKey('menu-panel')).evaluate().isEmpty)
+      { await openMenu(tester); }
+    await tester.tap(find.byKey(ValueKey('menu-$id')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+  }
+
+  // scroll a settings control fully into view
+  Future<void> reveal(WidgetTester tester, String key) async {
+    await tester.scrollUntilVisible(
+      find.byKey(ValueKey(key)),
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.ensureVisible(find.byKey(ValueKey(key)));
+    await tester.pump();
+  }
+
+  List<Map<String, dynamic>> inputs(String k) =>
+      pc.received.where((m) => m['t'] == 'input' && m['k'] == k).toList();
+
+  testWidgets(
+    'connect page: Arabic, right-to-left, shows the relay state and the phone number',
+    (tester) async {
+      await boot(tester);
+      expect(find.text(t('app_name')), findsOneWidget);
+      expect(find.text(t('connect_hint')), findsOneWidget);
+      expect(find.text(t('connect')), findsOneWidget);
+      expect(find.text(t('server_on')), findsOneWidget);
+      expect(find.byKey(const ValueKey('my-id')), findsOneWidget);
+      expect(
+        Directionality.of(tester.element(find.byKey(const ValueKey('in-id')))),
+        TextDirection.rtl,
+      );
+      expect(find.textContaining(fmtId(c.me.id)), findsOneWidget);
+      await shot(tester, boundary, '01-connect');
+    },
+  );
+
+  testWidgets('the id field formats as the person types and keeps 9 digits', (
+    tester,
+  ) async {
     await boot(tester);
-    expect(find.text(t('app_name')), findsOneWidget);
-    expect(find.text(t('connect_hint')), findsOneWidget);
-    expect(find.text(t('connect')), findsOneWidget);
-    expect(find.text(t('server_on')), findsOneWidget);
-    expect(find.byKey(const ValueKey('my-id')), findsOneWidget);
-    expect(Directionality.of(tester.element(find.byKey(const ValueKey('in-id')))), TextDirection.rtl);
-    expect(find.textContaining(fmtId(c.me.id)), findsOneWidget);
-    await shot(tester, boundary, '01-connect');
+    await tester.enterText(
+      find.byKey(const ValueKey('in-id')),
+      '1234567890123',
+    );
+    expect(
+      tester
+          .widget<TextField>(find.byKey(const ValueKey('in-id')))
+          .controller!
+          .text,
+      '123 456 789',
+    );
   });
 
-  testWidgets('the id field formats as the person types and keeps 9 digits', (tester) async {
-    await boot(tester);
-    await tester.enterText(find.byKey(const ValueKey('in-id')), '1234567890123');
-    expect(tester.widget<TextField>(find.byKey(const ValueKey('in-id'))).controller!.text, '123 456 789');
-  });
-
-  testWidgets('bad input is explained in Arabic before anything is sent', (tester) async {
+  testWidgets('bad input is explained in Arabic before anything is sent', (
+    tester,
+  ) async {
     await boot(tester);
     await tester.enterText(find.byKey(const ValueKey('in-id')), '12345');
     await tester.tap(find.byKey(const ValueKey('btn-connect')));
@@ -110,7 +204,9 @@ void main() {
     expect(pc.received.where((m) => m['t'] == 'connect'), isEmpty);
   });
 
-  testWidgets('a wrong password: the host rejects, the page says so', (tester) async {
+  testWidgets('a wrong password: the host rejects, the page says so', (
+    tester,
+  ) async {
     await boot(tester);
     await tester.enterText(find.byKey(const ValueKey('in-id')), '555000111');
     await tester.enterText(find.byKey(const ValueKey('in-pw')), 'WRONG');
@@ -122,56 +218,65 @@ void main() {
     await shot(tester, boundary, '02-connect-error');
   });
 
-  testWidgets('connect -> session: picture shown, quality sent, screen kept on, pointer drawn', (tester) async {
-    await boot(tester);
-    await enterSession(tester);
-    expect(c.sess, isNotNull);
-    expect(find.byKey(const ValueKey('b-end')), findsOneWidget);
-    expect(c.frame, isNotNull, reason: 'the picture arrived and was decoded');
-    expect(awake, [true], reason: 'screen stays on during the session (setting is on by default)');
-    final cfg = pc.received.firstWhere((m) => m['t'] == 'ctrl' && m['op'] == 'cfg');
-    expect((cfg['fps'], cfg['quality'], cfg['scale']), (15, 40, 0.5));
-    await shot(tester, boundary, '03-session');
-  });
+  testWidgets(
+    'connect -> session: picture shown, quality sent, screen kept on, pointer drawn',
+    (tester) async {
+      await boot(tester);
+      await enterSession(tester);
+      expect(c.sess, isNotNull);
+      expect(
+        find.byKey(const ValueKey('menu-handle')),
+        findsOneWidget,
+        reason: 'the whole display is the PC; only the edge handle is added',
+      );
+      expect(c.frame, isNotNull, reason: 'the picture arrived and was decoded');
+      expect(
+        awake,
+        [true],
+        reason: 'screen stays on during the session (setting is on by default)',
+      );
+      final cfg = pc.received.firstWhere(
+        (m) => m['t'] == 'ctrl' && m['op'] == 'cfg',
+      );
+      expect((cfg['fps'], cfg['quality'], cfg['scale']), (15, 40, 0.5));
+      await shot(tester, boundary, '03-session');
+    },
+  );
 
-  testWidgets('session: tapping the picture clicks on the PC; two fingers scroll; the top bar buttons work', (tester) async {
-    await boot(tester);
-    await enterSession(tester);
-    final screen = find.byType(ScreenView);
-    final center = tester.getCenter(screen);
-    final g = await tester.startGesture(center);
-    await tester.pump(const Duration(milliseconds: 60));
-    await g.up();
-    await tester.pump(const Duration(milliseconds: 80));
-    expect(inputs('md').single['b'], 0);
-    expect(inputs('mu'), hasLength(1));
-    // the touch mode button switches to direct mode and says so
-    await tester.tap(find.byKey(const ValueKey('b-mode')));
-    await tester.pump();
-    expect(settings.directTouch, isTrue);
-    expect(c.gestures.mode.name, 'direct');
-    await tester.tap(find.byKey(const ValueKey('b-mode')));
-    await tester.pump();
-    expect(settings.directTouch, isFalse);
-    // quality button cycles and the PC gets the new numbers
-    pc.received.clear();
-    await tester.tap(find.byKey(const ValueKey('b-quality')));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 40));
-    final cfg = pc.received.lastWhere((m) => m['t'] == 'ctrl' && m['op'] == 'cfg');
-    expect((cfg['fps'], cfg['quality']), (24, 55));
-    // language switch
-    await tester.tap(find.byKey(const ValueKey('b-lang')));
-    await tester.pump();
-    expect(inputs('lang'), hasLength(1));
-  });
+  testWidgets(
+    'session: tapping the picture clicks on the PC; the menu switches the touch mode',
+    (tester) async {
+      await boot(tester);
+      await enterSession(tester);
+      final screen = find.byType(ScreenView);
+      final center = tester.getCenter(screen);
+      final g = await tester.startGesture(center);
+      await tester.pump(const Duration(milliseconds: 60));
+      await g.up();
+      await tester.pump(const Duration(milliseconds: 80));
+      expect(inputs('md').single['b'], 0);
+      expect(inputs('mu'), hasLength(1));
+      // the menu switches to direct touch and back (one tap each)
+      await menuTap(tester, 'mouse');
+      expect(settings.directTouch, isTrue);
+      expect(c.gestures.mode, TouchMode.direct);
+      expect(
+        find.byKey(const ValueKey('menu-panel')),
+        findsNothing,
+        reason: 'the menu slid back after the choice',
+      );
+      await menuTap(tester, 'mouse');
+      expect(settings.directTouch, isFalse);
+      expect(c.gestures.mode, TouchMode.trackpad);
+    },
+  );
 
-  testWidgets('special keys panel: sticky Ctrl + C, arrows, F-keys', (tester) async {
+  testWidgets('special keys panel: sticky Ctrl + C, arrows, F-keys', (
+    tester,
+  ) async {
     await boot(tester);
     await enterSession(tester);
-    await tester.tap(find.byKey(const ValueKey('b-keys')));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 50));
+    await menuTap(tester, 'keys');
     expect(find.text(t('k_ctrl')), findsOneWidget);
     await shot(tester, boundary, '04-special-keys');
     await tester.tap(find.byKey(const ValueKey('mod-ControlLeft')));
@@ -179,204 +284,963 @@ void main() {
     expect(c.keys.mods, {'ControlLeft'});
     await tester.tap(find.text(t('k_copy')));
     await tester.pump();
-    final seq = pc.received.where((m) => m['t'] == 'input').map((m) => '${m['k']}:${m['code']}').toList();
-    expect(seq.where((x) => x != 'mm:null'), containsAllInOrder(['kd:ControlLeft', 'kd:KeyC', 'ku:KeyC', 'ku:ControlLeft']));
+    final seq = pc.received
+        .where((m) => m['t'] == 'input')
+        .map((m) => '${m['k']}:${m['code']}')
+        .toList();
+    expect(
+      seq.where((x) => x != 'mm:null'),
+      containsAllInOrder([
+        'kd:ControlLeft',
+        'kd:KeyC',
+        'ku:KeyC',
+        'ku:ControlLeft',
+      ]),
+    );
     expect(c.keys.mods, isEmpty);
     await tester.tap(find.text('↑'));
     await tester.pump();
-    expect(pc.received.any((m) => m['t'] == 'input' && m['code'] == 'ArrowUp' && m['k'] == 'kd'), isTrue);
+    expect(
+      pc.received.any(
+        (m) => m['t'] == 'input' && m['code'] == 'ArrowUp' && m['k'] == 'kd',
+      ),
+      isTrue,
+    );
   });
 
-  testWidgets('send-text panel: Arabic text goes to the PC clipboard and is pasted with Ctrl+V', (tester) async {
+  testWidgets(
+    'send-text panel: Arabic text goes to the PC clipboard and is pasted with Ctrl+V',
+    (tester) async {
+      await boot(tester);
+      await enterSession(tester);
+      await menuTap(tester, 'clip');
+      await tester.enterText(
+        find.byKey(const ValueKey('paste-box')),
+        'مرحبا بالعالم',
+      );
+      await tester.pump();
+      await shot(tester, boundary, '05-send-text');
+      await tester.tap(find.byKey(const ValueKey('paste-send')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(
+        pc.received.where((m) => m['t'] == 'clip').single['text'],
+        'مرحبا بالعالم',
+      );
+      expect(
+        inputs('kd').map((m) => m['code']),
+        containsAll(['ControlLeft', 'KeyV']),
+      );
+      expect(find.text(t('paste_sent')), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'on-screen keyboard: English letters, Backspace, Enter and Arabic reach the PC as keys / clipboard',
+    (tester) async {
+      await boot(tester);
+      await enterSession(tester);
+      await menuTap(tester, 'keyboard');
+      final field = find.byKey(const ValueKey('kb-catcher'));
+      String codes() => pc.received
+          .where((m) => m['t'] == 'input' && (m['k'] == 'kd'))
+          .map((m) => m['code'])
+          .join(',');
+      await tester.enterText(field, '${kSentinel}h');
+      await tester.pump();
+      expect(codes(), 'KeyH');
+      await tester.enterText(field, '${kSentinel}H!');
+      await tester.pump();
+      expect(
+        codes().endsWith('ShiftLeft,KeyH,ShiftLeft,Digit1'),
+        isTrue,
+        reason: codes(),
+      );
+      pc.received.clear();
+      await tester.enterText(
+        field,
+        kSentinel.substring(1),
+      ); // one character fewer = Backspace
+      await tester.pump();
+      expect(codes(), 'Backspace');
+      pc.received.clear();
+      await tester.enterText(field, '$kSentinel\n');
+      await tester.pump();
+      expect(codes(), 'Enter');
+      pc.received.clear();
+      await tester.enterText(field, '$kSentinelس');
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 60));
+      expect(pc.received.where((m) => m['t'] == 'clip').single['text'], 'س');
+      expect(
+        inputs('kd').map((m) => m['code']),
+        containsAll(['ControlLeft', 'KeyV']),
+      );
+      expect(
+        find.text(t('arabic_hint')),
+        findsOneWidget,
+        reason: 'told once what Arabic typing needs',
+      );
+    },
+  );
+
+  testWidgets(
+    'a view-only PC: no keyboard / keys / mouse / clipboard entries, a notice, and a tap sends nothing',
+    (tester) async {
+      await boot(tester, control: false);
+      await enterSession(tester);
+      await openMenu(tester);
+      for (final id in ['keyboard', 'keys', 'mouse', 'clip']) {
+        expect(find.byKey(ValueKey('menu-$id')), findsNothing, reason: id);
+      }
+      for (final id in ['screens', 'shot', 'settings', 'end']) {
+        expect(find.byKey(ValueKey('menu-$id')), findsOneWidget, reason: id);
+      }
+      await closeMenuByTapOutside(tester);
+      expect(find.byKey(const ValueKey('menu-panel')), findsNothing);
+      expect(find.text(t('view_only_note')), findsOneWidget);
+      final g = await tester.startGesture(
+        tester.getCenter(find.byType(ScreenView)),
+      );
+      await tester.pump(const Duration(milliseconds: 40));
+      await g.up();
+      await tester.pump(const Duration(milliseconds: 80));
+      expect(pc.received.where((m) => m['t'] == 'input'), isEmpty);
+      await shot(tester, boundary, '06-view-only');
+    },
+  );
+
+  testWidgets(
+    'the PC is on its lock screen: the picture is hidden behind a notice',
+    (tester) async {
+      await boot(tester);
+      await enterSession(tester);
+      socket.fromPc({'t': 'desk', 'state': 'secure'});
+      await tester.pump(const Duration(milliseconds: 20));
+      expect(find.text(t('desk_protected')), findsOneWidget);
+      socket.fromPc({'t': 'desk', 'state': 'user'});
+      await tester.pump(const Duration(milliseconds: 20));
+      expect(find.text(t('desk_protected')), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'disconnect button ends the session and returns to the connect page',
+    (tester) async {
+      await boot(tester);
+      await enterSession(tester);
+      await menuTap(tester, 'end');
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(c.sess, isNull);
+      expect(find.byKey(const ValueKey('btn-connect')), findsOneWidget);
+      expect(
+        pc.received.any((m) => m['t'] == 'bye' && m['reason'] == 'closed'),
+        isTrue,
+      );
+      expect(awake.last, isFalse, reason: 'the screen may sleep again');
+    },
+  );
+
+  // ------------------------------------------------------------------------------------------ touchpad
+  testWidgets(
+    'touchpad: drag moves the pointer relatively (faster = further with acceleration), tap = left click, two-finger tap = right click, two-finger drag = scroll',
+    (tester) async {
+      await boot(tester, prefs: {'accel': 0.0});
+      await enterSession(tester);
+      final center = tester.getCenter(find.byType(ScreenView));
+      pc.received.clear();
+      // a slow drag of 40 px, then the same distance quickly (one event): with acceleration off both go equally far
+      final before = c.gestures.cursor;
+      var g = await tester.startGesture(center);
+      await g.moveBy(const Offset(40, 0));
+      await g.up();
+      await tester.pump(const Duration(milliseconds: 60));
+      final plain = c.gestures.cursor.x - before.x;
+      expect(
+        plain,
+        greaterThan(0),
+        reason: 'the pointer moved right, relative to where it was',
+      );
+      await shot(tester, boundary, '11-touchpad-pointer');
+      expect(
+        pc.received.where((m) => m['t'] == 'input' && m['k'] == 'mm'),
+        isNotEmpty,
+      );
+      expect(inputs('md'), isEmpty, reason: 'a drag is not a click');
+      // acceleration on: the same 40 px in one quick event reaches further than 40 px in many tiny ones
+      settings.update((x) => x.acceleration = 1.0);
+      c.gestures.setCursor(0.2, 0.5);
+      g = await tester.startGesture(center);
+      for (var i = 0; i < 20; i++) {
+        await g.moveBy(const Offset(2, 0));
+      }
+      await g.up();
+      final slow = c.gestures.cursor.x - 0.2;
+      c.gestures.setCursor(0.2, 0.5);
+      g = await tester.startGesture(center);
+      await g.moveBy(const Offset(40, 0));
+      await g.up();
+      final fast = c.gestures.cursor.x - 0.2;
+      expect(fast, greaterThan(slow * 1.5), reason: 'fast=$fast slow=$slow');
+      await realWait(tester);
+      // tap = left click
+      pc.received.clear();
+      g = await tester.startGesture(center);
+      await tester.pump(const Duration(milliseconds: 50));
+      await g.up();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(inputs('md').map((m) => m['b']), [0]);
+      expect(inputs('mu').map((m) => m['b']), [0]);
+      await realWait(tester);
+      // two-finger tap = right click
+      pc.received.clear();
+      final a = await tester.startGesture(
+        center - const Offset(30, 0),
+        pointer: 11,
+      );
+      final b = await tester.startGesture(
+        center + const Offset(30, 0),
+        pointer: 12,
+      );
+      await tester.pump(const Duration(milliseconds: 60));
+      await a.up();
+      await b.up();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(inputs('md').map((m) => m['b']), [2]);
+      await realWait(tester);
+      // two-finger drag = scroll (the wheel)
+      pc.received.clear();
+      final a2 = await tester.startGesture(
+        center - const Offset(30, 0),
+        pointer: 21,
+      );
+      final b2 = await tester.startGesture(
+        center + const Offset(30, 0),
+        pointer: 22,
+      );
+      for (var i = 0; i < 6; i++) {
+        await a2.moveBy(const Offset(0, 14));
+        await b2.moveBy(const Offset(0, 14));
+        await tester.pump(const Duration(milliseconds: 20));
+      }
+      await a2.up();
+      await b2.up();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(inputs('wh'), isNotEmpty);
+      expect(inputs('md'), isEmpty);
+    },
+  );
+
+  testWidgets(
+    'touchpad: double tap and drag is a drag-and-drop; pinch zooms only on the phone',
+    (tester) async {
+      await boot(tester);
+      await enterSession(tester);
+      final center = tester.getCenter(find.byType(ScreenView));
+      pc.received.clear();
+      var g = await tester.startGesture(center);
+      await tester.pump(const Duration(milliseconds: 40));
+      await g.up();
+      await tester.pump(const Duration(milliseconds: 60));
+      g = await tester.startGesture(
+        center,
+      ); // second touch, held: the button goes down
+      await tester.pump(const Duration(milliseconds: 40));
+      await g.moveBy(const Offset(60, 20));
+      await tester.pump(const Duration(milliseconds: 40));
+      await g.up();
+      await tester.pump(const Duration(milliseconds: 100));
+      final seq = pc.received
+          .where((m) => m['t'] == 'input')
+          .map((m) => m['k'])
+          .toList();
+      expect(seq.indexOf('md'), greaterThanOrEqualTo(0));
+      expect(seq.lastIndexOf('mu'), greaterThan(seq.indexOf('md')));
+      expect(
+        seq.sublist(seq.indexOf('md')).contains('mm'),
+        isTrue,
+        reason: 'moved while the button was down',
+      );
+      // pinch: two fingers apart = local zoom, nothing goes to the PC
+      pc.received.clear();
+      final a = await tester.startGesture(
+        center - const Offset(20, 0),
+        pointer: 31,
+      );
+      final b = await tester.startGesture(
+        center + const Offset(20, 0),
+        pointer: 32,
+      );
+      for (var i = 0; i < 8; i++) {
+        await a.moveBy(const Offset(-14, 0));
+        await b.moveBy(const Offset(14, 0));
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      await a.up();
+      await b.up();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(c.gestures.view.scale, greaterThan(1.3));
+      expect(
+        pc.received.where((m) => m['t'] == 'input' && m['k'] != 'mm'),
+        isEmpty,
+      );
+    },
+  );
+
+  // ------------------------------------------------------------------------------------------ quick menu
+  testWidgets(
+    'quick menu: opens from the handle or an edge swipe, lists every entry, slides smoothly, closes from outside or the back button, on the side set in Settings',
+    (tester) async {
+      await boot(tester);
+      await enterSession(tester);
+      expect(find.byKey(const ValueKey('menu-panel')), findsNothing);
+      pc.received.clear();
+      final handle = tester.getCenter(
+        find.byKey(const ValueKey('menu-handle')),
+      );
+      expect(
+        handle.dx,
+        greaterThan(tester.getSize(find.byType(ScreenView)).width - 40),
+        reason: 'on the right edge by default',
+      );
+      // a swipe inwards from the edge opens it, and it is half way in the middle of the animation
+      final g = await tester.startGesture(handle);
+      await g.moveBy(const Offset(-30, 0));
+      await g.moveBy(const Offset(-30, 0));
+      await g.up();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 90));
+      final mid = tester
+          .getTopLeft(find.byKey(const ValueKey('menu-panel')))
+          .dx;
+      await tester.pump(const Duration(milliseconds: 400));
+      final full = tester
+          .getTopLeft(find.byKey(const ValueKey('menu-panel')))
+          .dx;
+      expect(mid, greaterThan(full), reason: 'still sliding in after 90 ms');
+      for (final id in [
+        'mouse',
+        'keyboard',
+        'keys',
+        'screens',
+        'shot',
+        'clip',
+        'settings',
+        'end',
+      ]) {
+        expect(find.byKey(ValueKey('menu-$id')), findsOneWidget, reason: id);
+      }
+      expect(
+        pc.received.where((m) => m['t'] == 'input'),
+        isEmpty,
+        reason: 'swiping / touching the handle never reaches the remote screen',
+      );
+      await shot(tester, boundary, '10-quick-menu');
+      // the back button closes the menu first (it does not end the session)
+      await tester.binding.handlePopRoute();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.byKey(const ValueKey('menu-panel')), findsNothing);
+      expect(c.sess, isNotNull);
+      // and the back button on a closed menu opens it
+      await tester.binding.handlePopRoute();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.byKey(const ValueKey('menu-panel')), findsOneWidget);
+      await closeMenuByTapOutside(tester);
+      expect(find.byKey(const ValueKey('menu-panel')), findsNothing);
+      // the side comes from Settings
+      settings.update((x) => x.menuSide = 'left');
+      await tester.pump();
+      await openMenu(tester);
+      expect(
+        tester.getTopLeft(find.byKey(const ValueKey('menu-panel'))).dx,
+        lessThan(5),
+      );
+    },
+  );
+
+  testWidgets(
+    'quick menu: the animation time comes from Settings (0 = no animation)',
+    (tester) async {
+      await boot(tester, prefs: {'menu_anim_ms': 0});
+      await enterSession(tester);
+      await tester.tap(find.byKey(const ValueKey('menu-handle')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 1));
+      expect(find.byKey(const ValueKey('menu-panel')), findsOneWidget);
+    },
+  );
+
+  // ------------------------------------------------------------------------------------------ special keys
+  testWidgets(
+    'special keys: Esc, Tab, Win, arrows, F1-F12, copy / paste / undo; Ctrl+Alt+Del only with the PC owner\'s secure grant',
+    (tester) async {
+      await boot(tester);
+      await enterSession(tester);
+      await menuTap(tester, 'keys');
+      Future<void> press(Finder f) async {
+        await tester.ensureVisible(f);
+        await tester.pump();
+        await tester.tap(f);
+        await tester.pump();
+      }
+
+      await press(find.text(t('k_esc')));
+      await press(find.text(t('k_tab')));
+      await press(find.text('${t('k_fn')}١٢'));
+      await press(find.byKey(const ValueKey('key-KeyZ')));
+      await press(find.byKey(const ValueKey('key-KeyV')));
+      await press(find.byKey(const ValueKey('mod-MetaLeft')));
+      await press(find.text('←'));
+      await tester.pump();
+      final seq = pc.received
+          .where((m) => m['t'] == 'input' && m['k'] != 'mm')
+          .map((m) => '${m['k']}:${m['code']}')
+          .toList();
+      expect(
+        seq,
+        containsAllInOrder([
+          'kd:Escape',
+          'ku:Escape',
+          'kd:Tab',
+          'kd:F12',
+          'kd:ControlLeft',
+          'kd:KeyZ',
+          'ku:KeyZ',
+          'ku:ControlLeft',
+          'kd:ControlLeft',
+          'kd:KeyV',
+          'ku:KeyV',
+          'ku:ControlLeft',
+          'kd:MetaLeft',
+          'kd:ArrowLeft',
+          'ku:ArrowLeft',
+          'ku:MetaLeft',
+        ]),
+      );
+      expect(c.keys.mods, isEmpty, reason: 'sticky Win was used once');
+      await shot(tester, boundary, '04-special-keys');
+      // Ctrl+Alt+Del: no grant -> explained, nothing sent
+      pc.received.clear();
+      await tester.tap(find.byKey(const ValueKey('key-cad')));
+      await tester.pump();
+      expect(find.text(t('sas_need_grant')), findsOneWidget);
+      expect(
+        pc.received.where((m) => m['t'] == 'ctrl' && m['op'] == 'sas'),
+        isEmpty,
+      );
+      // the owner granted it (a `desk` message from the PC) -> the request goes out and the result is shown
+      socket.fromPc({'t': 'desk', 'state': 'secure_granted'});
+      await tester.pump();
+      await tester.tap(find.byKey(const ValueKey('key-cad')));
+      await tester.pump();
+      expect(
+        pc.received.where((m) => m['t'] == 'ctrl' && m['op'] == 'sas'),
+        hasLength(1),
+      );
+      socket.fromPc({'t': 'desk', 'state': 'sas_ok'});
+      await tester.pump();
+      expect(find.text(t('sas_done')), findsOneWidget);
+      socket.fromPc({'t': 'desk', 'state': 'sas_fail', 'code': 'policy'});
+      await tester.pump();
+      expect(find.text(t('sas_fail_policy')), findsOneWidget);
+      socket.fromPc({'t': 'desk', 'state': 'helper_down'});
+      await tester.pump(const Duration(milliseconds: 20));
+      pc.received.clear();
+      await tester.tap(find.byKey(const ValueKey('key-cad')));
+      await tester.pump();
+      expect(
+        pc.received.where((m) => m['t'] == 'ctrl' && m['op'] == 'sas'),
+        isEmpty,
+        reason: 'the grant ended with the helper',
+      );
+    },
+  );
+
+  // ------------------------------------------------------------------------------------------ clipboard
+  testWidgets(
+    'clipboard: text copied on the phone goes to the PC, text copied on the PC lands on the phone, never echoed; the switch stops both',
+    (tester) async {
+      await boot(tester);
+      clip.text = 'already here';
+      await enterSession(tester);
+      await advance(tester, 350);
+      expect(
+        pc.received.where((m) => m['t'] == 'clip'),
+        isEmpty,
+        reason: 'what was on the clipboard before the session is not sent',
+      );
+      clip.text = 'copied on the phone';
+      await advance(tester, 350);
+      expect(pc.received.where((m) => m['t'] == 'clip').map((m) => m['text']), [
+        'copied on the phone',
+      ]);
+      await advance(tester, 350);
+      expect(
+        pc.received.where((m) => m['t'] == 'clip'),
+        hasLength(1),
+        reason: 'one change is sent once',
+      );
+      // the PC copies something
+      socket.fromPc({'t': 'clip', 'text': 'copied on the PC'});
+      await advance(tester, 100);
+      expect(clip.text, 'copied on the PC');
+      await advance(tester, 350);
+      expect(
+        pc.received.where((m) => m['t'] == 'clip'),
+        hasLength(1),
+        reason: 'what came from the PC is not sent back',
+      );
+      // the panel has the switch; off = nothing in either direction
+      await menuTap(tester, 'clip');
+      await shot(tester, boundary, '14-clipboard');
+      await tester.tap(find.byKey(const ValueKey('clip-sync')));
+      await tester.pump();
+      expect(settings.clipboardSync, isFalse);
+      clip.text = 'secret';
+      await advance(tester, 350);
+      socket.fromPc({'t': 'clip', 'text': 'ignored'});
+      await advance(tester, 100);
+      expect(pc.received.where((m) => m['t'] == 'clip'), hasLength(1));
+      expect(clip.text, 'secret');
+      // back on: the phone's current content is NOT sent at that moment, only what is copied afterwards
+      await tester.tap(find.byKey(const ValueKey('clip-sync')));
+      await tester.pump();
+      await advance(tester, 350);
+      expect(pc.received.where((m) => m['t'] == 'clip'), hasLength(1));
+      clip.text = 'after switching on';
+      await advance(tester, 350);
+      expect(
+        pc.received.where((m) => m['t'] == 'clip').last['text'],
+        'after switching on',
+      );
+    },
+  );
+
+  // ------------------------------------------------------------------------------------------ screens
+  testWidgets(
+    'screen sheet: switch monitors, fit / original size, quality, landscape; the PC is told only when a monitor is chosen',
+    (tester) async {
+      await boot(tester);
+      await enterSession(tester);
+      // the automatic quality switch is the PC-side capability flag, sent once at the start of a session
+      expect(pc.received.where((m) => m['t'] == 'hello').single['caps'], {
+        'fa': true,
+        'aq': true,
+      });
+      expect(
+        pc.received
+            .where((m) => m['t'] == 'ctrl' && m['op'] == 'cfg')
+            .every((m) => !m.containsKey('monitor')),
+        isTrue,
+        reason: 'a phone that never chose a screen does not move the PC\'s',
+      );
+      await menuTap(tester, 'screens');
+      expect(find.byKey(const ValueKey('scr-0')), findsOneWidget);
+      expect(find.byKey(const ValueKey('scr-1')), findsOneWidget);
+      await shot(tester, boundary, '13-screen-sheet');
+      pc.received.clear();
+      await tester.tap(find.byKey(const ValueKey('scr-1')));
+      await tester.pump(const Duration(milliseconds: 40));
+      final cfg = pc.received.lastWhere(
+        (m) => m['t'] == 'ctrl' && m['op'] == 'cfg',
+      );
+      expect(cfg['monitor'], 1);
+      expect(
+        pc.received.any((m) => m['t'] == 'ctrl' && m['op'] == 'refresh'),
+        isTrue,
+        reason: 'a picture of the new screen',
+      );
+      expect(c.monitor, 1);
+      // later quality changes keep naming the chosen monitor
+      pc.received.clear();
+      await tester.tap(find.text(t('q_balanced')));
+      await tester.pump(const Duration(milliseconds: 40));
+      expect(
+        pc.received.lastWhere(
+          (m) => m['t'] == 'ctrl' && m['op'] == 'cfg',
+        )['monitor'],
+        1,
+      );
+      expect(settings.quality, 'balanced');
+      // original size, and back to fit
+      expect(c.zoomedIn, isFalse);
+      await tester.tap(find.text(t('scr_original')));
+      await tester.pump();
+      expect(c.zoomedIn, isTrue);
+      expect(settings.fit, 'original');
+      await tester.tap(find.text(t('scr_fit')));
+      await tester.pump();
+      expect(c.zoomedIn, isFalse);
+      expect(settings.fit, 'fit');
+      // landscape: applied while the session is open, released at the end
+      await tester.tap(find.text(t('rot_landscape')));
+      await tester.pump();
+      expect(settings.orientation, 'landscape');
+      expect(orientations.last, 'landscape');
+      socket.fromPc({'t': 'aq', 'on': true});
+      await tester.pump();
+      expect(find.byKey(const ValueKey('scr-aq-active')), findsOneWidget);
+      await tester.tapAt(const Offset(200, 40)); // the sheet's dim area
+      await tester.pumpAndSettle();
+      await menuTap(tester, 'end');
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(orientations.last, 'auto');
+    },
+  );
+
+  testWidgets(
+    'landscape: the same screens fit a wide phone (menu on the edge, panel under the picture)',
+    (tester) async {
+      await boot(tester, prefs: {'orientation': 'landscape'});
+      tester.view.physicalSize = const Size(2200, 1080);
+      await tester.pump();
+      await enterSession(tester);
+      expect(orientations, ['landscape']);
+      await menuTap(tester, 'keys');
+      await openMenu(tester);
+      await shot(tester, boundary, '12-landscape-menu');
+      expect(
+        tester.takeException(),
+        isNull,
+        reason: 'nothing overflows on a wide, short screen',
+      );
+    },
+  );
+
+  // An animated picture of the real widgets (not a phone recording): the pointer follows a finger drag, then the quick menu
+  // slides out, the mouse mode switches to direct touch, and the menu slides back.
+  testWidgets('demo: touchpad drag, quick menu sliding, switching the mouse mode (writes an animated GIF)', (tester) async {
     await boot(tester);
     await enterSession(tester);
-    await tester.tap(find.byKey(const ValueKey('b-text')));
-    await tester.pump();
-    await tester.enterText(find.byKey(const ValueKey('paste-box')), 'مرحبا بالعالم');
-    await tester.pump();
-    await shot(tester, boundary, '05-send-text');
-    await tester.tap(find.byKey(const ValueKey('paste-send')));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 50));
-    await tester.pump(const Duration(milliseconds: 50));
-    expect(pc.received.where((m) => m['t'] == 'clip').single['text'], 'مرحبا بالعالم');
-    expect(inputs('kd').map((m) => m['code']), containsAll(['ControlLeft', 'KeyV']));
-    expect(find.text(t('paste_sent')), findsOneWidget);
-  });
+    final frames = <img.Image>[];
+    Future<void> snap([int times = 1]) async {
+      for (var i = 0; i < times; i++) {
+        frames.add(await grab(tester, boundary));
+      }
+    }
 
-  testWidgets('on-screen keyboard: English letters, Backspace, Enter and Arabic reach the PC as keys / clipboard', (tester) async {
-    await boot(tester);
-    await enterSession(tester);
-    await tester.tap(find.byKey(const ValueKey('b-kb')));
-    await tester.pump();
-    final field = find.byKey(const ValueKey('kb-catcher'));
-    String codes() => pc.received.where((m) => m['t'] == 'input' && (m['k'] == 'kd')).map((m) => m['code']).join(',');
-    await tester.enterText(field, '${kSentinel}h');
-    await tester.pump();
-    expect(codes(), 'KeyH');
-    await tester.enterText(field, '${kSentinel}H!');
-    await tester.pump();
-    expect(codes().endsWith('ShiftLeft,KeyH,ShiftLeft,Digit1'), isTrue, reason: codes());
-    pc.received.clear();
-    await tester.enterText(field, kSentinel.substring(1)); // one character fewer = Backspace
-    await tester.pump();
-    expect(codes(), 'Backspace');
-    pc.received.clear();
-    await tester.enterText(field, '$kSentinel\n');
-    await tester.pump();
-    expect(codes(), 'Enter');
-    pc.received.clear();
-    await tester.enterText(field, '$kSentinelس');
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 60));
-    expect(pc.received.where((m) => m['t'] == 'clip').single['text'], 'س');
-    expect(inputs('kd').map((m) => m['code']), containsAll(['ControlLeft', 'KeyV']));
-    expect(find.text(t('arabic_hint')), findsOneWidget, reason: 'told once what Arabic typing needs');
-  });
-
-  testWidgets('a view-only PC: no keyboard / keys buttons, a notice, and a tap sends nothing', (tester) async {
-    await boot(tester, control: false);
-    await enterSession(tester);
-    expect(find.byKey(const ValueKey('b-kb')), findsNothing);
-    expect(find.byKey(const ValueKey('b-keys')), findsNothing);
-    expect(find.text(t('view_only_note')), findsOneWidget);
-    final g = await tester.startGesture(tester.getCenter(find.byType(ScreenView)));
-    await tester.pump(const Duration(milliseconds: 40));
+    final center = tester.getCenter(find.byType(ScreenView));
+    await tester.pump(const Duration(seconds: 3)); // the "who is it" notice goes away
+    await snap(3);
+    final g = await tester.startGesture(center);
+    for (var i = 0; i < 12; i++) {
+      await g.moveBy(const Offset(9, -3));
+      await tester.pump(const Duration(milliseconds: 40));
+      if (i.isEven) await snap();
+    }
     await g.up();
-    await tester.pump(const Duration(milliseconds: 80));
-    expect(pc.received.where((m) => m['t'] == 'input'), isEmpty);
-    await shot(tester, boundary, '06-view-only');
-  });
-
-  testWidgets('the PC is on its lock screen: the picture is hidden behind a notice', (tester) async {
-    await boot(tester);
-    await enterSession(tester);
-    socket.fromPc({'t': 'desk', 'state': 'secure'});
+    await snap(2);
+    await tester.tap(find.byKey(const ValueKey('menu-handle')));
     await tester.pump();
-    expect(find.text(t('desk_protected')), findsOneWidget);
-    socket.fromPc({'t': 'desk', 'state': 'user'});
+    for (var i = 0; i < 8; i++) {
+      await tester.pump(const Duration(milliseconds: 40));
+      await snap();
+    }
+    await snap(6);
+    await tester.tap(find.byKey(const ValueKey('menu-mouse')));
     await tester.pump();
-    expect(find.text(t('desk_protected')), findsNothing);
-  });
-
-  testWidgets('disconnect button ends the session and returns to the connect page', (tester) async {
-    await boot(tester);
-    await enterSession(tester);
-    await tester.tap(find.byKey(const ValueKey('b-end')));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 50));
-    expect(c.sess, isNull);
-    expect(find.byKey(const ValueKey('btn-connect')), findsOneWidget);
-    expect(pc.received.any((m) => m['t'] == 'bye' && m['reason'] == 'closed'), isTrue);
-    expect(awake.last, isFalse, reason: 'the screen may sleep again');
-  });
-
-  testWidgets('settings: every control changes the stored value; defaults come back with one button', (tester) async {
-    await boot(tester);
-    await tester.tap(find.byKey(const ValueKey('b-settings')));
-    await tester.pumpAndSettle();
-    expect(find.text(t('s_server_addr')), findsOneWidget);
-    expect(find.byKey(const ValueKey('quality-numbers')), findsOneWidget);
-    await shot(tester, boundary, '07-settings');
-    // server address: validated, normalised
-    await tester.enterText(find.byKey(const ValueKey('s-server')), 'my.relay.example');
-    await tester.testTextInput.receiveAction(TextInputAction.done);
-    await tester.pump();
-    expect(settings.server, 'wss://my.relay.example');
-    await tester.enterText(find.byKey(const ValueKey('s-server')), 'not a url');
-    await tester.testTextInput.receiveAction(TextInputAction.done);
-    await tester.pump();
-    expect(find.text(t('s_server_bad')), findsOneWidget);
-    expect(settings.server, 'wss://my.relay.example', reason: 'the bad one was not stored');
-    // quality: custom shows the three sliders
-    await tester.tap(find.text(t('q_custom')));
-    await tester.pumpAndSettle();
-    expect(settings.quality, 'custom');
-    expect(find.byKey(const ValueKey('s-fps')), findsOneWidget);
-    await tester.drag(find.byKey(const ValueKey('s-fps')), const Offset(-120, 0));
-    await tester.pump();
-    expect(settings.customFps, isNot(kCustomQualityStart.fps));
-    await shot(tester, boundary, '08-settings-custom');
-    // switches
-    await tester.scrollUntilVisible(find.byKey(const ValueKey('s-direct')), 300, scrollable: find.byType(Scrollable).first);
-    await tester.tap(find.byKey(const ValueKey('s-direct')));
-    await tester.pump();
+    for (var i = 0; i < 8; i++) {
+      await tester.pump(const Duration(milliseconds: 40));
+      await snap();
+    }
+    await snap(4);
     expect(settings.directTouch, isTrue);
-    await tester.tap(find.byKey(const ValueKey('s-invert')));
-    await tester.pump();
-    expect(settings.invertScroll, isTrue);
-    await tester.scrollUntilVisible(find.byKey(const ValueKey('s-remember')), 300, scrollable: find.byType(Scrollable).first);
-    expect(settings.rememberPassword, isFalse, reason: 'the password is not kept unless asked');
-    await tester.tap(find.byKey(const ValueKey('s-remember')));
-    await tester.pump();
-    expect(settings.rememberPassword, isTrue);
-    // back to the defaults
-    await tester.scrollUntilVisible(find.byKey(const ValueKey('s-reset')), 300, scrollable: find.byType(Scrollable).first);
-    await shot(tester, boundary, '09-settings-bottom');
-    await tester.tap(find.byKey(const ValueKey('s-reset')));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text(t('yes')));
-    await tester.pumpAndSettle();
-    expect(settings.server, kDefaultServer);
-    expect(settings.quality, 'speed');
-    expect(settings.directTouch, kDefaultDirectTouch);
-    expect(settings.invertScroll, kDefaultInvertScroll);
-    expect(settings.rememberPassword, kDefaultRememberPassword);
-    expect(settings.customFps, kCustomQualityStart.fps);
+    writeGif('demo-touchpad-menu.gif', frames);
+    expect(frames.length, greaterThan(20));
   });
 
-  testWidgets('settings survive a restart of the app (stored values are read back and clamped)', (tester) async {
-    SharedPreferences.setMockInitialValues({'server': 'wss://other.example:8443', 'quality': 'custom', 'custom_fps': 999, 'sens': 0.01, 'direct': true, 'last_id': '555000111', 'bogus': 'x'});
-    final s = AppSettings(await SharedPreferences.getInstance());
-    expect(s.server, 'wss://other.example:8443');
-    expect(s.quality, 'custom');
-    expect(s.customFps, kMaxFps, reason: 'clamped to the allowed range');
-    expect(s.sensitivity, kMinSensitivity);
-    expect(s.directTouch, isTrue);
-    expect(s.lastDeviceId, '555000111');
-    expect(s.qualityNumbers.fps, kMaxFps);
-    SharedPreferences.setMockInitialValues({'server': 'javascript:alert(1)', 'quality': 'hacked', 'last_id': 'abc'});
-    final b = AppSettings(await SharedPreferences.getInstance());
-    expect(b.server, kDefaultServer);
-    expect(b.quality, 'speed');
-    expect(b.lastDeviceId, '');
-  });
-
-  testWidgets('the password is only remembered when the person turned that on, and "forget" removes it', (tester) async {
-    await boot(tester, prefs: {'remember_pw': true});
+  testWidgets('auto quality off: the PC is told this phone does not do it', (
+    tester,
+  ) async {
+    await boot(tester, prefs: {'auto_quality': false});
     await enterSession(tester);
-    expect(await c.identities.passwordFor('555000111'), 'ABCD1234');
-    await tester.tap(find.byKey(const ValueKey('b-end')));
-    await tester.pump();
+    expect(pc.received.where((m) => m['t'] == 'hello').single['caps'], {
+      'fa': true,
+      'aq': false,
+    });
+  });
+
+  testWidgets('original size at the start of a session when Settings say so', (
+    tester,
+  ) async {
+    await boot(tester, prefs: {'fit': 'original'});
+    await enterSession(tester);
     await tester.pump(const Duration(milliseconds: 50));
-    expect(tester.widget<TextField>(find.byKey(const ValueKey('in-id'))).controller!.text, '555 000 111');
-    await c.forgetSaved();
-    expect(await c.identities.passwordFor('555000111'), isNull);
-    expect(settings.lastDeviceId, '');
+    expect(c.zoomedIn, isTrue);
   });
 
-  testWidgets('without "remember password" nothing of the password is stored anywhere', (tester) async {
-    await boot(tester);
-    await enterSession(tester);
-    expect(secrets.data.keys.toSet(), {'relay_id', 'relay_key'});
-    expect(secrets.data.values.any((v) => v.contains('ABCD')), isFalse);
-    final p = await SharedPreferences.getInstance();
-    expect(p.getKeys().any((k) => '${p.get(k)}'.contains('ABCD')), isFalse);
-  });
+  testWidgets(
+    'screenshot: the PC screen goes to the phone\'s pictures as a PNG',
+    (tester) async {
+      await boot(tester);
+      await enterSession(tester);
+      await menuTap(tester, 'shot');
+      await settle(tester, 100);
+      expect(saver.saved, hasLength(1));
+      final png = saver.saved.single.png;
+      expect(png.sublist(0, 8), [
+        0x89,
+        0x50,
+        0x4e,
+        0x47,
+        0x0d,
+        0x0a,
+        0x1a,
+        0x0a,
+      ]);
+      expect(
+        saver.saved.single.name,
+        matches(RegExp(r'^zakilink-\d{8}-\d{6}$')),
+      );
+      expect(find.text(t('shot_saved')), findsOneWidget);
+      saver.ok = false;
+      await menuTap(tester, 'shot');
+      await settle(tester, 100);
+      expect(find.text(t('shot_failed')), findsOneWidget);
+    },
+  );
+
+  // ------------------------------------------------------------------------------------------ device list
+  testWidgets(
+    'device list: a session adds the device to the recents, the star makes it a favourite, one tap connects with the saved password',
+    (tester) async {
+      await boot(tester, prefs: {'remember_pw': true});
+      expect(find.byKey(const ValueKey('device-list')), findsNothing);
+      await enterSession(tester);
+      await menuTap(tester, 'end');
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(find.byKey(const ValueKey('dev-555000111')), findsOneWidget);
+      expect(find.text(t('dev_recent')), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('dev-555000111')),
+          matching: find.text('مكتب أحمد'),
+        ),
+        findsOneWidget,
+        reason: 'the name the PC gave itself',
+      );
+      await tester.tap(find.byKey(const ValueKey('fav-555000111')));
+      await tester.pump();
+      expect(find.text(t('dev_favorites')), findsOneWidget);
+      expect(find.text(t('dev_recent')), findsNothing);
+      await shot(tester, boundary, '15-device-list');
+      // one tap on it: a session, no typing
+      pc.received.clear();
+      await tester.tap(find.byKey(const ValueKey('dev-555000111')));
+      await tester.pump();
+      await settle(tester, 250);
+      expect(c.sess, isNotNull);
+      expect(pc.received.where((m) => m['t'] == 'connect'), hasLength(1));
+    },
+  );
+
+  testWidgets(
+    'device list: without a saved password a tap fills the number and asks for the password; long press forgets the device',
+    (tester) async {
+      await boot(tester);
+      await enterSession(tester);
+      await menuTap(tester, 'end');
+      await tester.pump(const Duration(milliseconds: 100));
+      pc.received.clear();
+      await tester.tap(find.byKey(const ValueKey('dev-555000111')));
+      await tester.pump();
+      await settle(tester, 100);
+      expect(pc.received.where((m) => m['t'] == 'connect'), isEmpty);
+      expect(find.byKey(const ValueKey('dev-hint')), findsOneWidget);
+      expect(
+        tester
+            .widget<TextField>(find.byKey(const ValueKey('in-id')))
+            .controller!
+            .text,
+        '555 000 111',
+      );
+      await tester.longPress(find.byKey(const ValueKey('dev-555000111')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(t('yes')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('dev-555000111')), findsNothing);
+      expect(c.devices.isEmpty, isTrue);
+    },
+  );
+
+  testWidgets(
+    'settings: every control changes the stored value; defaults come back with one button',
+    (tester) async {
+      await boot(tester);
+      await tester.tap(find.byKey(const ValueKey('b-settings')));
+      await tester.pumpAndSettle();
+      expect(find.text(t('s_server_addr')), findsOneWidget);
+      expect(find.byKey(const ValueKey('quality-numbers')), findsOneWidget);
+      await shot(tester, boundary, '07-settings');
+      // server address: validated, normalised
+      await tester.enterText(
+        find.byKey(const ValueKey('s-server')),
+        'my.relay.example',
+      );
+      await tester.testTextInput.receiveAction(TextInputAction.done);
+      await tester.pump();
+      expect(settings.server, 'wss://my.relay.example');
+      await tester.enterText(
+        find.byKey(const ValueKey('s-server')),
+        'not a url',
+      );
+      await tester.testTextInput.receiveAction(TextInputAction.done);
+      await tester.pump();
+      expect(find.text(t('s_server_bad')), findsOneWidget);
+      expect(
+        settings.server,
+        'wss://my.relay.example',
+        reason: 'the bad one was not stored',
+      );
+      // quality: custom shows the three sliders
+      await tester.tap(find.text(t('q_custom')));
+      await tester.pumpAndSettle();
+      expect(settings.quality, 'custom');
+      expect(find.byKey(const ValueKey('s-fps')), findsOneWidget);
+      await tester.drag(
+        find.byKey(const ValueKey('s-fps')),
+        const Offset(-120, 0),
+      );
+      await tester.pump();
+      expect(settings.customFps, isNot(kCustomQualityStart.fps));
+      await shot(tester, boundary, '08-settings-custom');
+      // switches
+      await reveal(tester, 's-direct');
+      await tester.tap(find.byKey(const ValueKey('s-direct')));
+      await tester.pump();
+      expect(settings.directTouch, isTrue);
+      await reveal(tester, 's-invert');
+      await tester.tap(find.byKey(const ValueKey('s-invert')));
+      await tester.pump();
+      expect(settings.invertScroll, isTrue);
+      await reveal(tester, 's-remember');
+      expect(
+        settings.rememberPassword,
+        isFalse,
+        reason: 'the password is not kept unless asked',
+      );
+      await tester.tap(find.byKey(const ValueKey('s-remember')));
+      await tester.pump();
+      expect(settings.rememberPassword, isTrue);
+      // back to the defaults
+      await reveal(tester, 's-reset');
+      await shot(tester, boundary, '09-settings-bottom');
+      await tester.tap(find.byKey(const ValueKey('s-reset')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(t('yes')));
+      await tester.pumpAndSettle();
+      expect(settings.server, kDefaultServer);
+      expect(settings.quality, 'speed');
+      expect(settings.directTouch, kDefaultDirectTouch);
+      expect(settings.invertScroll, kDefaultInvertScroll);
+      expect(settings.rememberPassword, kDefaultRememberPassword);
+      expect(settings.customFps, kCustomQualityStart.fps);
+    },
+  );
+
+  testWidgets(
+    'settings survive a restart of the app (stored values are read back and clamped)',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({
+        'server': 'wss://other.example:8443',
+        'quality': 'custom',
+        'custom_fps': 999,
+        'sens': 0.01,
+        'direct': true,
+        'last_id': '555000111',
+        'bogus': 'x',
+      });
+      final s = AppSettings(await SharedPreferences.getInstance());
+      expect(s.server, 'wss://other.example:8443');
+      expect(s.quality, 'custom');
+      expect(s.customFps, kMaxFps, reason: 'clamped to the allowed range');
+      expect(s.sensitivity, kMinSensitivity);
+      expect(s.directTouch, isTrue);
+      expect(s.lastDeviceId, '555000111');
+      expect(s.qualityNumbers.fps, kMaxFps);
+      SharedPreferences.setMockInitialValues({
+        'server': 'javascript:alert(1)',
+        'quality': 'hacked',
+        'last_id': 'abc',
+      });
+      final b = AppSettings(await SharedPreferences.getInstance());
+      expect(b.server, kDefaultServer);
+      expect(b.quality, 'speed');
+      expect(b.lastDeviceId, '');
+    },
+  );
+
+  testWidgets(
+    'the password is only remembered when the person turned that on, and "forget" removes it',
+    (tester) async {
+      await boot(tester, prefs: {'remember_pw': true});
+      await enterSession(tester);
+      expect(await c.identities.passwordFor('555000111'), 'ABCD1234');
+      await menuTap(tester, 'end');
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(
+        tester
+            .widget<TextField>(find.byKey(const ValueKey('in-id')))
+            .controller!
+            .text,
+        '555 000 111',
+      );
+      await c.forgetSaved();
+      expect(await c.identities.passwordFor('555000111'), isNull);
+      expect(settings.lastDeviceId, '');
+      expect(
+        c.devices.find('555000111'),
+        isNotNull,
+        reason: 'the device stays in the list; only its password is gone',
+      );
+    },
+  );
+
+  testWidgets(
+    'without "remember password" nothing of the password is stored anywhere',
+    (tester) async {
+      await boot(tester);
+      await enterSession(tester);
+      expect(secrets.data.keys.toSet(), {'relay_id', 'relay_key'});
+      expect(
+        (await SharedPreferences.getInstance()).getString('devices'),
+        isNot(contains('ABCD')),
+      );
+      expect(secrets.data.values.any((v) => v.contains('ABCD')), isFalse);
+      final p = await SharedPreferences.getInstance();
+      expect(p.getKeys().any((k) => '${p.get(k)}'.contains('ABCD')), isFalse);
+    },
+  );
 
   test('every text key used in the code exists in the one Arabic file, and no Arabic sits anywhere else', () {
     final used = <String>{};
     final arabic = RegExp(r'[؀-ۿ]');
-    for (final f in Directory('lib').listSync(recursive: true).whereType<File>().where((f) => f.path.endsWith('.dart'))) {
+    for (final f
+        in Directory('lib')
+            .listSync(recursive: true)
+            .whereType<File>()
+            .where((f) => f.path.endsWith('.dart'))) {
       if (f.path.endsWith('l10n/ar.dart')) continue;
-      final src = f.readAsStringSync().replaceAll(RegExp(r'//[^\n]*'), ''); // comments may quote Arabic; code may not
+      final src = f.readAsStringSync().replaceAll(
+        RegExp(r'//[^\n]*'),
+        '',
+      ); // comments may quote Arabic; code may not
       for (final m in RegExp(r"""\bt\('([a-z0-9_]+)'""").allMatches(src)) {
         used.add(m[1]!);
       }
-      for (final m in RegExp(r"""'((?:k_|q_|s_|err_|ended_|mode_)[a-z0-9_]+)'""").allMatches(src)) {
+      for (final m in RegExp(
+        r"""'((?:k_|q_|s_|err_|ended_|mode_)[a-z0-9_]+)'""",
+      ).allMatches(src)) {
         used.add(m[1]!);
       }
-      expect(arabic.hasMatch(src), isFalse, reason: '${f.path} has an Arabic literal: it belongs in l10n/ar.dart');
+      expect(
+        arabic.hasMatch(src),
+        isFalse,
+        reason: '${f.path} has an Arabic literal: it belongs in l10n/ar.dart',
+      );
     }
     final missing = used.where((k) => !kAr.containsKey(k)).toList();
     expect(missing, isEmpty, reason: 'keys without a text: $missing');
@@ -384,13 +1248,24 @@ void main() {
   });
 
   test('the version shown in About equals the version in pubspec.yaml', () {
-    final line = File('pubspec.yaml').readAsLinesSync().firstWhere((l) => l.startsWith('version:'));
+    final line = File('pubspec.yaml')
+        .readAsLinesSync()
+        .firstWhere((l) => l.startsWith('version:'));
     expect(line.split(':')[1].trim().split('+')[0], kAppVersion);
   });
 
   test('settings ranges are sane (the host clamps the same way)', () {
     expect(kMinFps, lessThan(kMaxFps));
-    expect(kQualityPresets.values.every((p) => p.fps >= kMinFps && p.fps <= kMaxFps && p.quality >= kMinJpegQuality && p.quality <= kMaxJpegQuality), isTrue);
+    expect(
+      kQualityPresets.values.every(
+        (p) =>
+            p.fps >= kMinFps &&
+            p.fps <= kMaxFps &&
+            p.quality >= kMinJpegQuality &&
+            p.quality <= kMaxJpegQuality,
+      ),
+      isTrue,
+    );
     expect(ui.Size.zero, ui.Size.zero);
   });
 }

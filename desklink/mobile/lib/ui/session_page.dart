@@ -1,15 +1,19 @@
-// The open session: the remote screen full size, a slim top bar, a notice line, and the keyboard / special keys / text panels.
+// The open session: the remote screen takes the whole display; everything else is in the quick menu on the screen edge
+// (touch mode, keyboard, special keys, screens, screenshot, clipboard, settings, end), plus a notice line and the panels.
 import 'package:material_ui/material_ui.dart';
 
 import '../core/gestures.dart';
 import '../core/viewer.dart';
 import '../l10n/ar.dart';
+import 'edge_menu.dart';
 import 'keyboard_catcher.dart';
 import 'keys_panel.dart';
+import 'screen_sheet.dart';
 import 'screen_view.dart';
+import 'settings_page.dart';
 import 'theme.dart';
 
-enum _Panel { none, keys, text }
+enum _Panel { none, keys, clip }
 
 class SessionPage extends StatefulWidget {
   const SessionPage({super.key, required this.controller});
@@ -20,6 +24,7 @@ class SessionPage extends StatefulWidget {
 
 class _SessionPageState extends State<SessionPage> {
   final FocusNode _kbFocus = FocusNode(debugLabel: 'remote keyboard');
+  final EdgeMenuController _menu = EdgeMenuController();
   _Panel _panel = _Panel.none;
 
   ViewerController get c => widget.controller;
@@ -32,6 +37,7 @@ class _SessionPageState extends State<SessionPage> {
 
   @override
   void dispose() {
+    _menu.dispose();
     _kbFocus.dispose();
     super.dispose();
   }
@@ -44,7 +50,8 @@ class _SessionPageState extends State<SessionPage> {
     }
   }
 
-  void _showPanel(_Panel p) => setState(() => _panel = _panel == p ? _Panel.none : p);
+  void _showPanel(_Panel p) =>
+      setState(() => _panel = _panel == p ? _Panel.none : p);
 
   String? _note() {
     final s = c.sess;
@@ -56,121 +63,160 @@ class _SessionPageState extends State<SessionPage> {
     return null;
   }
 
+  List<MenuEntry> _entries() {
+    final control = c.canControl;
+    final direct = c.gestures.mode == TouchMode.direct;
+    VoidCallback act(VoidCallback f) => () {
+      _menu.close();
+      f();
+    };
+    return [
+      if (control)
+        MenuEntry(
+          id: 'mouse',
+          icon: direct ? Icons.touch_app : Icons.mouse,
+          label: t('m_mouse'),
+          detail: t(direct ? 'mode_direct_short' : 'mode_trackpad_short'),
+          onTap: act(
+            () =>
+                c.setTouchMode(direct ? TouchMode.trackpad : TouchMode.direct),
+          ),
+        ),
+      if (control)
+        MenuEntry(
+          id: 'keyboard',
+          icon: Icons.keyboard,
+          label: t('m_keyboard'),
+          active: _kbFocus.hasFocus,
+          onTap: act(_toggleKeyboard),
+        ),
+      if (control)
+        MenuEntry(
+          id: 'keys',
+          icon: Icons.keyboard_command_key,
+          label: t('m_keys'),
+          active: _panel == _Panel.keys,
+          onTap: act(() => _showPanel(_Panel.keys)),
+        ),
+      MenuEntry(
+        id: 'screens',
+        icon: Icons.desktop_windows,
+        label: t('m_screens'),
+        onTap: act(() => showScreenSheet(context, c)),
+      ),
+      MenuEntry(
+        id: 'shot',
+        icon: Icons.photo_camera,
+        label: t('m_shot'),
+        onTap: act(() => c.takeScreenshot()),
+      ),
+      if (control)
+        MenuEntry(
+          id: 'clip',
+          icon: Icons.content_paste,
+          label: t('m_clip'),
+          detail: t(
+            c.settings.clipboardSync ? 'clip_sync_on' : 'clip_sync_off',
+          ),
+          active: _panel == _Panel.clip,
+          onTap: act(() => _showPanel(_Panel.clip)),
+        ),
+      MenuEntry(
+        id: 'settings',
+        icon: Icons.settings,
+        label: t('m_settings'),
+        onTap: act(
+          () => Navigator.of(context).push(
+            MaterialPageRoute<void>(
+              builder: (_) => SettingsPage(controller: c),
+            ),
+          ),
+        ),
+      ),
+      MenuEntry(
+        id: 'end',
+        icon: Icons.power_settings_new,
+        label: t('m_end'),
+        danger: true,
+        onTap: c.endSession,
+      ),
+    ];
+  }
+
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
-      listenable: Listenable.merge([c, c.settings]),
+      listenable: Listenable.merge([c, c.settings, _menu]),
       builder: (context, _) {
         final control = c.canControl;
         final note = _note();
-        final zoomed = c.gestures.view.scale > 1.001;
         return PopScope(
           canPop: false,
           onPopInvokedWithResult: (didPop, _) {
             if (didPop) return;
-            if (_panel != _Panel.none) {
+            if (_menu.isOpen) {
+              _menu.close();
+            } else if (_panel != _Panel.none) {
               setState(() => _panel = _Panel.none);
             } else if (_kbFocus.hasFocus) {
               _kbFocus.unfocus();
             } else {
-              c.endSession();
+              _menu.open();
             }
           },
           child: Scaffold(
             backgroundColor: kStageColor,
             resizeToAvoidBottomInset: true,
             body: SafeArea(
-              child: Column(children: [
-                _TopBar(
-                  controller: c,
-                  keyboardOpen: _kbFocus.hasFocus,
-                  panel: _panel,
-                  zoomed: zoomed,
-                  onKeyboard: _toggleKeyboard,
-                  onKeys: () => _showPanel(_Panel.keys),
-                  onText: () => _showPanel(_Panel.text),
-                ),
-                if (note != null)
-                  Container(
-                    key: const ValueKey('note'),
-                    width: double.infinity,
-                    color: const Color(0xFF3A2A12),
-                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                    child: Text(note, textAlign: TextAlign.center, style: const TextStyle(fontSize: 13, color: Color(0xFFFFD58A))),
+              child: Column(
+                children: [
+                  if (note != null)
+                    Container(
+                      key: const ValueKey('note'),
+                      width: double.infinity,
+                      color: const Color(0xFF3A2A12),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 6,
+                      ),
+                      child: Text(
+                        note,
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(
+                          fontSize: 13,
+                          color: Color(0xFFFFD58A),
+                        ),
+                      ),
+                    ),
+                  Expanded(
+                    child: Stack(
+                      children: [
+                        ScreenView(controller: c),
+                        KeyboardCatcher(
+                          keys: c.keys,
+                          focusNode: _kbFocus,
+                          enabled: control,
+                        ),
+                        EdgeMenu(
+                          controller: _menu,
+                          entries: _entries(),
+                          rightSide: c.settings.menuSide == 'right',
+                          animMs: c.settings.menuAnimMs,
+                          haptics: c.settings.haptics,
+                        ),
+                      ],
+                    ),
                   ),
-                Expanded(
-                  child: Stack(children: [
-                    ScreenView(controller: c),
-                    KeyboardCatcher(keys: c.keys, focusNode: _kbFocus, enabled: control),
-                  ]),
-                ),
-                if (_panel == _Panel.keys && control) KeysPanel(controller: c),
-                if (_panel == _Panel.text && control)
-                  TextPanel(onSend: (text) => c.keys.pasteText(text, thenPaste: true)),
-              ]),
+                  if (_panel == _Panel.keys && control)
+                    KeysPanel(controller: c),
+                  if (_panel == _Panel.clip && control)
+                    ClipPanel(controller: c),
+                ],
+              ),
             ),
           ),
         );
       },
-    );
-  }
-}
-
-class _TopBar extends StatelessWidget {
-  const _TopBar({
-    required this.controller,
-    required this.keyboardOpen,
-    required this.panel,
-    required this.zoomed,
-    required this.onKeyboard,
-    required this.onKeys,
-    required this.onText,
-  });
-  final ViewerController controller;
-  final bool keyboardOpen, zoomed;
-  final _Panel panel;
-  final VoidCallback onKeyboard, onKeys, onText;
-
-  @override
-  Widget build(BuildContext context) {
-    final c = controller;
-    final control = c.canControl;
-    final qLabel = t(switch (c.settings.quality) { 'balanced' => 'q_balanced', 'custom' => 'q_custom', _ => 'q_speed' });
-    final direct = c.gestures.mode == TouchMode.direct;
-    Widget btn(String key, IconData icon, String tip, VoidCallback onTap, {bool on = false, Color? color}) => IconButton(
-          key: ValueKey(key),
-          tooltip: tip,
-          onPressed: onTap,
-          isSelected: on,
-          icon: Icon(icon, color: color ?? (on ? kBrandLight : null)),
-          visualDensity: VisualDensity.compact,
-        );
-    return Container(
-      color: kBarColor,
-      height: 48,
-      padding: const EdgeInsets.symmetric(horizontal: 4),
-      child: Row(children: [
-        Expanded(
-          child: SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: Row(children: [
-              TextButton.icon(
-                key: const ValueKey('b-quality'),
-                onPressed: c.cycleQuality,
-                icon: const Icon(Icons.speed, size: 18),
-                label: Text(qLabel),
-              ),
-              if (control) btn('b-mode', direct ? Icons.touch_app : Icons.mouse, t(direct ? 'mode_direct' : 'mode_trackpad'), () => c.setTouchMode(direct ? TouchMode.trackpad : TouchMode.direct)),
-              if (control) btn('b-kb', Icons.keyboard, t('keyboard'), onKeyboard, on: keyboardOpen),
-              if (control) btn('b-keys', Icons.keyboard_command_key, t('special_keys'), onKeys, on: panel == _Panel.keys),
-              if (control) btn('b-text', Icons.content_paste_go, t('send_text'), onText, on: panel == _Panel.text),
-              if (control) btn('b-lang', Icons.translate, t('kbd_lang'), c.switchRemoteLanguage),
-              if (zoomed) btn('b-zoom', Icons.zoom_out_map, t('reset_zoom'), c.gestures.resetView),
-            ]),
-          ),
-        ),
-        btn('b-end', Icons.power_settings_new, t('disconnect'), c.endSession, color: const Color(0xFFE5675A)),
-      ]),
     );
   }
 }

@@ -73,3 +73,24 @@ Uint8List desktopJpeg({int w = 960, int h = 540}) {
   }
   return Uint8List.fromList(img.encodeJpg(im, quality: 85));
 }
+
+/// One frame of the widget tree as a bitmap (for the animated demo).
+Future<img.Image> grab(WidgetTester tester, GlobalKey boundary, {double pixelRatio = 0.8}) async {
+  late img.Image out;
+  await tester.runAsync(() async {
+    final ro = boundary.currentContext!.findRenderObject()! as RenderRepaintBoundary;
+    final image = await ro.toImage(pixelRatio: pixelRatio);
+    final bytes = (await image.toByteData(format: ui.ImageByteFormat.rawRgba))!;
+    out = img.Image.fromBytes(width: image.width, height: image.height, bytes: bytes.buffer, numChannels: 4);
+  });
+  return out;
+}
+
+/// Writes frames as an animated GIF ([ms] per frame; the last one stays [holdMs]).
+void writeGif(String name, List<img.Image> frames, {int ms = 70, int holdMs = 900}) {
+  final enc = img.GifEncoder(repeat: 0, samplingFactor: 20);
+  for (var i = 0; i < frames.length; i++) {
+    enc.addFrame(frames[i], duration: ((i == frames.length - 1 ? holdMs : ms) / 10).round());
+  }
+  File('${screensDir().path}/$name').writeAsBytesSync(enc.finish()!);
+}
