@@ -835,6 +835,7 @@ void main() {
       expect(pc.received.where((m) => m['t'] == 'hello').single['caps'], {
         'fa': true,
         'aq': true,
+        'rec': true,
       });
       expect(
         pc.received
@@ -1001,6 +1002,29 @@ void main() {
     final sent = pc.received.where((m) => m['t'] == 'ctrl' && m['op'] == 'restart').toList();
     expect(sent.length, 1);
     expect(sent.single['force'], isTrue);
+  });
+
+  testWidgets('«the session is being recorded»: a red banner with a timer shows while the PC says so, cannot be closed, and goes only when the PC says off', (tester) async {
+    await boot(tester);
+    await enterSession(tester);
+    expect(find.byKey(const ValueKey('rec-banner')), findsNothing, reason: 'nothing is recorded unless the PC says so');
+    socket.fromPc({'t': 'ctrl', 'op': 'rec', 'on': true, 'ago': 65000});
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(find.byKey(const ValueKey('rec-banner')), findsOneWidget);
+    expect(find.textContaining('0:01:0'), findsOneWidget, reason: 'the time recorded so far, from the PC\'s «ago»');
+    // nothing on it closes it: no button, and a tap changes nothing
+    expect(find.descendant(of: find.byKey(const ValueKey('rec-banner')), matching: find.byType(IconButton)), findsNothing);
+    expect(find.descendant(of: find.byKey(const ValueKey('rec-banner')), matching: find.byType(TextButton)), findsNothing);
+    await tester.tap(find.byKey(const ValueKey('rec-banner')), warnIfMissed: false);
+    await tester.pump(const Duration(seconds: 2));
+    expect(find.byKey(const ValueKey('rec-banner')), findsOneWidget, reason: 'it stays; the timer keeps counting');
+    expect(find.textContaining('0:01:0'), findsOneWidget);
+    // a link problem shows its own note under it; the banner is still there
+    socket.fromPc({'t': 'ctrl', 'op': 'rec', 'on': false});
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(find.byKey(const ValueKey('rec-banner')), findsNothing, reason: 'the PC stopped recording');
   });
 
   testWidgets('«hide the other screen»: in the menu by default with control; one tap asks, the PC\'s answer flips the entry; a view-only session has none', (tester) async {
@@ -1211,6 +1235,7 @@ void main() {
     expect(pc.received.where((m) => m['t'] == 'hello').single['caps'], {
       'fa': true,
       'aq': false,
+      'rec': true,
     });
   });
 

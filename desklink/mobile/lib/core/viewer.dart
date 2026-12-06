@@ -40,6 +40,8 @@ class Session {
   bool secure = false; // the person at the PC allowed the lock screen / UAC / Ctrl+Alt+Del for this session
   bool aqOn = false; // the PC lowered the quality because the line is slow
   bool blanked = false; // the PC's screen is hidden from the room right now (the PC confirmed; it lifts it by itself when we go)
+  DateTime? recSince; // the PC says it records this session (since when): the red banner shows until it says it stopped or the session ends
+  bool get recording => recSince != null;
   bool restarting = false; // a restart of the PC / its app was confirmed: when it goes down the phone walks back in by itself
   Uint8List? latest;
   bool decoding = false;
@@ -584,7 +586,7 @@ class ViewerController extends ChangeNotifier {
       't': 'hello',
       'to': p.to,
       'name': t('device_name'),
-      'caps': {'fa': true, 'aq': settings.autoQuality},
+      'caps': {'fa': true, 'aq': settings.autoQuality, 'rec': true},
     });
     final info = parseAccept(m);
     devices.touch(p.to.toString(), info.name);
@@ -1153,6 +1155,23 @@ class ViewerController extends ChangeNotifier {
     switch (m['op']) {
       case 'return':
         if (s != null && from == s.id) _onReturnOffer(s, m);
+      case 'rec':
+        // The PC records this session (its owner switched it on) and says so; it only does so because we announced that we show this.
+        // `ago` = how long it has been recording, so the timer is right for a viewer that joined or came back later.
+        if (s != null && from == s.id) {
+          if (m['on'] == true) {
+            final ago = m['ago'];
+            final ms = ago is num && ago.isFinite ? ago.clamp(0, 7 * 24 * 3600 * 1000).toInt() : 0;
+            final first = !s.recording;
+            s.recSince = _now().subtract(Duration(milliseconds: ms));
+            if (first) _notice(Notice(t('rec_started_note'), seconds: 6));
+          } else if (m['on'] == false) {
+            // only an explicit «off» removes the banner: junk or a missing flag never does
+            if (s.recording) _notice(Notice(t('rec_stopped_note'), seconds: 4));
+            s.recSince = null;
+          }
+          notifyListeners();
+        }
       case 'blank_ok':
         if (s != null && from == s.id) {
           s.blanked = m['on'] == true;

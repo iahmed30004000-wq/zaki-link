@@ -108,7 +108,7 @@ void main() {
     expect(v.sess!.info.screens.length, 2);
     expect(v.sess!.info.monitor, 0, reason: 'the primary screen');
     final hello = await host.next((m) => m['t'] == 'hello', fromStart: true);
-    expect(hello['caps'], {'fa': true, 'aq': true}, reason: 'JPEG with flow control only: no h264 / voice / files in phase 1');
+    expect(hello['caps'], {'fa': true, 'aq': true, 'rec': true}, reason: 'JPEG with flow control only (no h264 / voice / files in phase 1); rec = this app shows the permanent «recording» banner, which is what lets a PC record at all');
     expect(hello['name'], t('device_name'));
     final cfg = await host.next((m) => m['t'] == 'ctrl' && m['op'] == 'cfg', fromStart: true);
     expect(cfg['fps'], 15);
@@ -784,6 +784,54 @@ void main() {
       await connected();
       expect(v.blankAvailable, isFalse, reason: 'a view-only session cannot hide anything');
       expect(v.requestBlank(true), isFalse);
+    });
+  }, skip: skip);
+
+
+  // ---------------------------------------------------------------- the PC records the session: the phone shows it, always
+  group('recording banner', () {
+    test('the PC says it records: the phone shows it (since = now - ago), says so once, and keeps it until the PC says off', () async {
+      await connected();
+      expect(v.sess!.recording, isFalse);
+      final t0 = DateTime.now();
+      host.send({'t': 'ctrl', 'to': v.me.id, 'op': 'rec', 'on': true, 'since': 1, 'ago': 65000});
+      await until(() => v.sess?.recording == true, what: 'the banner state');
+      final shown = v.sess!.recSince!;
+      expect(shown.isBefore(t0.subtract(const Duration(seconds: 64))), isTrue, reason: 'the timer counts from when the PC started, not from now');
+      expect(shown.isAfter(t0.subtract(const Duration(seconds: 90))), isTrue);
+      expect(notices.where((n) => n.text == t('rec_started_note')).length, 1);
+      host.send({'t': 'ctrl', 'to': v.me.id, 'op': 'rec', 'on': true, 'ago': 70000}); // the PC repeats it now and then
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      expect(notices.where((n) => n.text == t('rec_started_note')).length, 1, reason: 'a repeat is not announced again');
+      expect(v.sess!.recording, isTrue);
+      // the line to the PC drops and returns: the banner stays (the PC repeats the state when we are back)
+      lastSocket!.close();
+      await until(() => v.linkDown, what: 'the line to be seen as down');
+      expect(v.sess!.recording, isTrue, reason: 'never hide it just because the line is down');
+    });
+
+    test('only the PC of this session can turn it on or off; the PC\'s off removes it', () async {
+      await connected();
+      host.send({'t': 'ctrl', 'to': v.me.id, 'op': 'rec', 'on': true, 'ago': 0});
+      await until(() => v.sess?.recording == true);
+      // junk is not an «off»
+      host.send({'t': 'ctrl', 'to': v.me.id, 'op': 'rec', 'on': 'false'});
+      host.send({'t': 'ctrl', 'to': v.me.id, 'op': 'rec'});
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      expect(v.sess!.recording, isTrue);
+      host.send({'t': 'ctrl', 'to': v.me.id, 'op': 'rec', 'on': false});
+      await until(() => v.sess?.recording == false, what: 'the off message');
+      expect(notices.map((n) => n.text), contains(t('rec_stopped_note')));
+    });
+
+    test('a new session starts without the banner (the PC says it again if it records)', () async {
+      await connected();
+      host.send({'t': 'ctrl', 'to': v.me.id, 'op': 'rec', 'on': true, 'ago': 0});
+      await until(() => v.sess?.recording == true);
+      v.endSession();
+      await host.next((m) => m['t'] == 'bye');
+      await connected();
+      expect(v.sess!.recording, isFalse);
     });
   }, skip: skip);
 

@@ -21,6 +21,7 @@ mod input;
 mod own_window;
 mod picture;
 mod power;
+mod recorder;
 mod route;
 mod restart;
 mod secret;
@@ -440,6 +441,38 @@ fn blackout_status() -> (bool, bool) {
     blackout::status()
 }
 
+/// Session recording (the page decided it is allowed: the setting is on and every viewer announced it can show the "recording"
+/// banner). Returns the folder. Only the JPEG frames the app already sends are kept; see recorder.rs.
+#[tauri::command]
+fn rec_start(label: String, fps: u32, segment_min: u32, max_mb: u32) -> Result<String, String> {
+    recorder::start(&label, fps, segment_min, max_mb).map(|d| d.to_string_lossy().into_owned())
+}
+
+/// One picture (the JPEG body of a frame, raw bytes).
+#[tauri::command]
+fn rec_frame(request: Request<'_>) -> Result<(), String> {
+    let InvokeBody::Raw(data) = request.body() else {
+        return Err("expected a raw body".into());
+    };
+    recorder::frame(data)
+}
+
+#[tauri::command]
+fn rec_stop() -> Result<(), String> {
+    recorder::stop()
+}
+
+/// (recording, finished segments, bytes of the segment being written, last write error or "")
+#[tauri::command]
+fn rec_status() -> (bool, u32, u64, String) {
+    recorder::status()
+}
+
+#[tauri::command]
+fn rec_open_folder() -> Result<(), String> {
+    recorder::open_folder()
+}
+
 /// One line in the per-user audit log (restarts, returns, kills of the app). The page never sends secrets here.
 #[tauri::command]
 fn audit_log(line: String) {
@@ -538,6 +571,12 @@ fn main() {
             };
             let win_w = 1000f64.min(sw * 0.94);
             let win_h = 680f64.min(sh * 0.82);
+            // a recording cut by a crash or a kill is finished (made playable) now, even if recording stays off
+            if let Some(dir) = recorder::default_dir() {
+                let _ = std::thread::Builder::new().name("zl-rec-repair".into()).spawn(move || {
+                    recorder::repair_dir(&dir);
+                });
+            }
             // old received `Clipboard*` folders (7+ days) are cleaned up in the background
             if let Ok(dl) = app.path().download_dir() {
                 let _ = std::thread::Builder::new().name("zl-sweep".into()).spawn(move || {
@@ -613,6 +652,11 @@ fn main() {
             system_restart,
             blackout_set,
             blackout_status,
+            rec_start,
+            rec_frame,
+            rec_stop,
+            rec_status,
+            rec_open_folder,
             app_alive,
             audit_log,
             return_save,
@@ -635,6 +679,7 @@ fn main() {
             // a normal exit: the watcher must not treat it as a kill
             if let tauri::RunEvent::Exit = event {
                 let _ = blackout::set(false);
+                let _ = recorder::stop();
                 watchdog::mark_clean(std::process::id());
             }
         });
