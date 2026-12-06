@@ -191,7 +191,11 @@ mod win {
         PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, SYNCHRONIZATION_SYNCHRONIZE,
     };
 
-    const MUTEX: &str = "Local\\ZakiLinkWatchdog";
+    /// One watcher per guarded process: the name carries the pid, so "a watcher exists" can never be mistaken for "a watcher guards
+    /// THIS app" (two copies of the app can run side by side: one started with the user's sign-in, one opened by hand).
+    fn mutex_name(pid: u32) -> String {
+        format!("Local\\ZakiLinkWatchdog-{pid}")
+    }
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     const DETACHED_PROCESS: u32 = 0x0000_0008;
 
@@ -208,10 +212,10 @@ mod win {
         }
     }
 
-    /// Is a watcher already running for this user session?
-    fn running() -> bool {
+    /// Is a watcher already guarding `pid`?
+    pub fn guarding(pid: u32) -> bool {
         unsafe {
-            let n = wide(MUTEX);
+            let n = wide(&mutex_name(pid));
             match OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, PCWSTR(n.as_ptr())) {
                 Ok(h) => {
                     let _ = CloseHandle(h);
@@ -291,10 +295,10 @@ mod win {
         std::fs::metadata(p).ok()?.modified().ok()
     }
 
-    /// Starts the watcher for `pid` unless one is already running. It is started through `cmd /c start`, so its parent is a
+    /// Starts the watcher for `pid` unless one already guards it. It is started through `cmd /c start`, so its parent is a
     /// short-lived cmd and "End process tree" on the app does not take the watcher with it.
     pub fn ensure(pid: u32) -> Result<bool, String> {
-        if running() {
+        if guarding(pid) {
             return Ok(false);
         }
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
@@ -315,16 +319,16 @@ mod win {
     pub fn run(pid: u32) -> i32 {
         let Ok(exe_path) = std::env::current_exe() else { return 1 };
         let exe = exe_path.to_string_lossy().into_owned();
-        // one watcher per user session
-        let _mutex = unsafe {
-            let n = wide(MUTEX);
-            let Ok(h) = CreateMutexW(None, true, PCWSTR(n.as_ptr())) else { return 1 };
-            let g = Guard(h);
-            if GetLastError() == ERROR_ALREADY_EXISTS {
-                return 0;
+        // one watcher per guarded process (it moves on to the new process each time it starts the app again)
+        let claim = |pid: u32| -> Option<Guard> {
+            unsafe {
+                let n = wide(&mutex_name(pid));
+                let h = CreateMutexW(None, true, PCWSTR(n.as_ptr())).ok()?;
+                let g = Guard(h);
+                (GetLastError() != ERROR_ALREADY_EXISTS).then_some(g)
             }
-            g
         };
+        let Some(mut _mutex) = claim(pid) else { return 0 };
         let stamp = mtime(&exe_path);
         let mut pid = pid;
         let mut since = now_ms();
@@ -368,6 +372,10 @@ mod win {
                         Ok(child) => {
                             pid = child.id();
                             since = now_ms();
+                            match claim(pid) {
+                                Some(g) => _mutex = g,   // the new app is guarded by this watcher from now on (the old claim is released)
+                                None => return 0,        // another watcher already took it
+                            }
                             crate::audit::log(&format!("watchdog: app started again, pid {pid}"));
                         }
                         Err(_) => std::thread::sleep(Duration::from_millis(5_000)),
@@ -378,7 +386,18 @@ mod win {
     }
 }
 
-/// Starts the watcher for this process when none runs. `Ok(true)` = started now, `Ok(false)` = already there.
+/// Is a watcher running that guards THIS process?
+#[cfg(windows)]
+pub fn guarding_me() -> bool {
+    win::guarding(std::process::id())
+}
+
+#[cfg(not(windows))]
+pub fn guarding_me() -> bool {
+    false
+}
+
+/// Starts the watcher for this process when none guards it. `Ok(true)` = started now, `Ok(false)` = already there.
 #[cfg(windows)]
 pub fn ensure() -> Result<bool, String> {
     clear_clean();
