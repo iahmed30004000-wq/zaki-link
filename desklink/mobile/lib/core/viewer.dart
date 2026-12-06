@@ -611,6 +611,11 @@ class ViewerController extends ChangeNotifier {
     if (s == null) return;
     if (notify) {
       _releaseAll(sendRelease: true);
+      // "lock the PC when I end the session": asked BEFORE the bye, only for a session the person ends himself and only with
+      // control. The PC does it only if its owner allowed that on his side (Settings there, off by default); otherwise it ignores it.
+      if (byMe && settings.lockOnEnd && s.info.control) {
+        _send({'t': 'ctrl', 'to': s.id, 'op': 'lock'});
+      }
       _send({'t': 'bye', 'to': s.id, 'reason': 'closed'});
       _endedAt[s.id] = DateTime.now();
     } else {

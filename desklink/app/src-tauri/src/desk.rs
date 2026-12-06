@@ -2,6 +2,17 @@
 //! it is not: neither the screen capture nor the input injection of this (ordinary) process works there,
 //! so the viewers must be told instead of being left looking at a frozen picture.
 
+/// Locks the workstation (`LockWorkStation`): the same as Win+L. Err(..) = it did not happen.
+#[cfg(windows)]
+pub fn lock_workstation() -> Result<(), String> {
+    unsafe { windows::Win32::System::Shutdown::LockWorkStation().map_err(|e| e.to_string()) }
+}
+
+#[cfg(not(windows))]
+pub fn lock_workstation() -> Result<(), String> {
+    Err("Windows only".into())
+}
+
 #[cfg(windows)]
 pub fn locked() -> bool {
     use windows::Win32::Foundation::{E_ACCESSDENIED, HANDLE};

@@ -87,7 +87,7 @@ const S = {
   ws: null, online: false, wsState: 'off',
   id: store.get('id'), key: store.get('key'), pw: store.get('pw'),
   server: store.get('server', DEFAULT_SERVER),
-  rotate: store.get('rotate', true), unattended: store.get('unattended', false), clipSync: store.get('clipsync', true),
+  rotate: store.get('rotate', true), remoteLock: store.get('remotelock', false), unattended: store.get('unattended', false), clipSync: store.get('clipsync', true),
   clipFiles: store.get('clipfiles', false),   // opt-in: every Explorer Ctrl+C would otherwise be offered to the peer
   autoQuality: store.get('autoquality', true),   // a slow line lowers the picture to the "speed" settings for a while (with a notice)
   direct: store.get('direct', false),   // opt-in: peer-to-peer data channel next to the relay (default OFF)
@@ -760,6 +760,14 @@ function onCtrl(m, s) {
     invoke('request_frame');
   }
   else if (m.op === 'release') { if (S.controller === null || S.controller === s.id) invoke('release_all_input'); }
+  else if (m.op === 'lock') {
+    // A viewer that is ending its session asks for a Windows lock. Only when the person at THIS PC allowed it (Settings,
+    // off by default) and this viewer has control (see lock-gate.js). Anything else is ignored without an answer.
+    const why = ZLLock.lockDecision({ allowed: S.remoteLock, perms: s.perms, peerDown: s.peerDown, now: Date.now(), lastAt: S.lockedAt });
+    if (why !== 'ok') return void console.info('remote lock ignored: ' + why);
+    S.lockedAt = Date.now();
+    invoke('lock_workstation').then(() => toast(t('remote_locked'))).catch((e) => console.error('lock_workstation failed', e));
+  }
   else if (m.op === 'sas') {
     // Ctrl+Alt+Del: needs control AND the explicit secure grant, a CONNECTED helper, and the input turn.
     // Every failure is reported back to the viewer: it is never silently lost.
@@ -2243,6 +2251,7 @@ $('#btn-settings').addEventListener('click', async () => {
   try { $('#app-version').textContent = 'Zaki Link v' + await window.__TAURI__.app.getVersion(); } catch { /* ignore */ }
   $('#set-rotate').checked = S.rotate; $('#set-unattended').checked = S.unattended; $('#set-clip').checked = S.clipSync;
   $('#set-clipfiles').checked = S.clipFiles;
+  $('#set-remotelock').checked = S.remoteLock === true;
   $('#set-autoupdate').checked = upd.auto;
   $('#set-autoquality').checked = S.autoQuality;
   $('#set-direct').checked = S.direct; $('#set-h264').checked = S.h264;
@@ -2268,6 +2277,7 @@ $('#dlg-settings').addEventListener('close', () => {
   S.unattended = $('#set-unattended').checked; store.set('unattended', S.unattended);
   S.clipSync = $('#set-clip').checked; store.set('clipsync', S.clipSync);
   S.clipFiles = $('#set-clipfiles').checked; store.set('clipfiles', S.clipFiles);
+  S.remoteLock = $('#set-remotelock').checked; store.set('remotelock', S.remoteLock);
   upd.auto = $('#set-autoupdate').checked; store.set('autoupdate', upd.auto);
   const aqNow = $('#set-autoquality').checked;
   if (aqNow !== S.autoQuality) { S.autoQuality = aqNow; store.set('autoquality', aqNow); broadcastCaps(); }

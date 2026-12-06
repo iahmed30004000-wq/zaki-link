@@ -129,6 +129,7 @@ const bool kDefaultHaptics = true;
 const bool kDefaultRememberPassword =
     false; // the password is NEVER kept unless the person turns this on
 const bool kDefaultResumeSession = true;
+const bool kDefaultLockOnEnd = false; // ask the other PC to lock when I end the session (it must allow that on its side too)
 const bool kDefaultClipboardSync = true; // text only; only while a session is open; the clipboard as it was at the start is never sent
 const bool kDefaultAutoQuality =
     true; // tell the PC we understand its automatic quality drop on a slow line
