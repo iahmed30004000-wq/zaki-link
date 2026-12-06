@@ -4,6 +4,7 @@ mod audio;
 mod audit;
 mod autostart;
 mod audio_excl;
+mod blackout;
 mod capture;
 mod clipboard;
 mod desk;
@@ -426,6 +427,19 @@ fn system_restart(force: bool) -> Result<(), String> {
     restart::system_restart(force)
 }
 
+/// Hide this PC's screen from the room (not from the viewer) while a viewer with control works, or show it again. The page has
+/// already checked the owner's switch and the viewer's control. Err: "unsupported" (Windows older than 10 2004), "hotkey", other.
+#[tauri::command]
+fn blackout_set(on: bool) -> Result<(), String> {
+    blackout::set(on)
+}
+
+/// (hidden now, the owner just brought the screen back with Ctrl+Alt+Shift+B). The second flag is cleared by reading.
+#[tauri::command]
+fn blackout_status() -> (bool, bool) {
+    blackout::status()
+}
+
 /// One line in the per-user audit log (restarts, returns, kills of the app). The page never sends secrets here.
 #[tauri::command]
 fn audit_log(line: String) {
@@ -597,6 +611,8 @@ fn main() {
             autostart_set,
             restart_app,
             system_restart,
+            blackout_set,
+            blackout_status,
             app_alive,
             audit_log,
             return_save,
@@ -618,6 +634,7 @@ fn main() {
         .run(|_app, event| {
             // a normal exit: the watcher must not treat it as a kill
             if let tauri::RunEvent::Exit = event {
+                let _ = blackout::set(false);
                 watchdog::mark_clean(std::process::id());
             }
         });

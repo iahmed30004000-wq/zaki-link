@@ -341,6 +341,13 @@ class _SettingsPageState extends State<SettingsPage> {
                   onChanged: (v) => s.update((x) => x.lockOnEnd = v),
                 ),
                 SwitchListTile(
+                  key: const ValueKey('s-blank'),
+                  title: Text(t('s_blank')),
+                  subtitle: Text(t('s_blank_hint')),
+                  value: s.blankButton,
+                  onChanged: (v) => s.update((x) => x.blankButton = v),
+                ),
+                SwitchListTile(
                   key: const ValueKey('s-restart-btns'),
                   title: Text(t('s_restart_btns')),
                   subtitle: Text(t('s_restart_btns_hint')),

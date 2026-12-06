@@ -716,6 +716,77 @@ void main() {
     });
   }, skip: skip);
 
+  // ---------------------------------------------------------------- hiding the other PC's screen from the room
+  group('hide the other screen', () {
+    test('on by default with control: «hide» is asked, the PC confirms, the phone knows; «show» undoes it', () async {
+      await connected();
+      expect(v.blankAvailable, isTrue, reason: 'shown by default (Ahmed: on by default)');
+      expect(v.requestBlank(true), isTrue);
+      expect((await host.next((m) => m['t'] == 'ctrl' && m['op'] == 'blank'))['on'], isTrue);
+      await until(() => v.sess?.blanked == true, what: 'the PC to confirm');
+      expect(notices.map((n) => n.text), contains(t('blank_on')));
+      expect(host.blankOn, isTrue);
+      expect(v.requestBlank(false), isTrue);
+      await until(() => v.sess?.blanked == false, what: 'the screen to be shown again');
+      expect(host.blankOn, isFalse);
+      expect(notices.map((n) => n.text), contains(t('blank_off')));
+    });
+
+    test('a PC whose owner switched it off (or that is too old) refuses, the phone says why in Arabic and nothing is hidden', () async {
+      for (final reason in ['disabled', 'unsupported', 'hotkey', 'no_control', 'rate', 'down', 'failed']) {
+        notices.clear();
+        host.blankDeny = reason;
+        await connected();
+        v.requestBlank(true);
+        await until(() => notices.any((n) => n.text == t('blank_denied_$reason')), what: 'the refusal «$reason»');
+        expect(v.sess!.blanked, isFalse);
+        expect(host.blankOn, isFalse);
+        v.endSession();
+        await host.next((m) => m['t'] == 'bye');
+      }
+    });
+
+    test('the owner brings the screen back (hotkey) or switches the option off: the phone is told, the entry flips back', () async {
+      await connected();
+      v.requestBlank(true);
+      await until(() => v.sess?.blanked == true);
+      host.send({'t': 'ctrl', 'to': v.me.id, 'op': 'blank_state', 'on': false, 'by': 'local'});
+      await until(() => v.sess?.blanked == false);
+      expect(notices.map((n) => n.text), contains(t('blank_state_local')));
+      v.requestBlank(true);
+      await until(() => v.sess?.blanked == true);
+      host.send({'t': 'ctrl', 'to': v.me.id, 'op': 'blank_state', 'on': false, 'by': 'owner'});
+      await until(() => v.sess?.blanked == false);
+      expect(notices.map((n) => n.text), contains(t('blank_state_owner')));
+    });
+
+    test('the PC lifts it the moment the phone is gone, so the phone forgets it too (link down, peer down)', () async {
+      await connected();
+      v.requestBlank(true);
+      await until(() => v.sess?.blanked == true);
+      lastSocket!.close(); // the phone's own line drops
+      await until(() => v.linkDown, what: 'the line to be seen as down');
+      expect(v.sess!.blanked, isFalse, reason: 'the PC lifts it at once when the link is lost');
+    });
+
+    test('the phone\'s own switch and the control permission decide: nothing is sent otherwise', () async {
+      await connected();
+      host.got.clear();
+      settings.update((s) => s.blankButton = false);
+      expect(v.blankAvailable, isFalse);
+      expect(v.requestBlank(true), isFalse);
+      await Future<void>.delayed(const Duration(milliseconds: 150));
+      expect(host.ctrls('blank'), isEmpty);
+      v.endSession();
+      await host.next((m) => m['t'] == 'bye');
+      host.control = false;
+      settings.update((s) => s.blankButton = true);
+      await connected();
+      expect(v.blankAvailable, isFalse, reason: 'a view-only session cannot hide anything');
+      expect(v.requestBlank(true), isFalse);
+    });
+  }, skip: skip);
+
   // ---------------------------------------------------------------- file transfer (the desktop protocol, nothing new on the wire)
   group('files', () {
     late FakeFileIO io;

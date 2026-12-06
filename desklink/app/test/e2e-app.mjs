@@ -53,7 +53,7 @@ const shim = (cfg) => `(() => {
   });
   const H = { ch: null, cfg: null, timer: null, idx: 0, seq: 0, needKey: true, inputs: [], cfgLog: [], sent: { 1: 0, 5: 0 }, released: 0,
     injects: [], autostart: false, autostartCalls: [], secArm: [], armCalls: [], sasCalls: 0, secState: null, secFrame: null, secureOn: false, arm: null,
-    audit: [], calls: [], returnSaves: 0, alive: 0 };
+    audit: [], calls: [], returnSaves: 0, alive: 0, black: false, localOff: false, blackFail: null };
   window.__H = H;
   let jpegN = 0;
   async function tick() {
@@ -110,6 +110,9 @@ const shim = (cfg) => `(() => {
       case 'watchdog_set': H.calls.push({ cmd, args }); return args.on === true;
       case 'watchdog_pause': H.calls.push({ cmd, args }); return null;
       case 'app_alive': H.alive++; return null;
+      // hiding the PC's screen from the room (blackout.rs): black = windows are up; localOff = the owner pressed Ctrl+Alt+Shift+B
+      case 'blackout_set': H.calls.push({ cmd, args }); if (args.on && H.blackFail) throw H.blackFail; H.black = args.on; return null;
+      case 'blackout_status': { const lo = H.localOff; H.localOff = false; return [H.black, lo]; }
       default: return null;
     }
   };
@@ -416,34 +419,37 @@ async function autostartScenario() {
 }
 
 
+
+/* a stand-in for the Android app: just the relay protocol (shared by the scenarios that talk to a host page like a phone does) */
+const mac = async (k, nonce) => {
+  const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(k), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  return Buffer.from(await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(nonce))).toString('hex');
+};
+const phone = async (id, key) => {   // stands in for the Android app: just the relay protocol
+  const ws = new WebSocket(`ws://127.0.0.1:${RELAY}`);
+  const inbox = [];
+  ws.onmessage = (e) => { if (typeof e.data === 'string') inbox.push(JSON.parse(e.data)); };
+  await new Promise((r) => { ws.onopen = r; });
+  const send = (o) => ws.send(JSON.stringify(o));
+  const take = async (pred, ms = 8000) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { const i = inbox.findIndex(pred); if (i >= 0) return inbox.splice(i, 1)[0]; await sleep(30); } return null; };
+  send({ t: 'register', id, key });
+  await take((m) => m.t === 'registered');
+  // 'password' or { token }: answers the host's challenge the way the phone does
+  const connect = async (answer) => {
+    send({ t: 'connect', to: 111111111 });
+    const ch = await take((m) => m.t === 'challenge');
+    if (!ch) return { error: 'no challenge' };
+    send({ t: 'auth', to: 111111111, mac: await mac(answer.token ? 'RT:' + answer.token : answer.pw, ch.nonce) });
+    return await take((m) => m.t === 'accept' || m.t === 'reject' || m.t === 'bye') ?? { error: 'no answer' };
+  };
+  return { ws, send, take, connect, inbox };
+};
+
 /* ---------------------------------------------------------------- remote restart from the phone, and coming back with the token */
 async function returnScenario() {
   const L = (x) => `return: ${x}`;
   const common = { server: `ws://127.0.0.1:${RELAY}`, pw: 'TESTPW12', direct: false, h264: false, helperUnattended: true };
   const host = await openPage(`http://localhost:${PORT}/index.html`, { ...common, id: 111111111, key: 'h'.repeat(32), name: 'HOSTPC' });
-  const mac = async (k, nonce) => {
-    const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(k), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
-    return Buffer.from(await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(nonce))).toString('hex');
-  };
-  const phone = async (id, key) => {   // stands in for the Android app: just the relay protocol
-    const ws = new WebSocket(`ws://127.0.0.1:${RELAY}`);
-    const inbox = [];
-    ws.onmessage = (e) => { if (typeof e.data === 'string') inbox.push(JSON.parse(e.data)); };
-    await new Promise((r) => { ws.onopen = r; });
-    const send = (o) => ws.send(JSON.stringify(o));
-    const take = async (pred, ms = 8000) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { const i = inbox.findIndex(pred); if (i >= 0) return inbox.splice(i, 1)[0]; await sleep(30); } return null; };
-    send({ t: 'register', id, key });
-    await take((m) => m.t === 'registered');
-    // 'password' or { token }: answers the host's challenge the way the phone does
-    const connect = async (answer) => {
-      send({ t: 'connect', to: 111111111 });
-      const ch = await take((m) => m.t === 'challenge');
-      if (!ch) return { error: 'no challenge' };
-      send({ t: 'auth', to: 111111111, mac: await mac(answer.token ? 'RT:' + answer.token : answer.pw, ch.nonce) });
-      return await take((m) => m.t === 'accept' || m.t === 'reject' || m.t === 'bye') ?? { error: 'no answer' };
-    };
-    return { ws, send, take, connect, inbox };
-  };
   const hasSystemRestart = (force) => host.ev(`__H.calls.filter((c) => c.cmd === "system_restart" && c.args.force === ${force}).length`);
   let p1, p2, p3;
   try {
@@ -526,6 +532,89 @@ async function returnScenario() {
   } finally { await host.close(); for (const p of [p1, p2, p3]) { try { p?.ws.close(); } catch { /* gone */ } } }
 }
 
+
+/* ---------------------------------------------------------------- hiding the PC's screen from the room, asked by the phone */
+async function blankScenario() {
+  const L = (x) => `blackout: ${x}`;
+  const host = await openPage(`http://localhost:${PORT}/index.html`, { server: `ws://127.0.0.1:${RELAY}`, pw: 'TESTPW12', direct: false, h264: false, id: 111111111, key: 'h'.repeat(32), name: 'HOSTPC', autostartDecided: true });
+  const audit = () => host.ev('__H.audit.join("\\n")');
+  const settings = async (fn) => {
+    await host.ev('document.querySelector("#btn-settings").click(); 1');
+    await host.until('document.querySelector("#dlg-settings").open', 4000);
+    await host.ev(fn + '; document.querySelector("#dlg-settings").close("save"); 1');
+    await sleep(300);
+  };
+  const ps = [];
+  const join = async (id, key) => { const p = await phone(id, key); ps.push(p); const a = await p.connect({ pw: 'TESTPW12' }); return { p, a }; };
+  try {
+    check(L('host online'), await host.until('S.online'));
+    check(L('ON by default: the setting and its switch'), (await host.ev('S.blankAllowed === true')) === true);
+    await host.ev('document.querySelector("#btn-settings").click(); 1');
+    await host.until('document.querySelector("#dlg-settings").open', 4000);
+    check(L('Settings shows the switch ticked'), (await host.ev('document.querySelector("#set-blankout").checked')) === true);
+    await host.ev('document.querySelector("#dlg-settings").close("cancel"); 1');
+
+    const { p: p1, a } = await join(444444444, 'p'.repeat(32));
+    check(L('phone in with control'), a.t === 'accept' && a.perms?.control === true, a);
+    p1.send({ t: 'ctrl', to: 111111111, op: 'blank', on: true });
+    const on = await p1.take((m) => m.t === 'ctrl' && m.op === 'blank_ok');
+    check(L('on: confirmed to the phone, the black windows are up'), on?.on === true && (await host.ev('__H.black')) === true, on);
+    check(L('audit: who hid the screen'), (await audit()).includes('blackout on by'));
+    p1.send({ t: 'ctrl', to: 111111111, op: 'blank', on: false });
+    const off = await p1.take((m) => m.t === 'ctrl' && m.op === 'blank_ok');
+    check(L('off: the screen is shown again'), off?.on === false && (await host.ev('__H.black')) === false, off);
+
+    // the phone's link is lost while the screen is hidden: lifted at once, nobody waits for it
+    await sleep(1700);
+    p1.send({ t: 'ctrl', to: 111111111, op: 'blank', on: true });
+    await p1.take((m) => m.t === 'ctrl' && m.op === 'blank_ok');
+    check(L('hidden again'), (await host.ev('__H.black')) === true);
+    p1.ws.close();
+    check(L('link lost -> the screen comes back at once'), await host.until('__H.black === false', 5000));
+    check(L('audit: lifted because the link was lost'), (await audit()).includes('blackout off (link lost)'));
+
+    // the person in front of the PC presses the hotkey: back at once, and the phone is told
+    await sleep(300);
+    const { p: p2 } = await join(555555555, 'q'.repeat(32));
+    await sleep(1600);
+    p2.send({ t: 'ctrl', to: 111111111, op: 'blank', on: true });
+    await p2.take((m) => m.t === 'ctrl' && m.op === 'blank_ok');
+    await host.ev('__H.black = false; __H.localOff = true; 1');
+    const st = await p2.take((m) => m.t === 'ctrl' && m.op === 'blank_state', 4000);
+    check(L('hotkey: the viewer is told the owner brought it back'), st?.on === false && st.by === 'local', st);
+    check(L('audit: hotkey'), (await audit()).includes('blackout off (hotkey)'));
+
+    // the owner switches the option off while the screen is hidden: shown again, the phone told, new requests refused
+    await sleep(1600);
+    p2.send({ t: 'ctrl', to: 111111111, op: 'blank', on: true });
+    await p2.take((m) => m.t === 'ctrl' && m.op === 'blank_ok');
+    await settings('document.querySelector("#set-blankout").checked = false');
+    const own = await p2.take((m) => m.t === 'ctrl' && m.op === 'blank_state', 4000);
+    check(L('switched off in Settings: screen shown, phone told'), own?.by === 'owner' && (await host.ev('__H.black')) === false, own);
+    await sleep(1600);
+    p2.send({ t: 'ctrl', to: 111111111, op: 'blank', on: true });
+    const den = await p2.take((m) => m.t === 'ctrl' && m.op === 'blank_denied');
+    check(L('...and a new request is refused (disabled), nothing is hidden'), den?.reason === 'disabled' && (await host.ev('__H.black')) === false, den);
+
+    // Windows too old: refused, never half done
+    await settings('document.querySelector("#set-blankout").checked = true');
+    await host.ev('__H.blackFail = "unsupported"; 1');
+    await sleep(1600);
+    p2.send({ t: 'ctrl', to: 111111111, op: 'blank', on: true });
+    const uns = await p2.take((m) => m.t === 'ctrl' && m.op === 'blank_denied');
+    check(L('Windows without capture exclusion -> unsupported, the screen is not hidden'), uns?.reason === 'unsupported' && (await host.ev('__H.black')) === false, uns);
+    await host.ev('__H.blackFail = null; 1');
+
+    // the viewer ends the session on purpose while hidden: shown again
+    await sleep(1600);
+    p2.send({ t: 'ctrl', to: 111111111, op: 'blank', on: true });
+    await p2.take((m) => m.t === 'ctrl' && m.op === 'blank_ok');
+    p2.send({ t: 'bye', to: 111111111, reason: 'closed' });
+    check(L('session ended by the viewer -> the screen comes back'), await host.until('__H.black === false', 5000));
+    check(L('no page errors'), host.logs.length === 0, host.logs);
+  } finally { await host.close(); for (const p of ps) { try { p.ws.close(); } catch { /* gone */ } } }
+}
+
 /* ---------------------------------------------------------------- main */
 await new Promise((r) => server.listen(PORT, '127.0.0.1', r));
 const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zl-e2e-'));
@@ -542,6 +631,7 @@ try {
   else if (process.env.ONLY === 'updating') await updatingScenario();
   else if (process.env.ONLY === 'autostart') await autostartScenario();
   else if (process.env.ONLY === 'return') await returnScenario();
+  else if (process.env.ONLY === 'blank') await blankScenario();
   else {
     if (process.env.ONLY !== 'jpeg') await scenario('toggles ON', true);
     await scenario('toggles OFF (default)', false);
@@ -551,6 +641,7 @@ try {
     await updatingScenario();
     await autostartScenario();
     await returnScenario();
+    await blankScenario();
   }
   results.edge = (await (await fetch(`http://127.0.0.1:${CDP}/json/version`)).json()).Browser;
   console.log(JSON.stringify(results, null, 1));
