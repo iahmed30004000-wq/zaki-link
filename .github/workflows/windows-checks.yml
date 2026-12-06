@@ -209,3 +209,11 @@ jobs:
           New-Item -ItemType Directory -Force $dir | Out-Null
           Copy-Item "$env:CARGO_TARGET_DIR/debug/zakilink.exe" "$dir/zakilink.exe"
           node desklink/app/test/ci/restart-app.mjs "$dir/zakilink.exe"
+
+      - name: restart the app from the phone, the whole way (real app, real relay, stand-in phone)
+        if: always()
+        shell: pwsh
+        run: |
+          npm ci --prefix desklink/server
+          $dir = Join-Path $env:RUNNER_TEMP 'Zaki Link'
+          node desklink/app/test/ci/restart-flow.mjs "$dir/zakilink.exe" "$PWD/desklink/server/server.js"
