@@ -1,0 +1,148 @@
+# The Android app (desklink/mobile, Flutter): analysis, all tests (the app against the REAL relay in desklink/server and against
+# a stand-in PC, plus screenshots of every screen), the APK, and a check of what is inside the APK.
+#
+# The relay and the phone page are NOT touched by this app: the job also runs when desklink/server changes, so a protocol change
+# there can never silently break the app.
+#
+# Nothing here publishes anything or uses a project key: the APK is signed with the throw-away DEBUG key of this runner (good to
+# install and try, never a release; the release key is Ahmed's decision and is not in the repository) and is kept 14 days as a
+# workflow artifact, together with the screenshots.
+name: android-app
+
+on:
+  pull_request:
+    paths:
+      - 'desklink/mobile/**'
+      - 'desklink/server/**'
+      - '.github/workflows/android-app.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-app-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  FLUTTER_VERSION: '3.50.2'
+
+jobs:
+  app:
+    name: analyze, test, build APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: desklink/server/package-lock.json
+
+      - name: relay dependencies (the tests start the real relay)
+        working-directory: desklink/server
+        run: npm ci
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+
+      - name: flutter pub get
+        working-directory: desklink/mobile
+        run: flutter pub get
+
+      - name: flutter analyze (infos are errors too)
+        id: analyze
+        continue-on-error: true
+        working-directory: desklink/mobile
+        run: flutter analyze
+
+      - name: flutter test (protocol, gestures, the app against the real relay, every screen)
+        id: test
+        continue-on-error: true
+        working-directory: desklink/mobile
+        env:
+          SCREENS_DIR: ${{ runner.temp }}/screens
+        run: flutter test --reporter expanded 2>&1 | tee "$RUNNER_TEMP/flutter-test.log"; exit "${PIPESTATUS[0]}"
+
+      - name: accept the Android SDK licences
+        run: yes | flutter doctor --android-licenses >/dev/null 2>&1 || true
+
+      - name: flutter build apk (release mode, throw-away debug signing)
+        id: build
+        continue-on-error: true
+        working-directory: desklink/mobile
+        run: flutter build apk --release
+
+      - name: what is inside the APK
+        id: verify
+        if: steps.build.outcome == 'success'
+        continue-on-error: true
+        working-directory: desklink/mobile
+        run: |
+          set -euo pipefail
+          apk=build/app/outputs/flutter-apk/app-release.apk
+          ls -l "$apk"
+          bt=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          echo "build-tools: $bt"
+          "$bt/aapt2" dump badging "$apk" > "$RUNNER_TEMP/badging.txt"
+          grep -E "^(package|sdkVersion|targetSdkVersion|application-label|uses-permission)" "$RUNNER_TEMP/badging.txt"
+          grep -q "package: name='io.zakiai.zakilink'" "$RUNNER_TEMP/badging.txt"
+          grep -q "^minSdkVersion:'26'\|^sdkVersion:'26'" "$RUNNER_TEMP/badging.txt"
+          grep -q "application-label:'Zaki Link'" "$RUNNER_TEMP/badging.txt"
+          # only these permissions
+          perms=$(grep "^uses-permission:" "$RUNNER_TEMP/badging.txt" | sed -E "s/.*name='([^']+)'.*/\1/" | sort | tr '\n' ' ')
+          echo "permissions: $perms"
+          test "$perms" = "android.permission.INTERNET android.permission.WAKE_LOCK "
+          # no backup, no cleartext
+          "$bt/aapt2" dump xmltree --file AndroidManifest.xml "$apk" > "$RUNNER_TEMP/manifest.txt"
+          grep -E "allowBackup|usesCleartextTraffic" "$RUNNER_TEMP/manifest.txt"
+          grep -E "allowBackup.*=false|allowBackup.*=\(type 0x12\)0x0" "$RUNNER_TEMP/manifest.txt"
+          grep -E "usesCleartextTraffic.*=false|usesCleartextTraffic.*=\(type 0x12\)0x0" "$RUNNER_TEMP/manifest.txt"
+          # who signed it: the debug key of this runner
+          "$bt/apksigner" verify --print-certs "$apk" | head -3
+          cp "$apk" "$RUNNER_TEMP/zaki-link-android-debugsigned-${GITHUB_SHA::7}.apk"
+
+      - name: result
+        if: always()
+        run: |
+          {
+            echo '| step | result |'
+            echo '|---|---|'
+            echo '| flutter analyze | ${{ steps.analyze.outcome }} |'
+            echo '| flutter test | ${{ steps.test.outcome }} |'
+            echo '| flutter build apk | ${{ steps.build.outcome }} |'
+            echo '| APK contents | ${{ steps.verify.outcome }} |'
+          } >> "$GITHUB_STEP_SUMMARY"
+          for r in ${{ steps.analyze.outcome }} ${{ steps.test.outcome }} ${{ steps.build.outcome }} ${{ steps.verify.outcome }}; do
+            [ "$r" = success ] || { echo "a step did not pass (see the summary)"; exit 1; }
+          done
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: android-apk
+          path: ${{ runner.temp }}/zaki-link-android-debugsigned-*.apk
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: android-screenshots-and-logs
+          path: |
+            ${{ runner.temp }}/screens/*.png
+            ${{ runner.temp }}/flutter-test.log
+            ${{ runner.temp }}/badging.txt
+            ${{ runner.temp }}/manifest.txt
+          if-no-files-found: ignore
+          retention-days: 14
