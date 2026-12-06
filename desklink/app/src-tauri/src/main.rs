@@ -232,6 +232,13 @@ fn inject_input(ev: InputEvent, secure_ok: Option<bool>, state: State<AppState>)
     state.secure.inject(ev, secure_ok.unwrap_or(false), &state.capture, &state.held);
 }
 
+/// Windows lock (like Win+L). Nothing is closed or signed out. The decision whether to call it (the person at this PC allowed it,
+/// the viewer has control) is made before, in ui/lock-gate.js.
+#[tauri::command]
+fn lock_workstation() -> Result<(), String> {
+    desk::lock_workstation()
+}
+
 #[tauri::command]
 fn release_all_input(state: State<AppState>) {
     input::release_all(&state.held);
@@ -525,6 +532,7 @@ fn main() {
             secure_uninstall,
             secure_arm,
             secure_sas,
+            lock_workstation,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Zaki Link");

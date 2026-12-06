@@ -53,6 +53,7 @@ class AppSettings extends ChangeNotifier {
   String lastDeviceId = '';
   double acceleration = kAccel.acceleration;
   bool clipboardSync = kDefaultClipboardSync;
+  bool lockOnEnd = kDefaultLockOnEnd;
   bool autoQuality = kDefaultAutoQuality;
   String orientation = kDefaultOrientation; // 'auto' | 'landscape' | 'portrait'
   String menuSide = kDefaultMenuSide; // 'right' | 'left'
@@ -78,6 +79,7 @@ class AppSettings extends ChangeNotifier {
     lastId: 'last_id',
     accel: 'accel',
     clip: 'clip_sync',
+    lockEnd: 'lock_on_end',
     aq: 'auto_quality',
     orient: 'orientation',
     side: 'menu_side',
@@ -126,6 +128,7 @@ class AppSettings extends ChangeNotifier {
       kMaxAccel,
     );
     clipboardSync = _prefs.getBool(_k.clip) ?? clipboardSync;
+    lockOnEnd = _prefs.getBool(_k.lockEnd) ?? lockOnEnd;
     autoQuality = _prefs.getBool(_k.aq) ?? autoQuality;
     orientation = _oneOf(_prefs.getString(_k.orient), const [
       'auto',
@@ -211,6 +214,7 @@ class AppSettings extends ChangeNotifier {
     await _prefs.setString(_k.lastId, lastDeviceId);
     await _prefs.setDouble(_k.accel, acceleration);
     await _prefs.setBool(_k.clip, clipboardSync);
+    await _prefs.setBool(_k.lockEnd, lockOnEnd);
     await _prefs.setBool(_k.aq, autoQuality);
     await _prefs.setString(_k.orient, orientation);
     await _prefs.setString(_k.side, menuSide);
@@ -237,6 +241,7 @@ class AppSettings extends ChangeNotifier {
     s.rememberPassword = kDefaultRememberPassword;
     s.acceleration = kAccel.acceleration;
     s.clipboardSync = kDefaultClipboardSync;
+    s.lockOnEnd = kDefaultLockOnEnd;
     s.autoQuality = kDefaultAutoQuality;
     s.orientation = kDefaultOrientation;
     s.menuSide = kDefaultMenuSide;

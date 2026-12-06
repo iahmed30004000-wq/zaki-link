@@ -952,6 +952,27 @@ void main() {
     expect(frames.length, greaterThan(20));
   });
 
+  testWidgets('Settings: "lock the PC when I end the session" is off by default, can be switched on, and the menu\'s end entry then asks the PC to lock first', (tester) async {
+    await boot(tester);
+    await tester.tap(find.byKey(const ValueKey('b-settings')));
+    await tester.pumpAndSettle();
+    await reveal(tester, 's-lock-end');
+    expect(tester.widget<SwitchListTile>(find.byKey(const ValueKey('s-lock-end'))).value, isFalse);
+    expect(find.text(t('s_lock_end_hint')), findsOneWidget, reason: 'it says the PC has to allow it too');
+    await tester.tap(find.byKey(const ValueKey('s-lock-end')));
+    await tester.pump();
+    expect(settings.lockOnEnd, isTrue);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    await enterSession(tester);
+    await menuTap(tester, 'end');
+    await tester.pump(const Duration(milliseconds: 50));
+    final kinds = pc.received.where((m) => m['t'] == 'bye' || (m['t'] == 'ctrl' && m['op'] == 'lock')).map((m) => m['t'] == 'bye' ? 'bye' : 'lock').toList();
+    expect(kinds, ['lock', 'bye']);
+    settings.resetToDefaults();
+    expect(settings.lockOnEnd, isFalse, reason: 'back to the defaults it is off again');
+  });
+
   testWidgets('auto quality off: the PC is told this phone does not do it', (
     tester,
   ) async {

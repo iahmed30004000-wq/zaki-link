@@ -315,6 +315,13 @@ class _SettingsPageState extends State<SettingsPage> {
                   onChanged: (v) => s.update((x) => x.keepAwake = v),
                 ),
                 SwitchListTile(
+                  key: const ValueKey('s-lock-end'),
+                  title: Text(t('s_lock_end')),
+                  subtitle: Text(t('s_lock_end_hint')),
+                  value: s.lockOnEnd,
+                  onChanged: (v) => s.update((x) => x.lockOnEnd = v),
+                ),
+                SwitchListTile(
                   key: const ValueKey('s-resume'),
                   title: Text(t('s_resume')),
                   value: s.resumeSession,

@@ -466,6 +466,51 @@ void main() {
     expect(v.devices.recents.map((e) => e.id), ['${host.id}']);
   }, skip: skip);
 
+  test('lock the PC at the end: off by default (nothing extra is sent); on = ctrl lock goes out BEFORE the bye, only when the person ends the session', () async {
+    await connected();
+    v.endSession();
+    await host.next((m) => m['t'] == 'bye');
+    expect(host.ctrls('lock'), isEmpty, reason: 'the option is off by default');
+
+    // on: a stored choice, as if switched in Settings
+    SharedPreferences.setMockInitialValues({'server': relay.url, 'lock_on_end': true});
+    prefs = await SharedPreferences.getInstance();
+    v.dispose();
+    settings = AppSettings(prefs);
+    v = ViewerController(
+      settings: settings,
+      identities: IdentityStore(MemorySecretStore()),
+      prefs: prefs,
+      connector: (url) async => lastSocket = await WebSocket.connect(url),
+    );
+    v.pictureBox = () => const Rect.fromLTWH(0, 0, 400, 300);
+    v.viewportBox = () => const Rect.fromLTWH(0, 0, 400, 300);
+    await v.start();
+    await until(() => v.online);
+    host.got.clear();
+    await connected();
+    v.endSession();
+    await host.next((m) => m['t'] == 'bye');
+    final order = host.got.where((m) => m['t'] == 'bye' || (m['t'] == 'ctrl' && m['op'] == 'lock')).map((m) => m['t'] == 'bye' ? 'bye' : 'lock').toList();
+    expect(order, ['lock', 'bye'], reason: 'lock first, then bye');
+
+    // the PC ends it (bye from the host) or the line is lost: the phone never asks for a lock then
+    host.got.clear();
+    await connected();
+    host.send({'t': 'bye', 'to': v.me.id, 'reason': 'closed'});
+    await until(() => v.sess == null, what: 'the session to end');
+    await Future<void>.delayed(const Duration(milliseconds: 150));
+    expect(host.ctrls('lock'), isEmpty);
+
+    // a view-only session never asks
+    host.control = false;
+    host.got.clear();
+    await connected();
+    v.endSession();
+    await host.next((m) => m['t'] == 'bye');
+    expect(host.ctrls('lock'), isEmpty, reason: 'no control = the PC would refuse anyway');
+  }, skip: skip);
+
   test('relay link: a server that is not there keeps trying and reports off; the pause grows', () async {
     final states = <WsState>[];
     final link = RelayLink(
