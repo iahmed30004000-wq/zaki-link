@@ -556,6 +556,13 @@ fn main() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(move |app| {
             let mut args = BASE_ARGS.to_string();
+            // CI only (a debug build, never the shipped one): lets the real-app restart test reach the page through WebView2's debugging port
+            #[cfg(debug_assertions)]
+            if let Ok(p) = std::env::var("ZAKILINK_DEBUG_PORT") {
+                if !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()) {
+                    args.push_str(&format!(" --remote-debugging-port={p}"));
+                }
+            }
             if low_memory_flag(app.handle()).exists() {
                 args.push(' ');
                 args.push_str(LOW_MEM_ARGS);

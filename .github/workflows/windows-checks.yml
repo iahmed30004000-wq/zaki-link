@@ -197,9 +197,9 @@ jobs:
         working-directory: desklink/app
         run: npm ci
 
-      - name: build the exe (no installer)
+      - name: build the exe (a debug build: it is the only one that opens the page's debugging port; no installer)
         working-directory: desklink/app
-        run: npx tauri build --no-bundle -- -j 2
+        run: npx tauri build --debug --no-bundle -- -j 2
 
       - name: the app, its watcher and "restart the app" for real
         shell: pwsh
@@ -207,5 +207,5 @@ jobs:
           # a path with a space, like the installed one
           $dir = Join-Path $env:RUNNER_TEMP 'Zaki Link'
           New-Item -ItemType Directory -Force $dir | Out-Null
-          Copy-Item "$env:CARGO_TARGET_DIR/release/zakilink.exe" "$dir/zakilink.exe"
+          Copy-Item "$env:CARGO_TARGET_DIR/debug/zakilink.exe" "$dir/zakilink.exe"
           node desklink/app/test/ci/restart-app.mjs "$dir/zakilink.exe"

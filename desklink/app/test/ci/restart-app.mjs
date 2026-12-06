@@ -49,9 +49,9 @@ async function evalIn(expr, { wait = true } = {}) {
   return m?.result?.result?.value;
 }
 
-// ---- start the app the way a person (or Windows) does, with the page's debugging port open
+// ---- start the app the way a person (or Windows) does, with the page's debugging port open (a debug build: only those honour ZAKILINK_DEBUG_PORT)
 fs.rmSync(dataDir, { recursive: true, force: true });
-const child = spawn(exe, [], { detached: true, stdio: 'ignore', env: { ...process.env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${PORT}` } });
+const child = spawn(exe, [], { detached: true, stdio: 'ignore', env: { ...process.env, ZAKILINK_DEBUG_PORT: String(PORT) } });
 child.unref();
 try {
   check(!!(await until(async () => (await evalIn('typeof S !== "undefined" && typeof invoke === "function"')) === true, 60000, 1000)), 'the app is up and its page is reachable');
