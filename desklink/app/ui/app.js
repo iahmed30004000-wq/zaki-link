@@ -92,6 +92,9 @@ const S = {
   remoteRestart: store.get('remoterestart', true), remoteAppRestart: store.get('remoteapprestart', true),
   autoSecure: store.get('autosecure', true), watchdog: store.get('watchdog', true), returnMin: store.get('returnmin', 15),
   blankAllowed: store.get('blankout', true),   // may a viewer with control hide this PC's screen from the room (blank-gate.js): ON by default, the owner can switch it off
+  // session recording (rec-gate.js, recorder.rs): OFF by default, every value comes from Settings
+  recEnabled: store.get('rec', false), recFps: store.get('recfps', ZLRec.DEFAULTS.fps), recSegMin: store.get('recseg', ZLRec.DEFAULTS.segmentMin), recCapMb: store.get('reccap', ZLRec.DEFAULTS.capMb),
+  recOn: false, recSince: 0, recKey: '', recWhy: '', recFailed: false, recErr: '', recLastAt: 0, recPend: null, recTimer: null,
   blankers: new Set(), blankAt: 0,   // the viewers whose black-out is on right now
   returns: new Map(), restartAt: 0,   // viewer id -> { viewer, token, control, files, until } (see ZLReturn)
   unattended: store.get('unattended', false), clipSync: store.get('clipsync', true),
@@ -158,14 +161,15 @@ function sendBin(kind, payload, peer) {
  * caps ride as extra fields in accept/hello/caps messages; a 0.4.0 peer ignores them, which is
  * exactly "no h264, no direct". */
 const rtcSupported = () => typeof window.ZLDirect === 'function' && window.ZLDirect.supported();
-const myCaps = () => ({ v: 2, h264: S.vdecOk, rtc: rtcSupported() && S.direct, echo: true, fa: true, ci: !!window.ZLBulk, aq: S.autoQuality && !!window.ZLAdapt });
-const normCaps = (c) => ({ h264: !!c && c.h264 === true, rtc: !!c && c.rtc === true, echo: !!c && c.echo === true, fa: !!c && c.fa === true, ci: !!c && c.ci === true, aq: !!c && c.aq === true });
+const myCaps = () => ({ v: 2, h264: S.vdecOk, rtc: rtcSupported() && S.direct, echo: true, fa: true, ci: !!window.ZLBulk, aq: S.autoQuality && !!window.ZLAdapt, rec: true });
+const normCaps = (c) => ({ h264: !!c && c.h264 === true, rtc: !!c && c.rtc === true, echo: !!c && c.echo === true, fa: !!c && c.fa === true, ci: !!c && c.ci === true, aq: !!c && c.aq === true, rec: !!c && c.rec === true });
 // s.caps stays null ("pending") until the peer's hello/accept/caps says what it can do
 function setCaps(s, c) {
   clearTimeout(s.capsTimer); s.capsTimer = null; s.caps = normCaps(c);
   if (s.role === 'host' && s.caps.fa && !s.flow && window.ZLFlow) s.flow = new window.ZLFlow.FrameFlow({ fps: s.cfg?.fps ?? QUALITY.balanced.fps });
   // automatic quality drop: only for a viewer that says it understands the notice (caps.aq) and has flow control
   if (s.role === 'host') { if (s.caps.aq && s.caps.fa && window.ZLAdapt) s.aq ||= new window.ZLAdapt.QualityAdapt(); else s.aq = null; }
+  if (s.role === 'host') recSync();   // a viewer that just said whether it can show the "recording" banner
 }
 const CTL_TYPES = new Set(['input', 'ctrl', 'cursors', 'echo']);
 // input / ctrl / cursors take the direct channel when it is open (never both paths); everything else,
@@ -242,6 +246,8 @@ function onLinkRestored() {
   clearTimeout(S.downTimer);
   if (!S.linkDown) return;
   S.linkDown = false;
+  for (const x of hostSessions()) if (x.recTold === true) x.recTold = 'stale';   // the viewers are told again (with the time already recorded)
+  recSync();
   renderLink();
   toast(t('link_back'));
   refreshStream();
@@ -259,7 +265,7 @@ function onPeerState(m) {
   const down = m.state === 'down';
   if (down === s.peerDown) return;
   s.peerDown = down;
-  if (s.role === 'host') { hostAudioSync(); applyHostCfg(); if (down) blankRelease(s.id, 'link lost'); }
+  if (s.role === 'host') { hostAudioSync(); applyHostCfg(); if (down) { blankRelease(s.id, 'link lost'); if (s.recTold === true) s.recTold = 'stale'; } recSync(); }
   if (down) {
     s.flow?.flush(); s.unackedSince = 0;
     failLiveTransfers(s.id);
@@ -317,7 +323,7 @@ function onText(m) {
     case 'cursors': onCursors(m); break;
     // ONLY a device connected to this PC may drive it - never one this PC is viewing
     case 'input': { const s = S.sessions.get(m.from); if (s?.role === 'host') onRemoteInput(m, s); break; }
-    case 'ctrl': { const s = S.sessions.get(m.from); if (s?.role === 'host') onCtrl(m, s); break; }
+    case 'ctrl': { const s = S.sessions.get(m.from); if (s?.role === 'host') onCtrl(m, s); else if (s?.role === 'viewer') onHostCtrl(m, s); break; }
     case 'desk': onDesk(m); break;
     case 'echo': { const s = S.sessions.get(m.from); if (s?.role === 'viewer') onEcho(m, s); break; }
     case 'aq': { const s = S.sessions.get(m.from); if (s?.role === 'viewer') onAq(m, s); break; }
@@ -798,6 +804,127 @@ async function pollDesk() {
 }
 setInterval(() => pollDesk(), 1000);
 
+
+/* ---- session recording ----
+ * The owner switched it on in Settings AND every connected viewer said (caps.rec) that it shows a permanent
+ * "this session is being recorded" banner (rec-gate.js). The picture is the JPEG the app already sends, kept by recorder.rs
+ * as an AVI in the user's own folder. The banner message goes out BEFORE the first picture is kept. */
+const recCfg = () => ({ fps: ZLRec.limits.fps(S.recFps), seg: ZLRec.limits.segmentMin(S.recSegMin), cap: ZLRec.limits.capMb(S.recCapMb) });
+const recLive = () => (isHosting() ? hostSessions().filter((x) => !x.peerDown) : []);
+const recDecide = () => ZLRec.recDecision({ enabled: S.recEnabled && !S.recFailed, viewers: recLive(), h264: hostCodec() === 1 });
+let recChain = Promise.resolve();
+function recSync() { recChain = recChain.then(recSyncNow).catch((e) => console.error('recording', e)); }
+async function recSyncNow() {
+  if (!recLive().length) S.recFailed = false;   // nobody is connected any more: a new session starts clean
+  const d = recDecide();
+  S.recWhy = d.reason;
+  const c = recCfg(), key = `${c.fps}/${c.seg}/${c.cap}`;
+  if (S.recOn && (!d.record || key !== S.recKey)) await recStopNow(d.record ? 'settings changed' : d.reason);
+  if (d.record && !S.recOn) await recStartNow(c, key);
+  recTell(recLive(), S.recOn);
+  renderRec();
+}
+// tell every viewer that can show it: recording is on / off. Only viewers whose banner we trust (caps.rec) get anything.
+function recTell(list, on) {
+  for (const s of list) {
+    if (s.caps?.rec !== true) continue;
+    const was = s.recTold;
+    if (on) { if (was === true) continue; }
+    else if (was !== true && was !== 'stale') { s.recTold = false; continue; }   // never told it was on: nothing to take back
+    s.recTold = on;
+    sendTo(s, { t: 'ctrl', op: 'rec', on, since: S.recSince, ago: ZLRec.agoMs(S.recSince, Date.now()) });
+  }
+}
+async function recStartNow(c, key) {
+  const live = recLive();
+  S.recSince = Date.now();
+  recTell(live, true);   // the banner first, the first picture after it
+  try {
+    await invoke('rec_start', { label: live[0].name || maskId(live[0].id), fps: c.fps, segmentMin: c.seg, maxMb: c.cap });
+  } catch (e) {
+    S.recFailed = true; S.recErr = String(e).slice(0, 80);
+    audit('recording failed to start: ' + S.recErr);
+    recTell(live, false);
+    toast(t('rec_failed', { err: S.recErr }), true);
+    return;
+  }
+  S.recOn = true; S.recKey = key; S.recLastAt = 0;
+  audit(`recording on (${live.map((x) => maskId(x.id)).join(',')}) ${c.fps}fps segment=${c.seg}min cap=${c.cap}MB`);
+  toast(t('rec_started'));
+}
+async function recStopNow(why) {
+  S.recOn = false; S.recPend = null; clearTimeout(S.recTimer); S.recTimer = null;
+  try { await invoke('rec_stop'); } catch (e) { console.error('rec_stop', e); }
+  audit('recording off (' + why + ')');
+  recTell(recLive(), false);
+  if (why !== 'settings changed') toast(t('rec_stopped'));
+}
+// one picture of the screen (a frame message: [u32 viewer][u8 kind=1][JPEG]). At most `fps` a second; a picture that comes
+// too soon is kept back and written when its slot comes, so the last change before the screen goes still is not lost.
+function recFeed(ab) {
+  if (recDecide().record !== true) return;   // a viewer without the banner is here, or H.264: nothing is kept (recSync stops it)
+  const gap = 1000 / ZLRec.limits.fps(S.recFps), now = performance.now();
+  const wait = S.recLastAt + gap - now;
+  if (wait > 8) {
+    S.recPend = ab;
+    if (!S.recTimer) S.recTimer = setTimeout(() => { S.recTimer = null; const p = S.recPend; S.recPend = null; if (p && S.recOn && recDecide().record === true) recWrite(p); }, wait);
+    return;
+  }
+  S.recPend = null;
+  recWrite(ab);
+}
+function recWrite(ab) {
+  S.recLastAt = performance.now();
+  invoke('rec_frame', new Uint8Array(ab, 5)).catch(() => {});
+}
+// a write error (disk full, folder gone) ends the recording for good: the owner and the viewers are told
+setInterval(async () => {
+  if (!S.recOn) return;
+  const st = await invoke('rec_status').catch(() => null);
+  if (!S.recOn || !Array.isArray(st)) return;
+  if (st[0] === false || st[3]) {
+    S.recFailed = true; S.recErr = String(st[3] || 'stopped').slice(0, 80);
+    toast(t('rec_failed', { err: S.recErr }), true);
+    recSync();
+  }
+}, 4000);
+// the viewers' banner survives a lost message: the state is sent again now and then (with the time recorded so far)
+setInterval(() => {
+  if (!S.recOn) return;
+  for (const s of recLive()) if (s.recTold === true) s.recTold = 'stale';
+  recSync();
+}, 30_000);
+const recClock = (ms) => { const s = Math.floor(Math.max(0, ms) / 1000), p = (n) => String(n).padStart(2, '0'); return `${Math.floor(s / 3600)}:${p(Math.floor(s / 60) % 60)}:${p(s % 60)}`; };
+function renderRec() {
+  const chip = $('#rec-chip');
+  chip.hidden = !S.recOn;
+  if (S.recOn) $('#rec-chip-text').textContent = t('rec_chip', { time: recClock(Date.now() - S.recSince) });
+  const note = $('#rec-note');
+  const why = S.recFailed ? t('rec_failed', { err: S.recErr }) : S.recEnabled && ['unknown_caps', 'legacy_viewer', 'h264'].includes(S.recWhy) ? t('rec_why_' + S.recWhy) : '';
+  note.hidden = !why || !isHosting(); note.textContent = why;
+  renderRecViewer();
+}
+// the viewer's side: the host said it records this session. Persistent; only the host's "off" (or the end of the session) removes it.
+function onHostCtrl(m, s) {
+  if (m.op !== 'rec') return;
+  if (m.on === true) { s.recSince = Date.now() - ZLRec.agoMs(0, Math.max(0, Number(m.ago) || 0)); if (!s.recording) logEvent('rec', 'host records this session ' + maskId(s.id)); s.recording = true; }
+  else { s.recording = false; s.recSince = 0; }
+  renderRecViewer();
+}
+function renderRecViewer() {
+  const a = activeViewer();
+  const el = $('#rec-viewer');
+  const on = !!(a && a.recording && S.view === 'session');
+  el.hidden = !on;
+  if (on) $('#rec-viewer-text').textContent = t('rec_viewer', { time: recClock(Date.now() - a.recSince) });
+}
+setInterval(() => { if (S.recOn || activeViewer()?.recording) renderRec(); }, 1000);
+$('#rec-stop').addEventListener('click', () => {
+  S.recEnabled = false; store.set('rec', false);   // "stop" is the setting turned off: it does not start again by itself
+  audit('recording switched off by the owner (stop button)');
+  recSync();
+});
+
 let dropped = false;
 // frames of the normal capture (everybody) and of the secure desktop (only viewers granted `secure`)
 function onHostFrame(ab) { distributeFrame(ab, false); }
@@ -812,6 +939,7 @@ function distributeFrame(ab, secureFrame) {
   const kind = head[4];                                  // Rust pre-fills it: 1 = JPEG, 5 = H.264
   const key = kind !== 5 || (head[5] & 1) === 1;         // JPEG frames are all "key frames"
   const relayOk = !S.linkDown && S.ws?.readyState === WebSocket.OPEN && S.ws.bufferedAmount <= 1_000_000 * Math.max(1, hostSessions().length);
+  if (S.recOn && kind === 1 && !secureFrame) recFeed(ab);   // the same JPEG the viewers get; never the lock screen / UAC, never H.264
   const direct = [], viaRelay = [];
   const targets = SecureGate.frameRecipients(hostSessions(), secureFrame);   // lock screen / UAC pixels: grant holders only
   for (const s of targets) {
@@ -1264,7 +1392,7 @@ function onPeerCtl(s, m) {
   if (S.sessions.get(s.id) !== s || !m || typeof m.t !== 'string') return;
   m.from = s.id;
   if (m.t === 'input') { if (s.role === 'host') onRemoteInput(m, s); }
-  else if (m.t === 'ctrl') { if (s.role === 'host') onCtrl(m, s); }
+  else if (m.t === 'ctrl') { if (s.role === 'host') onCtrl(m, s); else onHostCtrl(m, s); }
   else if (m.t === 'cursors') onCursors(m);
   else if (m.t === 'echo') { if (s.role === 'viewer') onEcho(m, s); }
 }
@@ -1316,9 +1444,10 @@ function addSession(id, role, init) {
   } else {
     s.cursor = null; s.cfg = null;
     // a peer that never sends its hello (a very old build) counts as "no extra caps" after a few seconds
-    s.capsTimer = setTimeout(() => { s.capsTimer = null; if (!s.caps && S.sessions.get(id) === s) { s.caps = normCaps(null); applyHostCfg(); } }, 5000);
+    s.capsTimer = setTimeout(() => { s.capsTimer = null; if (!s.caps && S.sessions.get(id) === s) { s.caps = normCaps(null); applyHostCfg(); recSync(); } }, 5000);
   }
   S.sessions.set(id, s);
+  if (role === 'host') recSync();   // unknown caps until its hello: recording pauses at once
   markBusy();
   logEvent('session-start', `${role} ${maskId(id)}`);
   return s;
@@ -1355,7 +1484,7 @@ function endSession(id, msg, { notify = true, error = false } = {}) {
   voiceSync();
   const wasHost = s.role === 'host';
   if (wasHost && notify) dropReturn(id);   // this PC ended it on purpose: that viewer does not walk back in
-  if (wasHost) blankRelease(id, 'session ended');
+  if (wasHost) { blankRelease(id, 'session ended'); recSync(); }
   hostAudioSync();
   if (wasHost) syncSecureArm();
   if (S.controller === id) { S.controller = null; if (wasHost) invoke('release_all_input').catch(() => {}); }
@@ -1565,6 +1694,7 @@ function renderActive() {
   badge.textContent = t(ds === 'protected' ? 'desk_protected' : 'desk_secure');
   if (viewer && a) a.canvas.classList.toggle('protected', ds === 'protected');   // never show a stale picture behind the notice
   renderSecureBanner();
+  renderRecViewer();
   $('#btn-sound').hidden = !a || !audioSupported();
   $('#btn-sound').setAttribute('aria-pressed', String(!!a?.audioOn));
   renderVoice();
@@ -2395,7 +2525,7 @@ function applyExperimental(direct, h264) {
     broadcastCaps();
     if (direct) for (const s of S.sessions.values()) maybeStartDirect(s);
   }
-  if (hChanged && isHosting()) { if (h264) probeH264().then(() => applyHostCfg()); else applyHostCfg(); }
+  if (hChanged && isHosting()) { if (h264) probeH264().then(() => { applyHostCfg(); recSync(); }); else { applyHostCfg(); recSync(); } }
 }
 
 let lowMemInitial = false;
@@ -2412,6 +2542,8 @@ $('#btn-settings').addEventListener('click', async () => {
   $('#set-clipfiles').checked = S.clipFiles;
   $('#set-remotelock').checked = S.remoteLock === true;
   $('#set-blankout').checked = S.blankAllowed;
+  $('#set-rec').checked = S.recEnabled;
+  { const c = recCfg(); $('#set-rec-fps').value = String(c.fps); $('#set-rec-seg').value = String(c.seg); $('#set-rec-cap').value = String(c.cap); }
   $('#set-remoterestart').checked = S.remoteRestart; $('#set-remoteapprestart').checked = S.remoteAppRestart;
   $('#set-autosecure').checked = S.autoSecure; $('#set-watchdog').checked = S.watchdog;
   $('#set-returnmin').value = String(ZLReturn.clampWindowMin(S.returnMin) <= 5 ? 5 : ZLReturn.clampWindowMin(S.returnMin) <= 15 ? 15 : ZLReturn.clampWindowMin(S.returnMin) <= 60 ? 60 : 120);
@@ -2429,6 +2561,7 @@ $('#btn-settings').addEventListener('click', async () => {
   refreshSecureSettings();   // not awaited: the dialog opens at once, the status fills in
   $('#dlg-settings').showModal();
 });
+$('#set-rec-open').addEventListener('click', () => { invoke('rec_open_folder').catch(() => toast(t('rec_open_err'), true)); });
 $('#dlg-settings').addEventListener('close', () => {
   const dlg = $('#dlg-settings');
   const rv = dlg.returnValue; dlg.returnValue = '';
@@ -2443,6 +2576,16 @@ $('#dlg-settings').addEventListener('close', () => {
   S.remoteLock = $('#set-remotelock').checked; store.set('remotelock', S.remoteLock);
   S.blankAllowed = $('#set-blankout').checked; store.set('blankout', S.blankAllowed);
   if (!S.blankAllowed) blankReleaseAll('switched off in Settings', 'owner');
+  {
+    const was = S.recEnabled;
+    S.recEnabled = $('#set-rec').checked; store.set('rec', S.recEnabled);
+    S.recFps = ZLRec.limits.fps($('#set-rec-fps').value); store.set('recfps', S.recFps);
+    S.recSegMin = ZLRec.limits.segmentMin($('#set-rec-seg').value); store.set('recseg', S.recSegMin);
+    S.recCapMb = ZLRec.limits.capMb($('#set-rec-cap').value); store.set('reccap', S.recCapMb);
+    if (was !== S.recEnabled) audit('recording setting ' + (S.recEnabled ? 'on' : 'off'));
+    S.recFailed = false;   // saving the settings is a fresh start after a disk error
+    recSync();
+  }
   S.remoteRestart = $('#set-remoterestart').checked; store.set('remoterestart', S.remoteRestart);
   S.remoteAppRestart = $('#set-remoteapprestart').checked; store.set('remoteapprestart', S.remoteAppRestart);
   S.autoSecure = $('#set-autosecure').checked; store.set('autosecure', S.autoSecure);
@@ -2975,7 +3118,7 @@ async function diagnosticsText() {
   const lines = [
     `Zaki Link ${version}  ${new Date().toISOString()}  id=${maskId(S.id)}`,
     `server=${S.server} socket=${S.wsState} serverRtt=${ms(S.serverRtt)} linkDown=${S.linkDown} buffered=${S.ws?.bufferedAmount ?? '-'}`,
-    `settings: unattended=${S.unattended} rotate=${S.rotate} clip=${S.clipSync} clipFiles=${S.clipFiles} direct=${S.direct} h264=${S.h264} autoUpdate=${upd.auto} autoQuality=${S.autoQuality} updating=${S.updating}`,
+    `settings: unattended=${S.unattended} rotate=${S.rotate} clip=${S.clipSync} clipFiles=${S.clipFiles} direct=${S.direct} h264=${S.h264} autoUpdate=${upd.auto} rec=${S.recEnabled}/${S.recOn} autoQuality=${S.autoQuality} updating=${S.updating}`,
     `host: locked=${S.deskLocked} captureAge=${S.capAge}ms secureArmed=${S.secureArmed}`,
   ];
   for (const s of S.sessions.values()) {

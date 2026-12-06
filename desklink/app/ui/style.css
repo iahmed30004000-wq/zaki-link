@@ -233,3 +233,13 @@ dialog .input { margin-block-end: 12px; }
 .screen.protected { filter: blur(14px) brightness(.45); }
 .sec-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-block: 8px 12px; }
 .danger-hint { color: var(--danger); }
+
+/* session recording: the indicator can never be dismissed, only recording itself can be stopped (host) */
+.rec-dot { display: inline-block; inline-size: 10px; block-size: 10px; border-radius: 50%; background: #ff2d2d; box-shadow: 0 0 0 0 rgb(255 45 45 / .7); animation: rec-pulse 1.4s infinite; flex: none; }
+@keyframes rec-pulse { 70% { box-shadow: 0 0 0 8px rgb(255 45 45 / 0); } 100% { box-shadow: 0 0 0 0 rgb(255 45 45 / 0); } }
+.rec-chip { position: fixed; inset-block-start: 8px; inset-inline-start: 50%; transform: translateX(-50%); z-index: 60; display: flex; align-items: center; gap: 10px; padding: 5px 8px 5px 14px; border-radius: 99px; background: #3a0b0b; color: #fff; border: 1px solid #ff5a5a; font-size: 13px; font-weight: 700; box-shadow: 0 2px 10px rgb(0 0 0 / .4); }
+.rec-chip[hidden] { display: none; }
+.rec-viewer { position: absolute; inset-block-start: 10px; inset-inline-start: 50%; transform: translateX(-50%); z-index: 5; display: flex; align-items: center; gap: 10px; padding: 6px 16px; border-radius: 99px; background: rgb(58 11 11 / .92); color: #fff; border: 1px solid #ff5a5a; font-size: 14px; font-weight: 700; pointer-events: none; }
+.rec-viewer[hidden] { display: none; }
+.rec-opts { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; margin-block: 4px 10px; }
+.rec-opts input[type=number] { inline-size: 90px; }

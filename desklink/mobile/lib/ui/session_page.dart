@@ -9,6 +9,7 @@ import 'edge_menu.dart';
 import 'files_sheet.dart';
 import 'keyboard_catcher.dart';
 import 'keys_panel.dart';
+import 'rec_banner.dart';
 import 'screen_sheet.dart';
 import 'screen_view.dart';
 import 'settings_page.dart';
@@ -249,6 +250,8 @@ class _SessionPageState extends State<SessionPage> {
             body: SafeArea(
               child: Column(
                 children: [
+                  if (c.sess?.recSince case final since?)
+                    RecBanner(since: since),
                   if (note != null)
                     Container(
                       key: const ValueKey('note'),

@@ -14,6 +14,7 @@
   <script src="lock-gate.js" defer></script>
   <script src="return-gate.js" defer></script>
   <script src="blank-gate.js" defer></script>
+  <script src="rec-gate.js" defer></script>
   <script src="voice.js" defer></script>
   <script src="flow.js" defer></script>
   <script src="adapt.js" defer></script>
@@ -21,6 +22,10 @@
   <script src="app.js" defer></script>
 </head>
 <body>
+  <div id="rec-chip" class="rec-chip" role="status" hidden>
+    <i class="rec-dot" aria-hidden="true"></i><span id="rec-chip-text"></span>
+    <button type="button" class="btn small danger" id="rec-stop" data-i18n="rec_stop"></button>
+  </div>
   <svg width="0" height="0" style="position:absolute" aria-hidden="true">
     <symbol id="i-copy" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M9 9h10v10H9zM5 15V5h10"/></symbol>
     <symbol id="i-refresh" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/></symbol>
@@ -153,12 +158,14 @@
             <div class="pulse" aria-hidden="true"></div>
             <p id="lock-banner" class="warn" role="status" data-i18n="lock_banner" hidden></p>
             <p id="secure-host-banner" class="warn" role="status" hidden></p>
+            <p id="rec-note" class="warn" role="status" hidden></p>
             <button type="button" class="btn small" id="secure-renew" data-i18n="secure_renew" hidden></button>
             <p id="host-msg"></p>
             <h3 id="host-title" class="sub"></h3>
             <ul id="host-peers" class="host-peers"></ul>
           </div>
         </div>
+        <div id="rec-viewer" class="rec-viewer" role="status" hidden><i class="rec-dot" aria-hidden="true"></i><span id="rec-viewer-text"></span></div>
         <div id="drop" class="overlay drop" hidden><p data-i18n="drop_files"></p></div>
       </div>
 
@@ -267,6 +274,17 @@
       <p class="hint" data-i18n="set_remotelock_hint"></p>
       <label class="check"><input type="checkbox" id="set-blankout"><span data-i18n="set_blankout"></span></label>
       <p class="hint" data-i18n="set_blankout_hint"></p>
+      <label class="check"><input type="checkbox" id="set-rec"><span data-i18n="set_rec"></span></label>
+      <p class="hint" data-i18n="set_rec_hint"></p>
+      <div class="rec-opts">
+        <label class="inline"><span data-i18n="set_rec_fps"></span>
+          <select id="set-rec-fps"><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option></select></label>
+        <label class="inline"><span data-i18n="set_rec_seg"></span>
+          <input type="number" id="set-rec-seg" min="1" max="60" step="1" inputmode="numeric"></label>
+        <label class="inline"><span data-i18n="set_rec_cap"></span>
+          <input type="number" id="set-rec-cap" min="100" max="102400" step="100" inputmode="numeric"></label>
+        <button type="button" class="btn small" id="set-rec-open" data-i18n="set_rec_open"></button>
+      </div>
       <label class="check"><input type="checkbox" id="set-remoterestart"><span data-i18n="set_remoterestart"></span></label>
       <p class="hint" data-i18n="set_remoterestart_hint"></p>
       <label class="check"><input type="checkbox" id="set-remoteapprestart"><span data-i18n="set_remoteapprestart"></span></label>

@@ -29,7 +29,7 @@ const shim = (cfg) => `(() => {
   try {
     const set = (k, v) => localStorage.setItem('dl.' + k, JSON.stringify(v));
     set('id', CFG.id); set('key', CFG.key); set('pw', CFG.pw); set('server', CFG.server);
-    if (!sessionStorage.getItem('zl.init')) { sessionStorage.setItem('zl.init', '1'); localStorage.removeItem('dl.autostart_decided'); localStorage.removeItem('zl.return'); }   // a clean install; a reload keeps what the app saved
+    if (!sessionStorage.getItem('zl.init')) { sessionStorage.setItem('zl.init', '1'); localStorage.removeItem('dl.autostart_decided'); localStorage.removeItem('zl.return'); for (const k of ['rec', 'recfps', 'recseg', 'reccap']) localStorage.removeItem('dl.' + k); }   // a clean install; a reload keeps what the app saved
     if (CFG.autostartDecided) set('autostart_decided', true);   // this scenario is about the Settings switch itself, not the first-start default (see the return scenario)
     set('direct', CFG.direct); set('h264', CFG.h264); set('unattended', true); set('rotate', false);
   } catch { /* about:blank */ }
@@ -53,7 +53,8 @@ const shim = (cfg) => `(() => {
   });
   const H = { ch: null, cfg: null, timer: null, idx: 0, seq: 0, needKey: true, inputs: [], cfgLog: [], sent: { 1: 0, 5: 0 }, released: 0,
     injects: [], autostart: false, autostartCalls: [], secArm: [], armCalls: [], sasCalls: 0, secState: null, secFrame: null, secureOn: false, arm: null,
-    audit: [], calls: [], returnSaves: 0, alive: 0, black: false, localOff: false, blackFail: null };
+    audit: [], calls: [], returnSaves: 0, alive: 0, black: false, localOff: false, blackFail: null,
+    rec: false, recStarts: 0, recPics: [], recFail: null, recErr: '' };
   window.__H = H;
   let jpegN = 0;
   async function tick() {
@@ -113,6 +114,18 @@ const shim = (cfg) => `(() => {
       // hiding the PC's screen from the room (blackout.rs): black = windows are up; localOff = the owner pressed Ctrl+Alt+Shift+B
       case 'blackout_set': H.calls.push({ cmd, args }); if (args.on && H.blackFail) throw H.blackFail; H.black = args.on; return null;
       case 'blackout_status': { const lo = H.localOff; H.localOff = false; return [H.black, lo]; }
+      // session recording (recorder.rs): H.rec = recording now; every picture is kept as (size, first two bytes, width from the JPEG header)
+      case 'rec_start': H.calls.push({ cmd, args }); if (H.recFail) throw H.recFail; H.rec = true; H.recStarts++; return '/recordings';
+      case 'rec_frame': {
+        if (!H.rec) return null;
+        const u = new Uint8Array(args); let w = 0;
+        for (let i = 2; i + 8 < u.length; ) { if (u[i] !== 0xFF) break; const mk = u[i + 1]; if (mk >= 0xC0 && mk <= 0xC2) { w = (u[i + 7] << 8) | u[i + 8]; break; } i += 2 + ((u[i + 2] << 8) | u[i + 3]); }
+        H.recPics.push({ n: u.length, magic: (u[0] << 8) | u[1], w, at: performance.now() });
+        return null;
+      }
+      case 'rec_stop': H.calls.push({ cmd, args }); H.rec = false; return null;
+      case 'rec_status': return [H.rec, 0, 0, H.recErr || ''];
+      case 'rec_open_folder': H.calls.push({ cmd, args }); return null;
       default: return null;
     }
   };
@@ -615,6 +628,147 @@ async function blankScenario() {
   } finally { await host.close(); for (const p of ps) { try { p.ws.close(); } catch { /* gone */ } } }
 }
 
+
+/* ---------------------------------------------------------------- session recording: consent of every viewer, banner first, limits */
+async function recScenario() {
+  const L = (x) => `recording: ${x}`;
+  const HOSTID = 111111111;
+  const host = await openPage(`http://localhost:${PORT}/index.html`, { server: `ws://127.0.0.1:${RELAY}`, pw: 'TESTPW12', direct: false, h264: false, id: HOSTID, key: 'h'.repeat(32), name: 'HOSTPC', autostartDecided: true });
+  const audit = () => host.ev('__H.audit.join("\\n")');
+  const settings = async (fn) => {
+    await host.ev('document.querySelector("#btn-settings").click(); 1');
+    await host.until('document.querySelector("#dlg-settings").open', 4000);
+    await host.ev(fn + '; document.querySelector("#dlg-settings").close("save"); 1');
+    await sleep(300);
+  };
+  const ps = [];
+  // a viewer: connects, then says what it can do in its hello (caps = null: it never sends one)
+  const join = async (id, caps, name = 'Phone') => {
+    const p = await phone(id, 'p'.repeat(31) + String(id % 10)); ps.push(p);
+    const a = await p.connect({ pw: 'TESTPW12' });
+    if (caps) p.send({ t: 'hello', to: HOSTID, name, caps });
+    return { p, a, id };
+  };
+  const recMsg = (p, on, ms = 6000) => p.take((m) => m.t === 'ctrl' && m.op === 'rec' && m.on === on, ms);
+  const pics = () => host.ev('__H.recPics.length');
+  try {
+    check(L('host online'), await host.until('S.online'));
+    check(L('OFF by default: the setting, and Settings shows the switch unticked with the default values'), (await host.ev('S.recEnabled === false')) === true);
+    await host.ev('document.querySelector("#btn-settings").click(); 1');
+    await host.until('document.querySelector("#dlg-settings").open', 4000);
+    check(L('Settings: unticked, 2 pictures/s, 10-minute files, 2048 MB cap'), (await host.ev('[document.querySelector("#set-rec").checked, document.querySelector("#set-rec-fps").value, document.querySelector("#set-rec-seg").value, document.querySelector("#set-rec-cap").value].join("/")')) === 'false/2/10/2048');
+    await host.ev('document.querySelector("#set-rec-open").click(); 1');
+    check(L('the "open recordings folder" button reaches the app'), await host.until('__H.calls.some((c) => c.cmd === "rec_open_folder")', 3000));
+    await host.ev('document.querySelector("#dlg-settings").close("cancel"); 1');
+
+    // A: a viewer that can show the banner. Recording is OFF: nothing is recorded, nothing is announced.
+    const A = await join(444444441, { rec: true });
+    check(L('viewer A in with control'), A.a.t === 'accept' && A.a.perms?.control === true, A.a);
+    await sleep(1500);
+    check(L('off: no recording started, no pictures kept, A is told nothing'), (await host.ev('__H.recStarts')) === 0 && (await pics()) === 0 && !A.p.inbox.some((m) => m.op === 'rec'));
+
+    // the owner turns it on in Settings, with their own numbers
+    await settings('document.querySelector("#set-rec").checked = true; document.querySelector("#set-rec-fps").value = "3"; document.querySelector("#set-rec-seg").value = "5"; document.querySelector("#set-rec-cap").value = "500"');
+    const on = await recMsg(A.p, true);
+    check(L('A is told at once (banner message with since/ago)'), !!on && Number.isFinite(on.since) && on.ago >= 0 && on.ago < 3000, on);
+    check(L('the app is asked to record with the Settings values'), await host.until('__H.calls.some((c) => c.cmd === "rec_start" && c.args.fps === 3 && c.args.segmentMin === 5 && c.args.maxMb === 500)', 3000));
+    check(L('pictures arrive and they are real JPEGs (raw body from the JPEG start)'), (await host.until('__H.recPics.length >= 3', 6000)) && (await host.ev('__H.recPics.every((p) => p.magic === 0xFFD8)')));
+    check(L('the red indicator with the elapsed time and a stop button is up on the PC'), (await host.ev('!document.querySelector("#rec-chip").hidden && /\\d:\\d\\d:\\d\\d/.test(document.querySelector("#rec-chip-text").textContent)')) === true);
+    check(L('audit: recording on, setting on'), (await audit()).includes('recording on (') && (await audit()).includes('recording setting on'));
+    const n0 = await pics(); await sleep(2000); const n1 = await pics();
+    check(L('at most the chosen rate (3/s) is kept although the screen sends 10/s'), n1 - n0 >= 3 && n1 - n0 <= 8, n1 - n0);
+
+    // the lock screen / UAC picture is never kept
+    await host.ev('__H.secFrame = { onmessage: onSecureFrame }; S.secureDesk = true; 1');
+    await host.ev('__H.emitSecureFrame().then(() => 1)');
+    await sleep(1500);
+    check(L('secure-desktop frames are not kept (only 320-wide screen pictures; the 77-wide lock-screen one was sent)'), (await host.ev('__H.recPics.length > 0 && __H.recPics.every((p) => p.w === 320)')) === true);
+    await host.ev('S.secureDesk = false; 1');
+
+    // B joins: until it says what it can do, nothing is recorded; then it is told as well, and a new file starts
+    const starts0 = await host.ev('__H.recStarts');
+    const B = await join(444444442, null);
+    check(L('a viewer whose hello has not come: recording stops, A is told'), (await host.until('__H.rec === false', 3000)) && !!(await recMsg(A.p, false)));
+    const afterStop = await pics(); await sleep(1200);
+    check(L('...and no picture is kept while B is unknown'), (await pics()) === afterStop);
+    B.p.send({ t: 'hello', to: HOSTID, name: 'Phone B', caps: { rec: true } });
+    check(L('B says it shows the banner: recording resumes (new file), both are told'), (await host.until(`__H.rec === true && __H.recStarts === ${starts0 + 1}`, 5000)) && !!(await recMsg(B.p, true)) && !!(await recMsg(A.p, true)));
+
+    // C: an old app / the web page: no banner -> recording stops for as long as it is connected; the owner is told why
+    const C = await join(444444443, { v: 2 });
+    check(L('a viewer that cannot show the banner stops the recording, A and B are told'), (await host.until('__H.rec === false', 3000)) && !!(await recMsg(A.p, false)) && !!(await recMsg(B.p, false)));
+    check(L('the owner is told why on the PC (the reason names the viewer without the banner); audit says recording ended'), (await host.until('S.recWhy === "legacy_viewer" && !document.querySelector("#rec-note").hidden && document.querySelector("#rec-note").textContent.includes("شريط")', 3000)) && (await audit()).includes('recording off (unknown_caps)'));
+    const p0 = await pics(); await sleep(1500);
+    check(L('nothing is kept while C is there'), (await pics()) === p0);
+    C.p.send({ t: 'bye', to: HOSTID, reason: 'closed' });
+    check(L('C leaves: recording resumes, A and B are told again'), (await host.until('__H.rec === true', 5000)) && !!(await recMsg(A.p, true)) && !!(await recMsg(B.p, true)));
+
+    // a viewer whose link drops and comes back is told again, with the time already recorded
+    await host.ev(`onPeerState({ from: ${A.id}, state: "down" }); 1`);
+    await sleep(1300);
+    await host.ev(`onPeerState({ from: ${A.id}, state: "up" }); 1`);
+    const again = await recMsg(A.p, true);
+    check(L('a returning viewer gets the banner message again, with the time recorded so far'), !!again && again.ago >= 1000, again);
+
+    // the owner presses "stop": it is the setting turned off, viewers are told, it does not restart by itself
+    await host.ev('document.querySelector("#rec-stop").click(); 1');
+    check(L('stop: recording ends, the setting is off, viewers are told'), (await host.until('__H.rec === false && S.recEnabled === false', 3000)) && !!(await recMsg(A.p, false)) && !!(await recMsg(B.p, false)));
+    check(L('the indicator goes away and audit says the owner stopped it'), (await host.ev('document.querySelector("#rec-chip").hidden')) === true && (await audit()).includes('switched off by the owner'));
+    await sleep(1200);
+    check(L('it does not start again by itself'), (await host.ev('__H.rec')) === false);
+
+    // a write error ends it for good and everybody is told
+    await settings('document.querySelector("#set-rec").checked = true');
+    check(L('switched on again: recording and banner'), (await host.until('__H.rec === true', 5000)) && !!(await recMsg(A.p, true)));
+    await host.ev('__H.recErr = "disk full"; 1');
+    check(L('a write error: recording stops, viewers are told, the owner sees the reason'), (await host.until('__H.calls.filter((c) => c.cmd === "rec_stop").length >= 3 && document.querySelector("#rec-chip").hidden', 9000)) && !!(await recMsg(A.p, false)) && (await host.ev('document.querySelector("#rec-note").textContent.includes("disk full")')) === true);
+    await host.ev('__H.recErr = ""; 1');
+
+    // the app cannot start it: the banner message is taken back at once and nothing is kept
+    await host.ev('__H.recFail = "no folder"; 1');
+    await settings('document.querySelector("#set-rec").checked = true');
+    check(L('start fails: A saw "on" then "off", nothing kept, the owner is told'), !!(await recMsg(A.p, true)) && !!(await recMsg(A.p, false)) && (await host.ev('__H.rec')) === false && (await host.ev('document.querySelector("#rec-note").textContent.includes("no folder")')) === true);
+    await host.ev('__H.recFail = null; 1');
+
+    // H.264 pictures are not kept: that mode refuses recording (and says so); back to JPEG it records
+    for (const x of [A, B]) x.p.send({ t: 'bye', to: HOSTID, reason: 'closed' });
+    await host.until('S.sessions.size === 0', 4000);
+    const D = await join(444444449, { rec: true, h264: true });
+    await settings('document.querySelector("#set-rec").checked = true; document.querySelector("#set-h264").checked = true');
+    await sleep(1500);
+    check(L('H.264 on: not recorded, the owner is told'), (await host.ev('__H.rec')) === false && (await host.ev('S.recWhy')) === 'h264' && (await host.ev('document.querySelector("#rec-note").textContent.length > 10')) === true);
+    await settings('document.querySelector("#set-h264").checked = false');
+    check(L('H.264 off again: recording starts'), await host.until('__H.rec === true', 5000));
+    check(L('no page errors'), host.logs.length === 0, host.logs);
+  } finally { await host.close(); for (const p of ps) { try { p.ws.close(); } catch { /* gone */ } } }
+}
+
+/* the real desktop viewer page (not a stand-in) is the other side: it announces the banner, shows it, and cannot close it */
+async function recViewerScenario() {
+  const L = (x) => `recording (desktop viewer): ${x}`;
+  const common = { server: `ws://127.0.0.1:${RELAY}`, pw: 'TESTPW12', direct: false, h264: false, autostartDecided: true };
+  const host = await openPage(`http://localhost:${PORT}/index.html`, { ...common, id: 111111111, key: 'h'.repeat(32), name: 'HOSTPC' });
+  const view = await openPage(`http://127.0.0.1:${PORT}/index.html`, { ...common, id: 222222222, key: 'v'.repeat(32), name: 'VIEWPC' });
+  try {
+    check(L('both pages online'), (await host.until('S.online')) && (await view.until('S.online')));
+    await view.ev('startConnect(111111111, { pw: "TESTPW12" }); 1');
+    check(L('session established'), (await host.until('S.sessions.size === 1 && S.role === "host"')) && (await view.until('S.sessions.size === 1 && S.role === "viewer" && S.sessions.get(111111111).waiting === false')));
+    check(L('the viewer announces the banner in its caps; the host sees it'), await host.until('S.sessions.get(222222222)?.caps?.rec === true'));
+    check(L('no banner while nothing is recorded'), (await view.ev('document.querySelector("#rec-viewer").hidden')) === true);
+    await host.ev('S.recEnabled = true; recSync(); 1');
+    check(L('host records'), await host.until('__H.rec === true', 6000));
+    check(L('the viewer shows the banner with a timer'), await view.until('!document.querySelector("#rec-viewer").hidden && /\\d:\\d\\d:\\d\\d/.test(document.querySelector("#rec-viewer-text").textContent)', 4000));
+    check(L('nothing on it can be clicked away (no button, no link)'), (await view.ev('document.querySelectorAll("#rec-viewer button, #rec-viewer a").length')) === 0);
+    check(L('viewer log says the host records'), (await view.ev('S.sessions.get(111111111).recording === true')) === true);
+    await sleep(2500);
+    const txt = await view.ev('document.querySelector("#rec-viewer-text").textContent');
+    check(L('the timer keeps counting'), /0:00:0[1-9]|0:00:[1-5]\d|0:0[1-9]:/.test(txt), txt);
+    await host.ev('S.recEnabled = false; recSync(); 1');
+    check(L('host stops: the banner goes'), await view.until('document.querySelector("#rec-viewer").hidden', 4000));
+    check(L('no page errors'), host.logs.length === 0 && view.logs.length === 0, [host.logs, view.logs]);
+  } finally { await host.close(); await view.close(); }
+}
+
 /* ---------------------------------------------------------------- main */
 await new Promise((r) => server.listen(PORT, '127.0.0.1', r));
 const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zl-e2e-'));
@@ -632,6 +786,7 @@ try {
   else if (process.env.ONLY === 'autostart') await autostartScenario();
   else if (process.env.ONLY === 'return') await returnScenario();
   else if (process.env.ONLY === 'blank') await blankScenario();
+  else if (process.env.ONLY === 'rec') { await recScenario(); await recViewerScenario(); }
   else {
     if (process.env.ONLY !== 'jpeg') await scenario('toggles ON', true);
     await scenario('toggles OFF (default)', false);
@@ -642,6 +797,8 @@ try {
     await autostartScenario();
     await returnScenario();
     await blankScenario();
+    await recScenario();
+    await recViewerScenario();
   }
   results.edge = (await (await fetch(`http://127.0.0.1:${CDP}/json/version`)).json()).Browser;
   console.log(JSON.stringify(results, null, 1));
