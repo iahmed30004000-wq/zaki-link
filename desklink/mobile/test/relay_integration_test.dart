@@ -10,6 +10,8 @@ import 'dart:ui' show Rect;
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:zaki_link_mobile/config/defaults.dart';
+import 'package:zaki_link_mobile/core/file_transfer.dart';
 import 'package:zaki_link_mobile/core/identity_store.dart';
 import 'package:zaki_link_mobile/core/platform_io.dart';
 import 'package:zaki_link_mobile/core/protocol.dart';
@@ -18,6 +20,7 @@ import 'package:zaki_link_mobile/core/settings.dart';
 import 'package:zaki_link_mobile/core/viewer.dart';
 import 'package:zaki_link_mobile/l10n/ar.dart';
 
+import 'support/fake_file_io.dart';
 import 'support/fake_host.dart';
 import 'support/relay_process.dart';
 
@@ -43,8 +46,8 @@ void main() {
   WebSocket? lastSocket;
   var hostCounter = 0;
 
-  Future<ViewerController> makeViewer({Duration? updateRetryEvery}) async {
-    SharedPreferences.setMockInitialValues({'server': relay.url});
+  Future<ViewerController> makeViewer({Duration? updateRetryEvery, Map<String, Object> extraPrefs = const {}, FileIO? fileIO}) async {
+    SharedPreferences.setMockInitialValues({'server': relay.url, ...extraPrefs});
     prefs = await SharedPreferences.getInstance();
     settings = AppSettings(prefs);
     secrets = MemorySecretStore();
@@ -55,6 +58,7 @@ void main() {
       connector: (url) async => lastSocket = await WebSocket.connect(url),
       updateRetryEvery: updateRetryEvery ?? const Duration(milliseconds: 150),
       pasteDelay: const Duration(milliseconds: 20),
+      fileIO: fileIO,
     );
     c.pictureBox = () => const Rect.fromLTWH(0, 0, 400, 300);
     c.viewportBox = () => const Rect.fromLTWH(0, 0, 400, 300);
@@ -315,12 +319,12 @@ void main() {
     await until(() => notices.any((n) => n.text == t('aq_on')));
   }, skip: skip);
 
-  test('a file offer is declined politely', () async {
+  test('a file offer is declined politely while file transfer is off (the default)', () async {
     await connected();
     host.send({'t': 'file', 'to': host.viewerId, 'op': 'offer', 'tid': 7, 'name': 'a.txt', 'size': 3});
     final c = await host.next((m) => m['t'] == 'file' && m['op'] == 'cancel');
     expect(c['tid'], 7);
-    expect(notices.any((n) => n.text == t('file_declined')), isTrue);
+    await until(() => notices.any((n) => n.text == t('file_off')), what: 'the notice');
   }, skip: skip);
 
   test('the other PC is installing an update: the app waits and asks again by itself, then connects', () async {
@@ -510,6 +514,254 @@ void main() {
     await host.next((m) => m['t'] == 'bye');
     expect(host.ctrls('lock'), isEmpty, reason: 'no control = the PC would refuse anyway');
   }, skip: skip);
+
+  // ---------------------------------------------------------------- file transfer (the desktop protocol, nothing new on the wire)
+  group('files', () {
+    late FakeFileIO io;
+    Future<void> filesViewer({bool on = true, Map<String, Object> more = const {}}) async {
+      v.dispose();
+      io = FakeFileIO();
+      v = await makeViewer(extraPrefs: {if (on) 'file_transfer': true, ...more}, fileIO: io);
+    }
+
+    const tid = 0x1234abcd;
+    Future<void> offer({String name = 'report.pdf', int size = 1000, Map<String, Object?> extra = const {}}) async {
+      host.send({'t': 'file', 'to': v.me.id, 'op': 'offer', 'tid': tid, 'name': name, 'size': size, ...extra});
+    }
+
+    test('off by default: an offer from the PC is declined, nothing is opened, and the person is told why', () async {
+      host.files = true;
+      await connected();
+      expect(settings.fileTransfer, isFalse);
+      expect(v.filesAvailable, isFalse, reason: 'no Files entry in the menu while the setting is off');
+      await offer();
+      final c = await host.next((m) => m['t'] == 'file' && m['op'] == 'cancel');
+      expect(c['tid'], tid);
+      expect(v.files.offers, isEmpty);
+      expect(notices.map((n) => n.text), contains(t('file_off')));
+    }, skip: skip);
+
+    test('on, but the PC did not allow files: declined; allowed files but not control: declined too (both are required)', () async {
+      await filesViewer();
+      host.files = false;
+      await connected();
+      expect(v.filesAvailable, isFalse);
+      await offer();
+      await host.next((m) => m['t'] == 'file' && m['op'] == 'cancel');
+      expect(notices.map((n) => n.text), contains(t('file_noperm')));
+      await v.files.sendPicked();
+      expect(io.pickCalls, 0, reason: 'the picker is not even opened');
+
+      v.endSession();
+      await host.next((m) => m['t'] == 'bye');
+      host.files = true;
+      host.control = false;
+      host.got.clear();
+      notices.clear();
+      await connected();
+      expect(v.filesAvailable, isFalse);
+      await offer();
+      await host.next((m) => m['t'] == 'file' && m['op'] == 'cancel');
+      expect(notices.map((n) => n.text), contains(t('file_nocontrol')));
+      expect(io.sinks, isEmpty);
+    }, skip: skip);
+
+    test('receiving: nothing is written before the person accepts; then the bytes arrive complete, acknowledged, saved under a safe name', () async {
+      await filesViewer();
+      host.files = true;
+      await connected();
+      final body = patternBytes(300000);
+      await offer(name: r'..\sub/evil?.txt', size: body.length);
+      await until(() => v.files.offers.length == 1, what: 'the offer to show');
+      expect(v.files.offers.single.name, 'evil_.txt', reason: 'folders and forbidden characters are removed');
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      expect(io.sinks, isEmpty, reason: 'no file is created before "accept"');
+      expect(host.fileMsgs('accept'), isEmpty);
+
+      await v.files.accept(tid);
+      await host.next((m) => m['t'] == 'file' && m['op'] == 'accept', fromStart: true);
+      for (var off = 0; off < body.length; off += 65536) {
+        host.sendPiece(tid, Uint8List.sublistView(body, off, off + 65536 > body.length ? body.length : off + 65536));
+      }
+      host.send({'t': 'file', 'to': v.me.id, 'op': 'done', 'tid': tid});
+      await until(() => v.files.items.single.state == TransferState.saved, what: 'the file to be saved');
+      final sink = io.sinks.single;
+      expect(sink.name, 'evil_.txt');
+      expect(sink.data, body, reason: 'every byte, in order');
+      expect(sink.finished, isTrue);
+      expect(sink.aborted, isFalse);
+      await until(() => host.fileMsgs('ack').isNotEmpty && (host.fileMsgs('ack').last['done'] as int) >= 262144, what: 'the acknowledgements to reach the PC');
+      final acks = host.fileMsgs('ack');
+      expect(acks, isNotEmpty, reason: 'the sender is told what arrived, so its window moves');
+      expect(acks.last['done'], greaterThanOrEqualTo(262144));
+    }, skip: skip);
+
+    test('declining: the PC is told, nothing is created', () async {
+      await filesViewer();
+      host.files = true;
+      await connected();
+      await offer(size: 10);
+      await until(() => v.files.offers.isNotEmpty);
+      v.files.decline(tid);
+      final c = await host.next((m) => m['t'] == 'file' && m['op'] == 'cancel');
+      expect(c['tid'], tid);
+      expect(io.sinks, isEmpty);
+      expect(v.files.offers, isEmpty);
+    }, skip: skip);
+
+    test('limits: too big, a whole set of files, a duplicate id and a full inbox are all declined', () async {
+      await filesViewer(more: {'file_max_mb': 16});
+      host.files = true;
+      await connected();
+      await offer(size: 17 * 1024 * 1024);
+      await host.next((m) => m['t'] == 'file' && m['op'] == 'cancel');
+      expect(notices.map((n) => n.text), contains(t('file_too_big_in', {'name': 'report.pdf'})));
+
+      host.got.clear();
+      await offer(extra: {'set': 2, 'items': [{'p': 'a.txt', 's': 1000, 'd': false}]});
+      await host.next((m) => m['t'] == 'file' && m['op'] == 'cancel');
+      expect(notices.map((n) => n.text), contains(t('file_set_declined')));
+
+      host.got.clear();
+      for (var i = 0; i < 7; i++) {
+        host.send({'t': 'file', 'to': v.me.id, 'op': 'offer', 'tid': 100 + i, 'name': 'f$i.txt', 'size': 5});
+      }
+      await until(() => host.fileMsgs('cancel').length >= 2, what: 'the extra offers to be declined');
+      expect(v.files.offers.length, 5);
+      expect(io.sinks, isEmpty);
+    }, skip: skip);
+
+    test('a file bigger than the free space is refused on accept, and the PC is told', () async {
+      await filesViewer();
+      io.free = 1000;
+      host.files = true;
+      await connected();
+      await offer(size: 5000);
+      await until(() => v.files.offers.isNotEmpty);
+      await v.files.accept(tid);
+      await host.next((m) => m['t'] == 'file' && m['op'] == 'cancel');
+      expect(notices.map((n) => n.text), contains(t('file_no_space', {'name': 'report.pdf'})));
+      expect(io.sinks, isEmpty);
+    }, skip: skip);
+
+    test('the PC cancels, sends too much, or the session ends: the half-written file is thrown away', () async {
+      await filesViewer();
+      host.files = true;
+      await connected();
+      await offer(size: 100000);
+      await until(() => v.files.offers.isNotEmpty);
+      await v.files.accept(tid);
+      await host.next((m) => m['t'] == 'file' && m['op'] == 'accept', fromStart: true);
+      host.sendPiece(tid, patternBytes(40000));
+      await until(() => io.sinks.single.data.length == 40000);
+      host.send({'t': 'file', 'to': v.me.id, 'op': 'cancel', 'tid': tid});
+      await until(() => io.sinks.single.aborted, what: 'the partial file to be removed');
+      expect(v.files.items.single.state, TransferState.canceled);
+
+      // more bytes than it offered
+      host.got.clear();
+      await offer(size: 1000);
+      await until(() => v.files.offers.isNotEmpty);
+      await v.files.accept(tid);
+      await host.next((m) => m['t'] == 'file' && m['op'] == 'accept', fromStart: true);
+      host.sendPiece(tid, patternBytes(2000));
+      await host.next((m) => m['t'] == 'file' && m['op'] == 'cancel');
+      await until(() => io.sinks.last.aborted);
+      expect(io.sinks.last.finished, isFalse);
+
+      // the person ends the session in the middle of a transfer
+      host.got.clear();
+      await offer(size: 100000);
+      await until(() => v.files.offers.isNotEmpty);
+      await v.files.accept(tid);
+      await host.next((m) => m['t'] == 'file' && m['op'] == 'accept', fromStart: true);
+      host.sendPiece(tid, patternBytes(1000));
+      await until(() => io.sinks.last.data.length == 1000);
+      v.endSession();
+      await host.next((m) => m['t'] == 'bye');
+      expect(host.fileMsgs('cancel'), isNotEmpty, reason: 'the PC is told before the bye');
+      await until(() => io.sinks.last.aborted);
+    }, skip: skip);
+
+    test('sending: the PC\'s owner must accept first; then every byte goes in order, never more than one window ahead of the acknowledgements', () async {
+      await filesViewer();
+      host.files = true;
+      await connected();
+      final body = patternBytes(2 * 1024 * 1024 + 4321);
+      io.toPick = [FakePicked('photo.jpg', body)];
+      await v.files.sendPicked();
+      final off = await host.next((m) => m['t'] == 'file' && m['op'] == 'offer');
+      expect(off['name'], 'photo.jpg');
+      expect(off['size'], body.length);
+      final id = off['tid'] as int;
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      expect(host.pieces(), isEmpty, reason: 'not a single byte before the PC accepted');
+
+      host.send({'t': 'file', 'to': v.me.id, 'op': 'accept', 'tid': id});
+      await until(() => host.pieces().isNotEmpty, what: 'the first piece');
+      await Future<void>.delayed(const Duration(milliseconds: 400));
+      final window = kFile.windowBytes;
+      final sent = host.pieces().fold<int>(0, (n, p) => n + p.data.length);
+      expect(sent, lessThanOrEqualTo(window + kFile.chunkBytes), reason: 'no acknowledgements yet: it stops at the window');
+      expect(sent, greaterThanOrEqualTo(window - kFile.chunkBytes), reason: 'and it did fill the window');
+      expect(host.fileMsgs('done'), isEmpty);
+
+      // the PC acknowledges as it receives (like the desktop app, every 128 KB)
+      var acked = 0;
+      final end = DateTime.now().add(const Duration(seconds: 20));
+      while (host.fileMsgs('done').isEmpty) {
+        if (DateTime.now().isAfter(end)) fail('the transfer did not finish');
+        final got = host.pieces().fold<int>(0, (n, p) => n + p.data.length);
+        if (got - acked >= kFile.ackEveryBytes) {
+          acked = got;
+          host.send({'t': 'file', 'to': v.me.id, 'op': 'ack', 'tid': id, 'done': got});
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+      final all = BytesBuilder();
+      for (final p in host.pieces()) {
+        expect(p.tid, id);
+        all.add(p.data);
+      }
+      expect(all.toBytes(), body, reason: 'the same file, byte for byte');
+      expect(v.files.items.single.state, TransferState.done);
+      expect(io.toPick, isEmpty);
+    }, skip: skip);
+
+    test('sending: refused when off, too big, or the PC says no; a cancel from the PC stops the pieces', () async {
+      await filesViewer(on: false);
+      host.files = true;
+      await connected();
+      io.toPick = [FakePicked('a.txt', patternBytes(10))];
+      await v.files.sendPicked();
+      expect(io.pickCalls, 0);
+      expect(host.fileMsgs('offer'), isEmpty);
+
+      v.endSession();
+      await host.next((m) => m['t'] == 'bye');
+      await filesViewer(more: {'file_max_mb': 16});
+      host.files = true;
+      host.got.clear();
+      await connected();
+      final big = FakePicked('big.bin', Uint8List(17 * 1024 * 1024));
+      io.toPick = [big];
+      await v.files.sendPicked();
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      expect(host.fileMsgs('offer'), isEmpty, reason: 'over the limit from Settings');
+      expect(notices.map((n) => n.text), contains(t('file_too_big', {'name': 'big.bin'})));
+      expect(big.released, isTrue);
+
+      final body = patternBytes(500000);
+      final f = FakePicked('ok.bin', body);
+      io.toPick = [f];
+      await v.files.sendPicked();
+      final off = await host.next((m) => m['t'] == 'file' && m['op'] == 'offer');
+      host.send({'t': 'file', 'to': v.me.id, 'op': 'cancel', 'tid': off['tid']});
+      await until(() => v.files.items.last.state == TransferState.canceled);
+      expect(f.released, isTrue);
+      expect(host.pieces(), isEmpty);
+    }, skip: skip);
+  });
 
   test('relay link: a server that is not there keeps trying and reports off; the pause grows', () async {
     final states = <WsState>[];

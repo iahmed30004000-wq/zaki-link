@@ -11,6 +11,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../config/defaults.dart';
 import '../l10n/ar.dart';
 import 'device_book.dart';
+import 'file_transfer.dart';
 import 'gestures.dart';
 import 'identity_store.dart';
 import 'platform_io.dart';
@@ -75,6 +76,7 @@ class ViewerController extends ChangeNotifier {
     DeviceBook? devices,
     this.clipboard = const SystemClipboardIO(),
     this.saver = const GalleryScreenshotSaver(),
+    FileIO? fileIO,
     Duration? clipPoll,
     DateTime Function()? now,
   }) : devices = devices ?? DeviceBook(prefs),
@@ -112,6 +114,18 @@ class ViewerController extends ChangeNotifier {
       viewport: () => viewportBox(),
       mode: settings.touchMode,
     );
+    files = FileTransfers(
+      io: fileIO ?? const ChannelFileIO(),
+      blocked: _fileBlocked,
+      maxBytes: () => settings.fileMaxMb * 1024 * 1024,
+      sendJson: (m) {
+        final s = sess;
+        if (s != null) _send({...m, 'to': s.id});
+      },
+      sendChunk: _sendFilePiece,
+      say: (text, {bool error = false, int seconds = 3}) => _notice(Notice(text, error: error, seconds: seconds)),
+      touching: () => DateTime.now().difference(_lastInputAt).inMilliseconds < 300,
+    );
     settings.addListener(_onSettings);
   }
 
@@ -128,6 +142,8 @@ class ViewerController extends ChangeNotifier {
   final FrameDecoder _decoder;
   final Duration _updateRetryEvery, _handshakeTimeout;
   late final RemoteKeys keys;
+  late final FileTransfers files;
+  DateTime _lastInputAt = DateTime.fromMillisecondsSinceEpoch(0);
   late final GestureEngine gestures;
   final GestureConfig gestureConfig = GestureConfig.defaults();
 
@@ -201,6 +217,7 @@ class ViewerController extends ChangeNotifier {
       ); } // switched on now: what is on the clipboard now is not sent
     _clipWas = settings.clipboardSync;
     _updateClipTimer();
+    if (!settings.fileTransfer && files.busy) files.cancelAll(); // switched off: nothing carries on
     if (sess != null && _qualityKey() != _sentQuality) {
       // only a change of the picture numbers is worth telling the PC (not haptics, pointer speed ...)
       _sendCfg(inBackground ? kLink.backgroundFps : null);
@@ -230,6 +247,7 @@ class ViewerController extends ChangeNotifier {
     unawaited(_link?.close());
     frame?.dispose();
     frame = null;
+    files.dispose();
     unawaited(_notices.close());
     super.dispose();
   }
@@ -240,6 +258,35 @@ class ViewerController extends ChangeNotifier {
   }
 
   void _send(Map<String, Object?> m) => _link?.send(m);
+
+  /// Why files may not move right now (the l10n key), or null when they may: the phone's own switch, an open session, the PC's
+  /// permission for files AND for control (both are required here), and a live line.
+  String? _fileBlocked() {
+    final s = sess;
+    if (!settings.fileTransfer) return 'file_off';
+    if (s == null) return 'file_no_session';
+    if (!s.info.files) return 'file_noperm';
+    if (!s.info.control) return 'file_nocontrol';
+    if (linkDown || s.peerDown) return 'file_link_down';
+    return null;
+  }
+
+  /// Whether the Files entry is offered at all (nothing is shown when the setting is off or the PC did not allow it).
+  bool get filesAvailable => sess != null && _fileBlocked() == null;
+
+  /// [u32 peer][u8 2][u32 tid][piece]
+  void _sendFilePiece(int tid, Uint8List data) {
+    final s = sess;
+    if (s == null) return;
+    final frame = Uint8List(9 + data.length);
+    final dv = ByteData.sublistView(frame)
+      ..setUint32(0, s.id)
+      ..setUint8(4, 2)
+      ..setUint32(5, tid);
+    assert(dv.lengthInBytes == frame.length);
+    frame.setRange(9, frame.length, data);
+    _link?.sendBinary(frame);
+  }
 
   // ---------------------------------------------------------------- messages from the relay
   void _onText(Map<String, dynamic> m) {
@@ -279,16 +326,7 @@ class ViewerController extends ChangeNotifier {
         _onDesk(m);
       case 'file':
         final s = sess;
-        if (m['op'] == 'offer' && s != null && m['from'] == s.id) {
-          final tid = m['tid'];
-          _send({
-            't': 'file',
-            'to': s.id,
-            'op': 'cancel',
-            'tid': tid is num ? tid.toInt() & 0xffffffff : 0,
-          });
-          _notice(Notice(t('file_declined')));
-        }
+        if (s != null && m['from'] == s.id) files.onMessage(m);
       default:
         break; // hello / roster / cursors / audio / chat / ctrl: nothing to do
     }
@@ -304,7 +342,8 @@ class ViewerController extends ChangeNotifier {
       _send({'t': 'ctrl', 'to': s.id, 'op': 'fa', 'l': buf.length});
       _onVideo(s, buf);
     }
-    // kinds 2 (file), 3 (audio), 4 (clipboard image), 5 (H.264), 6 (voice) are not used in phase 1 (caps say so)
+    if (buf[4] == 2) files.onChunk(buf);
+    // kinds 3 (audio), 4 (clipboard image), 5 (H.264), 6 (voice) are not used (caps say so)
   }
 
   void _onRegistered(Map<String, dynamic> m) {
@@ -609,6 +648,7 @@ class ViewerController extends ChangeNotifier {
   void _endSession(String msg, {bool notify = true, bool byMe = false}) {
     final s = sess;
     if (s == null) return;
+    files.cancelAll(notify: notify);
     if (notify) {
       _releaseAll(sendRelease: true);
       // "lock the PC when I end the session": asked BEFORE the bye, only for a session the person ends himself and only with
@@ -673,6 +713,7 @@ class ViewerController extends ChangeNotifier {
   void _onLinkDown() {
     if (linkDown || sess == null) return;
     linkDown = true;
+    files.cancelAll(notify: false); // a piece lost in a dead socket would corrupt the file
     _updateClipTimer();
     notifyListeners();
     _downTimer?.cancel();
@@ -703,6 +744,7 @@ class ViewerController extends ChangeNotifier {
     final down = m['state'] == 'down';
     if (down == s.peerDown) return;
     s.peerDown = down;
+    if (down) files.cancelAll(notify: false);
     notifyListeners();
     if (!down) {
       _sendCfg(inBackground ? kLink.backgroundFps : null);
@@ -831,6 +873,7 @@ class ViewerController extends ChangeNotifier {
 
   // ---------------------------------------------------------------- touch -> mouse
   void _sendIn(Map<String, Object?> o) {
+    _lastInputAt = DateTime.now();
     final s = sess;
     if (s != null && s.info.control) _send({'t': 'input', 'to': s.id, ...o});
   }

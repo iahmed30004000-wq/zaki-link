@@ -1,6 +1,7 @@
 package io.zakiai.zakilink
 
 import android.content.ContentValues
+import android.content.Intent
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
@@ -10,8 +11,17 @@ import io.flutter.plugin.common.MethodChannel
 import java.io.File
 
 class MainActivity : FlutterActivity() {
+    private val files = FileBridge(this)
+
+    @Suppress("DEPRECATION")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (!files.onActivityResult(requestCode, resultCode, data)) super.onActivityResult(requestCode, resultCode, data)
+    }
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        // Sending / receiving files (picker + saving into Download/ZakiLink), no storage permission.
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "io.zakiai.zakilink/files").setMethodCallHandler(files::handle)
         // Saves a screenshot of the remote screen (a PNG made by the app) into the phone's pictures, without any storage permission.
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "io.zakiai.zakilink/gallery").setMethodCallHandler { call, result ->
             if (call.method != "savePng") {
