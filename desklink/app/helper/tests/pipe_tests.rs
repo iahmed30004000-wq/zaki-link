@@ -230,7 +230,12 @@ fn applied_dacl_for_the_user_pipe_is_exactly_system_plus_user() {
     let s = sd.dacl_string();
     assert!(s.starts_with("D:P"), "{s}");
     assert_eq!(s.matches("(A;").count(), 2, "{s}");
-    assert!(s.contains(&sid) || s.contains("(A;;GRGW;;;"), "{s}");
+    // the second ACE names the current user: as the raw SID, or (SDDL abbreviates well-known accounts) "LA" for the built-in
+    // Administrator (RID 500, which is who a CI runner is); rights are read+write in either order
+    let user_ace = s.split("(A;").skip(1).map(|a| a.trim_end_matches(')')).find(|a| !a.ends_with(";SY")).unwrap_or("");
+    let trustee = user_ace.rsplit(';').next().unwrap_or("");
+    assert!(trustee == sid || (trustee == "LA" && sid.ends_with("-500")), "{s}");
+    assert!(user_ace.contains("GRGW") || user_ace.contains("GWGR"), "{s}");
 }
 
 #[test]
