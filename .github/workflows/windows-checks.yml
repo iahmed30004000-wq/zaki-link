@@ -197,7 +197,7 @@ jobs:
         working-directory: desklink/app
         run: npm ci
 
-      - name: build the exe (a debug build: it is the only one that opens the page's debugging port; no installer)
+      - name: build the exe, a debug build (the only one that opens the page's debugging port), no installer
         working-directory: desklink/app
         run: npx tauri build --debug --no-bundle -- -j 2
 
