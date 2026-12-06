@@ -71,6 +71,7 @@ try {
     const back = await until(() => apps().find((p) => p.pid !== fresh), 45000);
     check(!!back, 'after an update: «restart the app» brings the app back', procs());
     if (!back) diagnostics('restart after the update failed');
+    else guarded = back.pid;
   }
 
   // Two copies of the app at once (Windows started one with the user's sign-in, the person opened another one by hand). The one
@@ -84,11 +85,13 @@ try {
     check(!!(await until(async () => (await evalIn('typeof S !== "undefined" && typeof invoke === "function"', { port: 9334 })) === true, 60000, 1000)), 'the second copy is up');
     await evalIn("window.__TAURI__.core.invoke('watchdog_set', { on: true }).then(() => 1)", { port: 9334 });   // what its page does at start and every 30 s
     await sleep(3000);
-    console.log(`-- hard restart of the second copy (pid ${B})`);
+    const known = new Set(apps().map((p) => p.pid));
+    check(known.has(B) && known.size === 2, 'two copies of the app are running', procs());
+    console.log(`-- hard restart of the second copy (pid ${B}); known pids ${[...known]}`);
     await evalIn("window.__TAURI__.core.invoke('app_hard_restart').then(() => 1)", { wait: false, port: 9334 });
-    const back = await until(() => apps().find((p) => p.pid !== A && p.pid !== B), 45000);
+    const back = await until(() => apps().find((p) => !known.has(p.pid)), 45000);
     check(!!back, 'a copy of the app that the watcher was not guarding is brought back too', procs());
-    if (!back) diagnostics('second copy was not restarted');
+    diagnostics(back ? 'second copy restart (for the record)' : 'second copy was not restarted');
   }
 } catch (e) {
   check(false, 'the test itself failed: ' + e);
