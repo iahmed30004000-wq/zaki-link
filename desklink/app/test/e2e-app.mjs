@@ -569,6 +569,7 @@ async function blankScenario() {
 
     const { p: p1, a } = await join(444444444, 'p'.repeat(32));
     check(L('phone in with control'), a.t === 'accept' && a.perms?.control === true, a);
+    check(L('the host says in `accept` that it knows restart / hide-screen (caps.rc), an optional extra field'), a.caps?.rc === true && a.caps?.rec === true, a.caps);
     p1.send({ t: 'ctrl', to: 111111111, op: 'blank', on: true });
     const on = await p1.take((m) => m.t === 'ctrl' && m.op === 'blank_ok');
     check(L('on: confirmed to the phone, the black windows are up'), on?.on === true && (await host.ev('__H.black')) === true, on);
