@@ -299,6 +299,7 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('mod-ControlLeft')));
     await tester.pump();
     expect(c.keys.mods, {'ControlLeft'});
+    await tester.ensureVisible(find.text(t('k_copy'))); // the panel scrolls
     await tester.tap(find.text(t('k_copy')));
     await tester.pump();
     final seq = pc.received
@@ -315,6 +316,7 @@ void main() {
       ]),
     );
     expect(c.keys.mods, isEmpty);
+    await tester.ensureVisible(find.text('↑'));
     await tester.tap(find.text('↑'));
     await tester.pump();
     expect(

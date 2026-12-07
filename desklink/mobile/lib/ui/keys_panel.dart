@@ -91,6 +91,12 @@ class KeysPanel extends StatelessWidget {
                       selected: keys.mods.contains(code),
                       onSelected: (_) => keys.toggleMod(code),
                     ),
+                  for (final (code, lab) in _alone)
+                    _KeyBtn(
+                      key: ValueKey('key-alone-$code'),
+                      label: _label(lab),
+                      onTap: () => keys.pressAlone(code),
+                    ),
                 ],
               ),
               Padding(
@@ -100,19 +106,6 @@ class KeysPanel extends StatelessWidget {
                   style: const TextStyle(fontSize: 11, color: kMutedColor),
                 ),
               ),
-              Wrap(
-                spacing: 6,
-                runSpacing: 6,
-                children: [
-                  for (final (code, lab) in _alone)
-                    _KeyBtn(
-                      key: ValueKey('key-alone-$code'),
-                      label: _label(lab),
-                      onTap: () => keys.pressAlone(code),
-                    ),
-                ],
-              ),
-              const SizedBox(height: 6),
               Directionality(
                 textDirection:
                     TextDirection.ltr, // arrows keep their physical positions
