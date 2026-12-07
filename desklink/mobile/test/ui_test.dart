@@ -1,5 +1,6 @@
 // The screens, driven like a person would (typing, tapping), against a stand-in relay + PC (no network, nothing real).
 // Also writes screenshots (build/screens, or $SCREENS_DIR) so the screens can be reviewed without a phone.
+import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' as ui;
 
@@ -18,6 +19,7 @@ import 'package:zaki_link_mobile/core/protocol.dart';
 import 'package:zaki_link_mobile/core/settings.dart';
 import 'package:zaki_link_mobile/core/viewer.dart';
 import 'package:zaki_link_mobile/l10n/ar.dart';
+import 'package:zaki_link_mobile/ui/keys_panel.dart';
 import 'package:zaki_link_mobile/ui/screen_view.dart';
 
 import 'support/fake_file_io.dart';
@@ -325,6 +327,52 @@ void main() {
       ),
       isTrue,
     );
+  });
+
+  testWidgets('special keys panel, from the tap to the messages that leave the phone: every button gives exactly what test/fixtures/panel_events.json says (the host tests replay the same file)', (tester) async {
+    await boot(tester);
+    await enterSession(tester);
+    await menuTap(tester, 'keys');
+    List<Map<String, Object?>> sent() => [
+      for (final m in pc.received)
+        if (m['t'] == 'input' && (m['k'] == 'kd' || m['k'] == 'ku')) {'k': m['k'], 'code': m['code']},
+    ];
+    final buttons = find.descendant(of: find.byType(KeysPanel), matching: find.byType(OutlinedButton));
+    final n = buttons.evaluate().length;
+    expect(n, greaterThan(30), reason: 'the panel has its buttons');
+    final out = <Map<String, Object?>>[];
+    for (var i = 0; i < n; i++) {
+      final b = buttons.at(i);
+      final label = tester.widget<Text>(find.descendant(of: b, matching: find.byType(Text))).data ?? '';
+      await tester.ensureVisible(b);
+      pc.received.clear();
+      await tester.tap(b);
+      await tester.pump();
+      out.add({'button': label, 'events': sent()});
+    }
+    // a sticky Ctrl, then the copy button: the order that leaves the phone
+    await tester.ensureVisible(find.byKey(const ValueKey('mod-ControlLeft')));
+    pc.received.clear();
+    await tester.tap(find.byKey(const ValueKey('mod-ControlLeft')));
+    await tester.pump();
+    final copy = find.byKey(const ValueKey('key-KeyC'));
+    await tester.ensureVisible(copy);
+    await tester.tap(copy);
+    await tester.pump();
+    out.add({'button': 'Ctrl (sticky) + copy', 'events': sent()});
+    for (final e in out) {
+      final ev = e['events']! as List;
+      expect(ev, isNotEmpty, reason: '${e['button']} sends something');
+      // every press is let go again, in the opposite order
+      final down = [for (final x in ev) if ((x as Map)['k'] == 'kd') x['code']];
+      final up = [for (final x in ev) if ((x as Map)['k'] == 'ku') x['code']];
+      expect(up.reversed.toList(), down, reason: '${e['button']}: released in reverse order');
+    }
+    final file = File('test/fixtures/panel_events.json');
+    if (Platform.environment['UPDATE_FIXTURE'] == '1') {
+      file.writeAsStringSync('${const JsonEncoder.withIndent(' ').convert(out)}\n');
+    }
+    expect(jsonDecode(file.readAsStringSync()), out);
   });
 
   testWidgets(

@@ -181,4 +181,29 @@ mod held_tests {
         let (k2, b2) = h.take_all();
         assert!(k2.is_empty() && b2.is_empty(), "nothing left to release twice");
     }
+
+    /// What the phone's «special keys» panel sends, button by button (desklink/mobile/test/fixtures/panel_events.json, written by the
+    /// phone's own test from the real widget): every message must be an input event this side understands, every code a key it
+    /// knows, and every press is let go again, so nothing is left held.
+    #[test]
+    fn every_message_of_the_phones_special_keys_panel_is_understood_and_released() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../mobile/test/fixtures/panel_events.json");
+        let text = std::fs::read_to_string(path).expect("the phone's panel fixture");
+        let buttons: Vec<serde_json::Value> = serde_json::from_str(&text).unwrap();
+        assert!(buttons.len() > 30, "the panel has its buttons");
+        for b in &buttons {
+            let name = b["button"].as_str().unwrap();
+            let mut held = HeldSet::default();
+            let events = b["events"].as_array().unwrap();
+            assert!(!events.is_empty(), "{name} sends something");
+            for e in events {
+                match serde_json::from_value::<InputEvent>(e.clone()).unwrap_or_else(|x| panic!("{name}: {e}: {x}")) {
+                    InputEvent::KeyDown { code } => assert!(held.key_down(&code), "{name}: the host refuses {code}"),
+                    InputEvent::KeyUp { code } => held.key_up(&code),
+                    other => panic!("{name}: unexpected {other:?}"),
+                }
+            }
+            assert!(held.is_empty(), "{name}: something stays held");
+        }
+    }
 }
