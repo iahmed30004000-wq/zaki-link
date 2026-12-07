@@ -109,13 +109,22 @@ void main() {
 
   // the quick menu on the screen edge: tap its handle, then one of its entries
   Future<void> openMenu(WidgetTester tester) async {
-    await tester.tap(find.byKey(const ValueKey('menu-handle')));
+    final fab = find.byKey(const ValueKey('menu-fab'));
+    await tester.tap(
+      fab.evaluate().isNotEmpty
+          ? fab
+          : find.byKey(const ValueKey('menu-handle')),
+    );
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
   }
 
   Future<void> closeMenuByTapOutside(WidgetTester tester) async {
-    await tester.tapAt(const Offset(20, 300)); // the dim area beside the menu
+    // the dim area beside the menu: the side the panel is NOT on
+    final panelLeft = tester
+        .getTopLeft(find.byKey(const ValueKey('menu-panel')))
+        .dx;
+    await tester.tapAt(Offset(panelLeft < 100 ? 380 : 20, 300));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
   }
@@ -231,10 +240,11 @@ void main() {
       await enterSession(tester);
       expect(c.sess, isNotNull);
       expect(
-        find.byKey(const ValueKey('menu-handle')),
+        find.byKey(const ValueKey('menu-fab')),
         findsOneWidget,
-        reason: 'the whole display is the PC; only the edge handle is added',
+        reason: 'the whole display is the PC; only the floating button is added',
       );
+      expect(find.byKey(const ValueKey('menu-handle')), findsNothing);
       expect(c.frame, isNotNull, reason: 'the picture arrived and was decoded');
       expect(
         awake,
@@ -596,9 +606,9 @@ void main() {
 
   // ------------------------------------------------------------------------------------------ quick menu
   testWidgets(
-    'quick menu: opens from the handle or an edge swipe, lists every entry, slides smoothly, closes from outside or the back button, on the side set in Settings',
+    'quick menu (strip style): opens from the handle or an edge swipe, lists every entry, slides smoothly, closes from outside or the back button, on the side set in Settings',
     (tester) async {
-      await boot(tester);
+      await boot(tester, prefs: {'menu_style': 'strip'});
       await enterSession(tester);
       expect(find.byKey(const ValueKey('menu-panel')), findsNothing);
       pc.received.clear();
@@ -629,7 +639,9 @@ void main() {
         'mouse',
         'keyboard',
         'keys',
+        'cad',
         'screens',
+        'quality',
         'shot',
         'clip',
         'settings',
@@ -668,11 +680,104 @@ void main() {
   );
 
   testWidgets(
+    'floating menu button (the default): tap opens the menu; dragging moves it to the nearer edge and the place is kept; the style comes from Settings',
+    (tester) async {
+      await boot(tester);
+      await enterSession(tester);
+      final fab = find.byKey(const ValueKey('menu-fab'));
+      expect(settings.menuStyle, 'button', reason: 'a fresh install uses the floating button');
+      expect(find.byKey(const ValueKey('menu-handle')), findsNothing);
+      final screen = tester.getRect(find.byType(ScreenView));
+      expect(
+        tester.getCenter(fab).dx,
+        greaterThan(screen.width - kMenu.buttonPx),
+        reason: 'on the right edge to begin with',
+      );
+      pc.received.clear();
+      // a drag moves it; it never clicks the remote screen and does not open the menu
+      final g = await tester.startGesture(tester.getCenter(fab));
+      await g.moveBy(const Offset(-200, -120));
+      await g.moveBy(const Offset(-600, -100));
+      await tester.pump();
+      await g.up();
+      await tester.pump();
+      expect(find.byKey(const ValueKey('menu-panel')), findsNothing);
+      expect(settings.menuSide, 'left', reason: 'dropped on the left half: snaps to the left edge');
+      expect(settings.menuButtonY, lessThan(kMenu.buttonStartY), reason: 'and sits higher than before');
+      expect(tester.getCenter(fab).dx, lessThan(kMenu.buttonPx + 10));
+      expect(pc.received.where((m) => m['t'] == 'input'), isEmpty);
+      // the place is on the phone: a new settings object reads it back
+      await settle(tester, 100); // saving is asynchronous
+      final again = AppSettings(await SharedPreferences.getInstance());
+      expect(again.menuSide, 'left');
+      expect(again.menuButtonY, settings.menuButtonY);
+      // the menu now comes out of the left edge
+      await tester.tap(fab);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(
+        tester.getTopLeft(find.byKey(const ValueKey('menu-panel'))).dx,
+        lessThan(5),
+      );
+      await shot(tester, boundary, '10b-floating-menu');
+      await closeMenuByTapOutside(tester);
+      // dragged far down, then Settings flips the style to the strip
+      final g2 = await tester.startGesture(tester.getCenter(fab));
+      await g2.moveBy(const Offset(0, 4000));
+      await g2.up();
+      await tester.pump();
+      expect(settings.menuButtonY, 1.0, reason: 'kept inside the screen');
+      expect(tester.getRect(fab).bottom, lessThanOrEqualTo(screen.bottom + 0.5));
+      settings.update((x) => x.menuStyle = 'strip');
+      await tester.pump();
+      expect(fab, findsNothing);
+      expect(find.byKey(const ValueKey('menu-handle')), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'quick menu holds the AnyDesk list: touch mode, keyboard, Ctrl+Alt+Del (needs the owner\'s secure grant), quality, screenshot, restart the app, end',
+    (tester) async {
+      await boot(tester);
+      await enterSession(tester);
+      await openMenu(tester);
+      for (final id in [
+        'mouse',
+        'keyboard',
+        'cad',
+        'quality',
+        'shot',
+        'restart-app',
+        'end',
+      ]) {
+        expect(find.byKey(ValueKey('menu-$id')), findsOneWidget, reason: id);
+      }
+      // Ctrl+Alt+Del straight from the menu: no grant -> explained, nothing sent; with the grant it goes out
+      pc.received.clear();
+      await menuTap(tester, 'cad');
+      expect(find.byKey(const ValueKey('menu-panel')), findsNothing, reason: 'the menu closes after the choice');
+      expect(find.text(t('sas_need_grant')), findsOneWidget);
+      expect(pc.received.where((m) => m['t'] == 'ctrl' && m['op'] == 'sas'), isEmpty);
+      socket.fromPc({'t': 'desk', 'state': 'secure_granted'});
+      await tester.pump();
+      await menuTap(tester, 'cad');
+      expect(pc.received.where((m) => m['t'] == 'ctrl' && m['op'] == 'sas'), hasLength(1));
+      // the quality entry shows the current choice and opens the quality picker
+      await openMenu(tester);
+      expect(find.text(t('q_speed')), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('menu-quality')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.byKey(const ValueKey('scr-quality')), findsOneWidget);
+    },
+  );
+
+  testWidgets(
     'quick menu: the animation time comes from Settings (0 = no animation)',
     (tester) async {
       await boot(tester, prefs: {'menu_anim_ms': 0});
       await enterSession(tester);
-      await tester.tap(find.byKey(const ValueKey('menu-handle')));
+      await tester.tap(find.byKey(const ValueKey('menu-fab')));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 1));
       expect(find.byKey(const ValueKey('menu-panel')), findsOneWidget);
@@ -940,7 +1045,7 @@ void main() {
     }
     await g.up();
     await snap(2);
-    await tester.tap(find.byKey(const ValueKey('menu-handle')));
+    await tester.tap(find.byKey(const ValueKey('menu-fab')));
     await tester.pump();
     for (var i = 0; i < 8; i++) {
       await tester.pump(const Duration(milliseconds: 40));
