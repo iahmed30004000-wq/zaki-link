@@ -64,6 +64,13 @@ class RemoteKeys {
 
   void tap(String code) => sendEvents([{'k': 'kd', 'code': code}, {'k': 'ku', 'code': code}]);
 
+  /// A modifier pressed and released ON ITS OWN (Win opens the Start menu, Alt reaches the menu bar). If the same modifier was
+  /// armed as a sticky one it is taken out first, so it is pressed once; other sticky modifiers are still used with it.
+  void pressAlone(String code) {
+    if (mods.remove(code)) onMods?.call({...mods});
+    tap(code);
+  }
+
   /// a shortcut: the sticky modifiers plus [codes] (e.g. Ctrl), then [last]
   void combo(List<String> codes, String last) {
     mods.addAll(codes);

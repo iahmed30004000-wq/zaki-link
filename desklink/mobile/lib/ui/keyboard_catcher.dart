@@ -4,29 +4,11 @@
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../core/hw_keys.dart';
 import '../core/key_diff.dart';
 import '../core/remote_keys.dart';
 
-/// Special keys of a hardware keyboard -> the key codes the host understands.
-final Map<LogicalKeyboardKey, String> kHardwareKeys = {
-  LogicalKeyboardKey.enter: 'Enter',
-  LogicalKeyboardKey.numpadEnter: 'Enter',
-  LogicalKeyboardKey.backspace: 'Backspace',
-  LogicalKeyboardKey.delete: 'Delete',
-  LogicalKeyboardKey.escape: 'Escape',
-  LogicalKeyboardKey.tab: 'Tab',
-  LogicalKeyboardKey.arrowLeft: 'ArrowLeft',
-  LogicalKeyboardKey.arrowRight: 'ArrowRight',
-  LogicalKeyboardKey.arrowUp: 'ArrowUp',
-  LogicalKeyboardKey.arrowDown: 'ArrowDown',
-  LogicalKeyboardKey.home: 'Home',
-  LogicalKeyboardKey.end: 'End',
-  LogicalKeyboardKey.pageUp: 'PageUp',
-  LogicalKeyboardKey.pageDown: 'PageDown',
-  LogicalKeyboardKey.f1: 'F1', LogicalKeyboardKey.f2: 'F2', LogicalKeyboardKey.f3: 'F3', LogicalKeyboardKey.f4: 'F4',
-  LogicalKeyboardKey.f5: 'F5', LogicalKeyboardKey.f6: 'F6', LogicalKeyboardKey.f7: 'F7', LogicalKeyboardKey.f8: 'F8',
-  LogicalKeyboardKey.f9: 'F9', LogicalKeyboardKey.f10: 'F10', LogicalKeyboardKey.f11: 'F11', LogicalKeyboardKey.f12: 'F12',
-};
+export '../core/hw_keys.dart' show kHardwareKeys;
 
 class KeyboardCatcher extends StatefulWidget {
   const KeyboardCatcher({super.key, required this.keys, required this.focusNode, required this.enabled});
@@ -82,14 +64,23 @@ class _KeyboardCatcherState extends State<KeyboardCatcher> {
 
   KeyEventResult _onKey(FocusNode node, KeyEvent e) {
     if (!widget.enabled) return KeyEventResult.ignored;
-    final code = kHardwareKeys[e.logicalKey];
+    final hk = HardwareKeyboard.instance;
+    final chord = hk.isControlPressed || hk.isAltPressed || hk.isMetaPressed;
+    final code = hardwareCode(e.physicalKey, e.logicalKey, chord: chord);
+    if (e is KeyUpEvent) {
+      // a shortcut key is let go after its modifier: it still must be released if it was pressed here
+      final phys = kPhysicalCodes[e.physicalKey];
+      final up = code ?? (phys != null && widget.keys.held.contains(phys) ? phys : null);
+      if (up == null) return KeyEventResult.ignored;
+      widget.keys.up(up);
+      return KeyEventResult.handled;
+    }
     if (code == null) return KeyEventResult.ignored;
-    if (e is KeyDownEvent || e is KeyRepeatEvent) {
-      if (e is KeyRepeatEvent) widget.keys.up(code);
-      widget.keys.down(code);
-    } else if (e is KeyUpEvent) {
+    if (e is KeyRepeatEvent) {
+      if (kHardwareModifiers.containsValue(code)) return KeyEventResult.handled; // a held modifier stays held
       widget.keys.up(code);
     }
+    widget.keys.down(code);
     return KeyEventResult.handled;
   }
 
