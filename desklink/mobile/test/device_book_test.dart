@@ -101,6 +101,8 @@ void main() {
       'menu_anim_ms': 99999,
       'orientation': 'sideways',
       'menu_side': 'top',
+      'menu_style': 'ribbon',
+      'menu_button_y': 7.5,
       'fit': 'huge',
     });
     final s = AppSettings(await SharedPreferences.getInstance());
@@ -108,6 +110,9 @@ void main() {
     expect(s.menuAnimMs, kMaxMenuAnimMs);
     expect(s.orientation, kDefaultOrientation);
     expect(s.menuSide, kDefaultMenuSide);
+    expect(s.menuStyle, kDefaultMenuStyle);
+    expect(s.menuButtonY, 1.0, reason: 'a stored place off the screen is brought back inside');
+    expect(kDefaultMenuStyle, 'button', reason: 'the floating button is the default');
     expect(s.fit, kDefaultFit);
     expect(s.clipboardSync, kDefaultClipboardSync);
     expect(s.autoQuality, kDefaultAutoQuality);

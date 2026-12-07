@@ -148,6 +148,13 @@ class _SessionPageState extends State<SessionPage> {
           active: _panel == _Panel.keys,
           onTap: act(() => _showPanel(_Panel.keys)),
         ),
+      if (control)
+        MenuEntry(
+          id: 'cad',
+          icon: Icons.lock_open,
+          label: t('k_cad'),
+          onTap: act(() => c.sendCtrlAltDel()),
+        ),
       if (c.filesAvailable)
         MenuEntry(
           id: 'files',
@@ -160,6 +167,13 @@ class _SessionPageState extends State<SessionPage> {
         id: 'screens',
         icon: Icons.desktop_windows,
         label: t('m_screens'),
+        onTap: act(() => showScreenSheet(context, c)),
+      ),
+      MenuEntry(
+        id: 'quality',
+        icon: Icons.high_quality,
+        label: t('m_quality'),
+        detail: t('q_${c.settings.quality}'),
         onTap: act(() => showScreenSheet(context, c)),
       ),
       MenuEntry(
@@ -285,6 +299,12 @@ class _SessionPageState extends State<SessionPage> {
                           rightSide: c.settings.menuSide == 'right',
                           animMs: c.settings.menuAnimMs,
                           haptics: c.settings.haptics,
+                          style: c.settings.menuStyle,
+                          buttonY: c.settings.menuButtonY,
+                          onButtonMoved: (right, y) => c.settings.update((x) {
+                            x.menuSide = right ? 'right' : 'left';
+                            x.menuButtonY = y;
+                          }),
                         ),
                         OfferBanner(files: c.files),
                       ],

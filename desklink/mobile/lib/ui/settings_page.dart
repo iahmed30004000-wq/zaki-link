@@ -270,6 +270,25 @@ class _SettingsPageState extends State<SettingsPage> {
                 ),
                 _Section(t('s_menu')),
                 _Row(
+                  t('s_menu_style'),
+                  SegmentedButton<String>(
+                    key: const ValueKey('s-menu-style'),
+                    segments: [
+                      ButtonSegment(
+                        value: 'button',
+                        label: Text(t('s_style_button')),
+                      ),
+                      ButtonSegment(
+                        value: 'strip',
+                        label: Text(t('s_style_strip')),
+                      ),
+                    ],
+                    selected: {s.menuStyle},
+                    onSelectionChanged: (v) =>
+                        s.update((x) => x.menuStyle = v.first),
+                  ),
+                ),
+                _Row(
                   t('s_menu_side'),
                   SegmentedButton<String>(
                     key: const ValueKey('s-menu-side'),
