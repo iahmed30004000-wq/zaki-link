@@ -41,14 +41,16 @@ const int kMinFps = 2, kMaxFps = 30;
 const int kMinJpegQuality = 10, kMaxJpegQuality = 95;
 const double kMinScale = 0.25, kMaxScale = 1.0;
 
-/// Touch behaviour. Same defaults as server/mobile/gestures.js.
+/// Touch behaviour. The Android app's double-tap window is wider than the phone web page's (gestures.js: 320 ms / 48 px):
+/// on a real finger the second tap of "double tap, then drag" comes later and lands further away than that.
+/// All of them are in Settings (ranges below).
 class TouchDefaults {
   const TouchDefaults();
   final int tapMs =
       260; // a touch shorter than this, without moving, is a click
   final int longMs = 520; // held this long without moving: right click
-  final int doubleMs = 320; // second tap within this: press and hold = drag
-  final double doubleDist = 48; // ... and within this many logical pixels
+  final int doubleMs = 450; // second tap within this: press and hold = drag
+  final double doubleDist = 80; // ... and within this many logical pixels
   final double slop = 10; // movement below this is still a tap
   final double pinchSlop = 14;
   final double scrollSlop = 10;
@@ -79,6 +81,9 @@ const double kMinAccel = 0, kMaxAccel = 2;
 const double kMinSensitivity = 0.5, kMaxSensitivity = 4.0;
 const double kMinWheelK = 1, kMaxWheelK = 8;
 const int kMinLongMs = 300, kMaxLongMs = 1200;
+const int kMinDoubleMs = 200, kMaxDoubleMs = 900; // window of "double tap, then drag"
+const double kMinDoubleDist = 24, kMaxDoubleDist = 160; // how far the second tap may land from the first (logical px)
+const int kMinTapMs = 120, kMaxTapMs = 500; // a touch shorter than this is a click
 
 /// The quick side menu (the round menu of AnyDesk, as a strip on the screen edge).
 class MenuDefaults {

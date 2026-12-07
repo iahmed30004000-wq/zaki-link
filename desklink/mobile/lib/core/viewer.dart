@@ -121,6 +121,9 @@ class ViewerController extends ChangeNotifier {
         ..sens = settings.sensitivity
         ..wheelK = settings.wheelK
         ..longMs = settings.longMs
+        ..doubleMs = settings.doubleMs
+        ..doubleDist = settings.doubleDist
+        ..tapMs = settings.tapMs
         ..invertScroll = settings.invertScroll
         ..accel = settings.acceleration,
       emit: _onGesture,
