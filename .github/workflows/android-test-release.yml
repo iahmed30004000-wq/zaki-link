@@ -1,0 +1,72 @@
+# Publishes an APK that an android-app run already built and checked as a GitHub **Pre-release** (never a final release), so a
+# tester can download it from a phone. Manual only. It does NOT build anything: it takes the `android-apk` artifact of the run
+# you name (the same file CI verified) and attaches it unchanged.
+#
+# The APK is signed with the throw-away DEBUG key of that CI runner (every build has another one): the release notes say so.
+# The release key is Ahmed's decision and is not in the repository.
+name: android-test-release
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: 'id of the android-app run whose android-apk artifact is published'
+        required: true
+      sha:
+        description: 'full commit sha that run was built from (checked against the run)'
+        required: true
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+    steps:
+      - name: the run is a successful android-app run of exactly that commit
+        env:
+          RUN_ID: ${{ inputs.run_id }}
+          SHA: ${{ inputs.sha }}
+        run: |
+          set -euo pipefail
+          [[ "$RUN_ID" =~ ^[0-9]+$ && "$SHA" =~ ^[0-9a-f]{40}$ ]]
+          read -r name sha concl <<<"$(gh api "repos/$REPO/actions/runs/$RUN_ID" --jq '[.name,.head_sha,.conclusion]|@tsv')"
+          echo "run: $name $sha $concl"
+          [ "$name" = android-app ] && [ "$sha" = "$SHA" ] && [ "$concl" = success ]
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: android-apk
+          run-id: ${{ inputs.run_id }}
+          github-token: ${{ github.token }}
+          path: apk
+
+      - name: pre-release with the APK
+        env:
+          SHA: ${{ inputs.sha }}
+        run: |
+          set -euo pipefail
+          short=${SHA::7}
+          apk="apk/zaki-link-android-debugsigned-$short.apk"
+          ls -l apk
+          test -f "$apk"
+          sum=$(sha256sum "$apk" | cut -d' ' -f1)
+          tag="test-android-$short"
+          cat > notes.md <<NOTES
+          نسخة تجريبية (Pre-release) وليست إصداراً نهائياً.
+
+          - موقّعة بمفتاح مؤقت (debug) من جهاز البناء، وكل بناء له مفتاح مختلف: **احذف أي نسخة تجريبية قديمة من Zaki Link قبل التثبيت**، وإلا يرفض أندرويد التحديث فوقها.
+          - مبنية من الكود \`$SHA\` (نسخة التطبيق 1.0.0+1) ومفحوصة في CI: التحليل والاختبارات وبناء الإصدار ومحتوى الـAPK.
+          - SHA-256: \`$sum\`
+          - لتعمل «إعادة تشغيل التطبيق» لازم يكون الكمبيوتر الآخر على نسخة ويندوز مبنية من نفس الكود.
+          NOTES
+          sed -i 's/^          //' notes.md
+          gh release create "$tag" "$apk" --repo "$REPO" --target "$SHA" --prerelease \
+            --title "Zaki Link — تجربة $short" --notes-file notes.md
+          gh release view "$tag" --repo "$REPO" --json url,isPrerelease,isDraft,assets \
+            --jq '{url,isPrerelease,isDraft,assets:[.assets[]|{name,size,url}]}'
