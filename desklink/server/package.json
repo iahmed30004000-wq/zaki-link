@@ -6,7 +6,7 @@
   "description": "Zaki Link signaling + relay server",
   "scripts": {
     "start": "node server.js",
-    "test": "node test/e2e.js && node test/updates.js && node test/mobile.js && node test/gestures.js && node test/proto.js && node test/securegate.js && node test/lockgate.js && node test/returngate.js && node test/blankgate.js && node test/recgate.js && node test/voice.js && node test/p2p.js && node test/flow.js && node test/adapt.js && node test/bulk.js"
+    "test": "node test/e2e.js && node test/updates.js && node test/mobile.js && node test/gestures.js && node test/proto.js && node test/securegate.js && node test/lockgate.js && node test/returngate.js && node test/linkgate.js && node test/blankgate.js && node test/recgate.js && node test/voice.js && node test/p2p.js && node test/flow.js && node test/adapt.js && node test/bulk.js"
   },
   "dependencies": {
     "ws": "^8.18.0"
