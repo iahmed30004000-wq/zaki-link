@@ -175,6 +175,7 @@ class ViewerController extends ChangeNotifier {
   ui.Image? frame;
   int frameCount = 0;
   Timer? _downTimer;
+  Timer? _opTimer; // waiting for an answer to restart / hide-screen from a PC that did not say it knows them (caps.rc)
   final Map<int, DateTime> _endedAt =
       {}; // peers we said bye to: the relay echoes that bye to us too
   Map<String, Object?>? _lastMM;
@@ -270,6 +271,7 @@ class ViewerController extends ChangeNotifier {
     pending?.timer?.cancel();
     pending?.retry?.cancel();
     _downTimer?.cancel();
+    _opTimer?.cancel();
     _moveTimer?.cancel();
     _clipTimer?.cancel();
     unawaited(_link?.close());
@@ -1124,6 +1126,7 @@ class ViewerController extends ChangeNotifier {
       return false;
     }
     _send({'t': 'ctrl', 'to': s.id, 'op': 'blank', 'on': on});
+    _expectAnswer(s);
     return true;
   }
 
@@ -1146,12 +1149,27 @@ class ViewerController extends ChangeNotifier {
     }
     _send({'t': 'ctrl', 'to': s.id, 'op': op, if (op == 'restart') 'force': force});
     _notice(Notice(t('restart_asked')));
+    _expectAnswer(s);
     return true;
+  }
+
+  /// A PC that did not announce `caps.rc` may be an old version that ignores these requests without a word. Wait for its answer
+  /// (ok / denied / failed); if none comes, say so instead of leaving the person guessing. A PC that announced it is trusted.
+  void _expectAnswer(Session s) {
+    _opTimer?.cancel();
+    if (s.info.rc) return;
+    _opTimer = Timer(const Duration(seconds: 6), () {
+      if (_disposed || sess != s) return;
+      _notice(Notice(t('peer_old'), error: true, seconds: 8));
+    });
   }
 
   void _onCtrl(Map<String, dynamic> m) {
     final s = sess, p = pending;
     final from = m['from'];
+    if (const {'restart_ok', 'restart_denied', 'restart_failed', 'blank_ok', 'blank_denied', 'blank_state'}.contains(m['op']) && s != null && from == s.id) {
+      _opTimer?.cancel(); // it answered: it is a version that knows these
+    }
     switch (m['op']) {
       case 'return':
         if (s != null && from == s.id) _onReturnOffer(s, m);

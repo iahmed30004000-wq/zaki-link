@@ -140,8 +140,11 @@ class ScreenInfo {
 }
 
 class AcceptInfo {
-  const AcceptInfo({required this.control, required this.files, required this.screens, required this.monitor, required this.name});
+  const AcceptInfo({required this.control, required this.files, required this.screens, required this.monitor, required this.name, this.rc = false});
   final bool control, files;
+  /// `caps.rc` of the host's `accept`: it knows restart / restart-the-app / hide-the-screen. False = it did not say (an old version,
+  /// or one from before the field): the phone then waits for an answer and tells the person when none comes.
+  final bool rc;
   final List<ScreenInfo> screens;
   final int monitor;
   final String name;
@@ -168,7 +171,7 @@ AcceptInfo parseAccept(Map<String, dynamic> m) {
   final perms = m['perms'] is Map ? m['perms'] as Map : const {};
   var name = m['name'] == null ? '' : '${m['name']}';
   if (name.length > 60) name = name.substring(0, 60);
-  return AcceptInfo(control: perms['control'] == true, files: perms['files'] == true, screens: screens, monitor: primary?.index ?? 0, name: name);
+  return AcceptInfo(control: perms['control'] == true, files: perms['files'] == true, screens: screens, monitor: primary?.index ?? 0, name: name, rc: m['caps'] is Map && (m['caps'] as Map)['rc'] == true);
 }
 
 /// A relay id is 9 digits, 100000000..999999999.
