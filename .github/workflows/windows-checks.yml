@@ -172,3 +172,48 @@ jobs:
           $setup = Get-ChildItem "$env:CARGO_TARGET_DIR/release/bundle/nsis" -Filter '*-setup.exe' | Select-Object -First 1
           if (-not $setup) { throw 'no installer was built' }
           ./desklink/app/test/ci/installer-uninstall.ps1 -Installer $setup.FullName
+
+  restart-app:
+    name: restart the app (real watcher, real hard restart)
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            C:/dlt
+          key: restart-app-${{ runner.os }}-${{ hashFiles('desklink/app/src-tauri/Cargo.lock') }}
+          restore-keys: restart-app-${{ runner.os }}-
+
+      - name: tools
+        working-directory: desklink/app
+        run: npm ci
+
+      - name: build the exe, a debug build (the only one that opens the page's debugging port), no installer
+        working-directory: desklink/app
+        run: npx tauri build --debug --no-bundle -- -j 2
+
+      - name: the app, its watcher and "restart the app" for real
+        shell: pwsh
+        run: |
+          # a path with a space, like the installed one
+          $dir = Join-Path $env:RUNNER_TEMP 'Zaki Link'
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          Copy-Item "$env:CARGO_TARGET_DIR/debug/zakilink.exe" "$dir/zakilink.exe"
+          node desklink/app/test/ci/restart-app.mjs "$dir/zakilink.exe"
+
+      - name: restart the app from the phone, the whole way (real app, real relay, stand-in phone)
+        if: always()
+        shell: pwsh
+        run: |
+          npm ci --prefix desklink/server
+          $dir = Join-Path $env:RUNNER_TEMP 'Zaki Link'
+          node desklink/app/test/ci/restart-flow.mjs "$dir/zakilink.exe" "$PWD/desklink/server/server.js"

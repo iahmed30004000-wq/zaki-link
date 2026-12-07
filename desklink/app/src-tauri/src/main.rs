@@ -517,13 +517,24 @@ fn watchdog_pause(minutes: u32) {
 /// again. With no watcher available Tauri restarts the app itself.
 #[tauri::command]
 fn app_hard_restart(app: tauri::AppHandle) {
-    match watchdog::ensure() {
-        Ok(_) => std::process::exit(86),
-        Err(_) => {
-            watchdog::mark_clean(std::process::id());
-            app.restart();
+    // The hard end is only taken when a watcher really guards THIS process (it may take a moment to start): otherwise nobody would
+    // bring the app back, so Tauri restarts it itself.
+    let guarded = watchdog::ensure().is_ok() && {
+        let mut up = watchdog::guarding_me();
+        for _ in 0..20 {
+            if up {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            up = watchdog::guarding_me();
         }
+        up
+    };
+    if guarded {
+        std::process::exit(86);
     }
+    watchdog::mark_clean(std::process::id());
+    app.restart();
 }
 
 /// WebRtcHideLocalIpsWithMdns is disabled so the direct (P2P) mode can use real LAN addresses in its
@@ -556,6 +567,13 @@ fn main() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(move |app| {
             let mut args = BASE_ARGS.to_string();
+            // CI only (a debug build, never the shipped one): lets the real-app restart test reach the page through WebView2's debugging port
+            #[cfg(debug_assertions)]
+            if let Ok(p) = std::env::var("ZAKILINK_DEBUG_PORT") {
+                if !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()) {
+                    args.push_str(&format!(" --remote-debugging-port={p}"));
+                }
+            }
             if low_memory_flag(app.handle()).exists() {
                 args.push(' ');
                 args.push_str(LOW_MEM_ARGS);
