@@ -107,7 +107,7 @@ class _ScreenViewState extends State<ScreenView> {
                   ]),
                 ),
               if (c.settings.showPointer && c.gestures.mode == TouchMode.trackpad && c.canControl && c.frame != null)
-                CustomPaint(painter: _PointerPainter(c.gestures.drawn(), c.gestures.cursor.x, c.gestures.cursor.y)),
+                CustomPaint(painter: PointerPainter(c.gestures.drawn(), c.gestures.cursor.x, c.gestures.cursor.y, c.settings.pointerSize)),
             ]),
           ),
         );
@@ -140,28 +140,27 @@ class _ScreenPainter extends CustomPainter {
   bool shouldRepaint(_ScreenPainter old) => old.version != version || old.dest != dest || old.blurred != blurred || !identical(old.image, image);
 }
 
-/// The virtual pointer of trackpad mode: a small arrow with a light outline.
-class _PointerPainter extends CustomPainter {
-  _PointerPainter(this.drawn, this.x, this.y);
+/// The pointer arrow with its tip at [tip]; [size] 1 is the standard arrow (about 24 px tall), the person's choice scales it.
+Path pointerPath(Offset tip, double size) {
+  Offset at(double dx, double dy) => Offset(tip.dx + dx * size, tip.dy + dy * size);
+  final pts = [at(0, 0), at(0, 20), at(5, 15), at(9, 24), at(12, 23), at(8, 14), at(15, 14)];
+  return Path()..addPolygon(pts, true);
+}
+
+/// The virtual pointer of trackpad mode: an arrow with a light outline, [size] times the standard one.
+class PointerPainter extends CustomPainter {
+  PointerPainter(this.drawn, this.x, this.y, this.size);
   final Rect drawn;
-  final double x, y;
+  final double x, y, size;
 
   @override
-  void paint(Canvas canvas, Size size) {
+  void paint(Canvas canvas, Size canvasSize) {
     final p = Offset(drawn.left + x * drawn.width, drawn.top + y * drawn.height);
-    final path = Path()
-      ..moveTo(p.dx, p.dy)
-      ..lineTo(p.dx, p.dy + 20)
-      ..lineTo(p.dx + 5, p.dy + 15)
-      ..lineTo(p.dx + 9, p.dy + 24)
-      ..lineTo(p.dx + 12, p.dy + 23)
-      ..lineTo(p.dx + 8, p.dy + 14)
-      ..lineTo(p.dx + 15, p.dy + 14)
-      ..close();
+    final path = pointerPath(p, size);
     canvas.drawPath(path, Paint()..color = const Color(0xFFFFFFFF));
     canvas.drawPath(path, Paint()..color = const Color(0xFF000000)..style = PaintingStyle.stroke..strokeWidth = 1.4);
   }
 
   @override
-  bool shouldRepaint(_PointerPainter old) => old.x != x || old.y != y || old.drawn != drawn;
+  bool shouldRepaint(PointerPainter old) => old.x != x || old.y != y || old.drawn != drawn || old.size != size;
 }

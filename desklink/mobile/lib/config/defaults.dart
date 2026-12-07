@@ -98,6 +98,11 @@ class MenuDefaults {
 const MenuDefaults kMenu = MenuDefaults();
 const int kMinMenuAnimMs = 0, kMaxMenuAnimMs = 600;
 
+/// The mouse pointer the phone draws on the remote screen in trackpad mode: its size is a multiple of the standard arrow
+/// (1 = the arrow as drawn in ui/screen_view.dart, about 24 px tall). The person changes it in the quick menu or Settings.
+const double kDefaultPointerSize = 1.0;
+const double kMinPointerSize = 0.5, kMaxPointerSize = 3.0, kPointerSizeStep = 0.1;
+
 /// The device list on the first screen: how many recent (not favourite) devices are kept.
 const int kRecentMax = 8;
 

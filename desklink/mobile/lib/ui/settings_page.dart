@@ -255,6 +255,18 @@ class _SettingsPageState extends State<SettingsPage> {
                   value: s.showPointer,
                   onChanged: (v) => s.update((x) => x.showPointer = v),
                 ),
+                _Slider(
+                  keyName: 's-pointer-size',
+                  label: t('s_pointer_size'),
+                  value: s.pointerSize,
+                  min: kMinPointerSize,
+                  max: kMaxPointerSize,
+                  divisions: ((kMaxPointerSize - kMinPointerSize) / kPointerSizeStep).round(),
+                  text: '${(s.pointerSize * 100).round()}%',
+                  onChanged: (v) => s.update(
+                    (x) => x.pointerSize = (v / kPointerSizeStep).round() * kPointerSizeStep,
+                  ),
+                ),
                 SwitchListTile(
                   key: const ValueKey('s-haptics'),
                   title: Text(t('s_haptics')),

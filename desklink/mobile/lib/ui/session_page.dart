@@ -9,6 +9,7 @@ import 'edge_menu.dart';
 import 'files_sheet.dart';
 import 'keyboard_catcher.dart';
 import 'keys_panel.dart';
+import 'pointer_sheet.dart';
 import 'rec_banner.dart';
 import 'screen_sheet.dart';
 import 'screen_view.dart';
@@ -169,6 +170,14 @@ class _SessionPageState extends State<SessionPage> {
         label: t('m_screens'),
         onTap: act(() => showScreenSheet(context, c)),
       ),
+      if (control)
+        MenuEntry(
+          id: 'pointer',
+          icon: Icons.near_me,
+          label: t('m_pointer'),
+          detail: '${(c.settings.pointerSize * 100).round()}%',
+          onTap: act(() => showPointerSheet(context, c.settings)),
+        ),
       MenuEntry(
         id: 'quality',
         icon: Icons.high_quality,

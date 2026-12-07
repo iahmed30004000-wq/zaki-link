@@ -46,6 +46,7 @@ class AppSettings extends ChangeNotifier {
   bool invertScroll = kDefaultInvertScroll;
   int longMs = kTouch.longMs;
   bool showPointer = kDefaultShowPointer;
+  double pointerSize = kDefaultPointerSize; // size of the drawn mouse pointer, a multiple of the standard arrow
   bool haptics = kDefaultHaptics;
   bool keepAwake = kDefaultKeepAwake;
   bool resumeSession = kDefaultResumeSession;
@@ -79,6 +80,7 @@ class AppSettings extends ChangeNotifier {
     invert: 'invert_scroll',
     longMs: 'long_ms',
     pointer: 'show_pointer',
+    pointerSize: 'pointer_size',
     haptics: 'haptics',
     awake: 'keep_awake',
     resume: 'resume',
@@ -131,6 +133,10 @@ class AppSettings extends ChangeNotifier {
     invertScroll = _prefs.getBool(_k.invert) ?? invertScroll;
     longMs = (_prefs.getInt(_k.longMs) ?? longMs).clamp(kMinLongMs, kMaxLongMs);
     showPointer = _prefs.getBool(_k.pointer) ?? showPointer;
+    pointerSize = (_prefs.getDouble(_k.pointerSize) ?? pointerSize).clamp(
+      kMinPointerSize,
+      kMaxPointerSize,
+    );
     haptics = _prefs.getBool(_k.haptics) ?? haptics;
     keepAwake = _prefs.getBool(_k.awake) ?? keepAwake;
     resumeSession = _prefs.getBool(_k.resume) ?? resumeSession;
@@ -210,6 +216,7 @@ class AppSettings extends ChangeNotifier {
     sensitivity = sensitivity.clamp(kMinSensitivity, kMaxSensitivity);
     wheelK = wheelK.clamp(kMinWheelK, kMaxWheelK);
     longMs = longMs.clamp(kMinLongMs, kMaxLongMs);
+    pointerSize = pointerSize.clamp(kMinPointerSize, kMaxPointerSize);
     acceleration = acceleration.clamp(kMinAccel, kMaxAccel);
     menuAnimMs = menuAnimMs.clamp(kMinMenuAnimMs, kMaxMenuAnimMs);
     fileMaxMb = fileMaxMb.clamp(kMinFileMaxMb, kMaxFileMaxMb);
@@ -238,6 +245,7 @@ class AppSettings extends ChangeNotifier {
     await _prefs.setBool(_k.invert, invertScroll);
     await _prefs.setInt(_k.longMs, longMs);
     await _prefs.setBool(_k.pointer, showPointer);
+    await _prefs.setDouble(_k.pointerSize, pointerSize);
     await _prefs.setBool(_k.haptics, haptics);
     await _prefs.setBool(_k.awake, keepAwake);
     await _prefs.setBool(_k.resume, resumeSession);
@@ -273,6 +281,7 @@ class AppSettings extends ChangeNotifier {
     s.invertScroll = kDefaultInvertScroll;
     s.longMs = kTouch.longMs;
     s.showPointer = kDefaultShowPointer;
+    s.pointerSize = kDefaultPointerSize;
     s.haptics = kDefaultHaptics;
     s.keepAwake = kDefaultKeepAwake;
     s.resumeSession = kDefaultResumeSession;
