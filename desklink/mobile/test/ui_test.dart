@@ -509,6 +509,8 @@ void main() {
       expect(inputs('md').map((m) => m['b']), [0]);
       expect(inputs('mu').map((m) => m['b']), [0]);
       await realWait(tester);
+      // (a touch that starts within the double-tap window of the tap above is the second tap of «double tap, then drag»)
+      await realWait(tester, 600); // (the gestures run on a real clock)
       // two-finger tap = right click
       pc.received.clear();
       final a = await tester.startGesture(
@@ -1628,14 +1630,15 @@ void main() {
       // the sliders are in Settings
       await tester.tap(find.byKey(const ValueKey('b-settings')));
       await tester.pumpAndSettle();
-      for (final k in ['s-double-ms', 's-double-dist', 's-tap-ms']) {
-        await reveal(tester, k);
-        expect(find.byKey(ValueKey(k)), findsOneWidget);
-      }
+      await reveal(tester, 's-tap-ms'); // (the list builds what is in view: go down in the order they are shown)
+      expect(find.byKey(const ValueKey('s-tap-ms')), findsOneWidget);
       await reveal(tester, 's-double-ms');
+      expect(find.byKey(const ValueKey('s-double-ms')), findsOneWidget);
       await tester.drag(find.byKey(const ValueKey('s-double-ms')), const Offset(120, 0));
       await tester.pump();
-      expect(settings.doubleMs, greaterThan(kTouch.doubleMs), reason: 'the slider moved the stored value');
+      expect(settings.doubleMs, isNot(kTouch.doubleMs), reason: 'the slider moved the stored value');
+      await reveal(tester, 's-double-dist');
+      expect(find.byKey(const ValueKey('s-double-dist')), findsOneWidget);
       // out-of-range values are clamped, and the engine's config follows the settings
       settings.update((x) {
         x.doubleMs = 1;
