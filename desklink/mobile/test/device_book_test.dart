@@ -5,6 +5,7 @@ import 'package:zaki_link_mobile/config/defaults.dart';
 import 'package:zaki_link_mobile/core/device_book.dart';
 import 'package:zaki_link_mobile/core/identity_store.dart';
 import 'package:zaki_link_mobile/core/settings.dart';
+import 'package:zaki_link_mobile/ui/screen_view.dart';
 
 void main() {
   late SharedPreferences prefs;
@@ -133,5 +134,28 @@ void main() {
     expect(s.clipboardSync, kDefaultClipboardSync);
     expect(s.acceleration, kAccel.acceleration);
     expect(s.gestureConfig.accel, kAccel.acceleration);
+  });
+
+  test('pointer size: the drawn arrow scales with the setting, the setting is limited, kept and reset to the default', () async {
+    // geometry: the standard arrow is 15 x 24 px with its tip at the point; size scales it from the tip
+    final one = pointerPath(const Offset(100, 50), 1).getBounds();
+    final two = pointerPath(const Offset(100, 50), 2).getBounds();
+    expect(one.topLeft, const Offset(100, 50));
+    expect(two.topLeft, const Offset(100, 50), reason: 'the tip stays where the pointer is');
+    expect(two.width, closeTo(one.width * 2, 1e-9));
+    expect(two.height, closeTo(one.height * 2, 1e-9));
+    expect(pointerPath(Offset.zero, kMaxPointerSize).getBounds().height, greaterThan(one.height * 2));
+    expect(pointerPath(Offset.zero, kMinPointerSize).getBounds().height, lessThan(one.height));
+    // setting
+    SharedPreferences.setMockInitialValues({'pointer_size': 99.0});
+    final p = await SharedPreferences.getInstance();
+    final s = AppSettings(p);
+    expect(s.pointerSize, kMaxPointerSize, reason: 'a stored value out of range is brought back');
+    s.update((x) => x.pointerSize = 1.5);
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    expect(AppSettings(p).pointerSize, 1.5);
+    s.resetToDefaults();
+    expect(s.pointerSize, kDefaultPointerSize);
+    expect(kDefaultPointerSize, inInclusiveRange(kMinPointerSize, kMaxPointerSize));
   });
 }

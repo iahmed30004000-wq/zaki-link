@@ -407,7 +407,7 @@ void main() {
       await boot(tester, control: false);
       await enterSession(tester);
       await openMenu(tester);
-      for (final id in ['keyboard', 'keys', 'mouse', 'clip']) {
+      for (final id in ['keyboard', 'keys', 'mouse', 'clip', 'pointer']) {
         expect(find.byKey(ValueKey('menu-$id')), findsNothing, reason: id);
       }
       for (final id in ['screens', 'shot', 'settings', 'end']) {
@@ -770,6 +770,61 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 400));
       expect(find.byKey(const ValueKey('scr-quality')), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'pointer size: a slider in the quick menu changes the drawn pointer at once, both ends are limited, and it is kept; Settings has the same slider',
+    (tester) async {
+      await boot(tester);
+      await enterSession(tester);
+      PointerPainter painter() => tester
+          .widget<CustomPaint>(
+            find.byWidgetPredicate(
+              (w) => w is CustomPaint && w.painter is PointerPainter,
+            ),
+          )
+          .painter! as PointerPainter;
+      expect(settings.pointerSize, kDefaultPointerSize);
+      expect(painter().size, kDefaultPointerSize);
+      await menuTap(tester, 'pointer');
+      final slider = find.byKey(const ValueKey('pointer-size'));
+      expect(slider, findsOneWidget);
+      // one end (the text direction decides which): the pointer follows
+      await tester.drag(slider, const Offset(900, 0));
+      await tester.pump();
+      final first = settings.pointerSize;
+      expect(first, isNot(kDefaultPointerSize));
+      expect(painter().size, first, reason: 'the pointer on the screen changed with the slider');
+      // the other end
+      await tester.drag(slider, const Offset(-1800, 0));
+      await tester.pump();
+      final second = settings.pointerSize;
+      expect({first, second}.map((v) => v.toStringAsFixed(2)), {
+        kMinPointerSize.toStringAsFixed(2),
+        kMaxPointerSize.toStringAsFixed(2),
+      }, reason: 'the two ends are the limits from defaults.dart');
+      expect(painter().size, second);
+      expect(
+        tester.widget<Text>(find.byKey(const ValueKey('pointer-size-text'))).data,
+        '${(second * 100).round()}%',
+      );
+      // kept on the phone
+      await settle(tester, 100); // saving is asynchronous
+      expect(
+        AppSettings(await SharedPreferences.getInstance()).pointerSize,
+        closeTo(second, 1e-9),
+      );
+      // the same value is in Settings, and a change there reaches the pointer too
+      await tester.binding.handlePopRoute(); // closes the sheet
+      await tester.pump(const Duration(milliseconds: 400));
+      await menuTap(tester, 'settings');
+      await reveal(tester, 's-pointer-size');
+      expect(tester.widget<Slider>(find.byKey(const ValueKey('s-pointer-size'))).value, closeTo(second, 1e-9));
+      settings.update((x) => x.pointerSize = 99);
+      expect(settings.pointerSize, kMaxPointerSize);
+      settings.update((x) => x.pointerSize = 0.01);
+      expect(settings.pointerSize, kMinPointerSize);
     },
   );
 
