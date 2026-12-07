@@ -101,15 +101,8 @@ class _SettingsPageState extends State<SettingsPage> {
                   child: SegmentedButton<String>(
                     key: const ValueKey('s-quality'),
                     segments: [
-                      ButtonSegment(value: 'speed', label: Text(t('q_speed'))),
-                      ButtonSegment(
-                        value: 'balanced',
-                        label: Text(t('q_balanced')),
-                      ),
-                      ButtonSegment(
-                        value: 'custom',
-                        label: Text(t('q_custom')),
-                      ),
+                      for (final q in kQualityChoices)
+                        ButtonSegment(value: q, label: Text(t('q_$q'))),
                     ],
                     selected: {s.quality},
                     onSelectionChanged: (v) =>

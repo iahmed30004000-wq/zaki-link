@@ -36,7 +36,7 @@ class AppSettings extends ChangeNotifier {
   final SharedPreferences _prefs;
 
   String server = kDefaultServer;
-  String quality = 'speed'; // 'speed' | 'balanced' | 'custom'
+  String quality = 'speed'; // one of kQualityChoices
   int customFps = kCustomQualityStart.fps;
   int customJpeg = kCustomQualityStart.quality;
   double customScale = kCustomQualityStart.scale;
@@ -109,7 +109,7 @@ class AppSettings extends ChangeNotifier {
         ) ??
         kDefaultServer;
     final q = _prefs.getString(_k.quality);
-    quality = (q == 'speed' || q == 'balanced' || q == 'custom') ? q! : 'speed';
+    quality = kQualityChoices.contains(q) ? q! : 'speed';
     customFps = (_prefs.getInt(_k.fps) ?? customFps).clamp(kMinFps, kMaxFps);
     customJpeg = (_prefs.getInt(_k.jpeg) ?? customJpeg).clamp(
       kMinJpegQuality,
@@ -203,6 +203,7 @@ class AppSettings extends ChangeNotifier {
   void update(void Function(AppSettings s) change) {
     change(this);
     server = normalizeServer(server, allowInsecure: true) ?? kDefaultServer;
+    quality = kQualityChoices.contains(quality) ? quality : 'speed';
     customFps = customFps.clamp(kMinFps, kMaxFps);
     customJpeg = customJpeg.clamp(kMinJpegQuality, kMaxJpegQuality);
     customScale = customScale.clamp(kMinScale, kMaxScale);

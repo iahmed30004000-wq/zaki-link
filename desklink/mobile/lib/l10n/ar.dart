@@ -24,6 +24,7 @@ const Map<String, String> kAr = {
   'quality': 'الجودة',
   'q_speed': 'سرعة',
   'q_balanced': 'متوازن',
+  'q_high': 'عالية',
   'q_custom': 'مخصص',
   'keyboard': 'لوحة المفاتيح',
   'special_keys': 'مفاتيح خاصة',
