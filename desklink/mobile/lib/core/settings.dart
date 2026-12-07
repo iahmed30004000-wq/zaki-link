@@ -61,7 +61,9 @@ class AppSettings extends ChangeNotifier {
   int fileMaxMb = kDefaultFileMaxMb;
   bool autoQuality = kDefaultAutoQuality;
   String orientation = kDefaultOrientation; // 'auto' | 'landscape' | 'portrait'
-  String menuSide = kDefaultMenuSide; // 'right' | 'left'
+  String menuSide = kDefaultMenuSide; // 'right' | 'left' (the edge the button sits on / the strip is on)
+  String menuStyle = kDefaultMenuStyle; // 'button' | 'strip'
+  double menuButtonY = kMenu.buttonStartY; // the floating button's place: fraction of the screen height (0 = top)
   int menuAnimMs = kMenu.animMs;
   String fit = kDefaultFit; // 'fit' | 'original'
 
@@ -93,6 +95,8 @@ class AppSettings extends ChangeNotifier {
     aq: 'auto_quality',
     orient: 'orientation',
     side: 'menu_side',
+    style: 'menu_style',
+    btnY: 'menu_button_y',
     anim: 'menu_anim_ms',
     fit: 'fit',
   );
@@ -157,6 +161,11 @@ class AppSettings extends ChangeNotifier {
       'right',
       'left',
     ], kDefaultMenuSide);
+    menuStyle = _oneOf(_prefs.getString(_k.style), const [
+      'button',
+      'strip',
+    ], kDefaultMenuStyle);
+    menuButtonY = (_prefs.getDouble(_k.btnY) ?? menuButtonY).clamp(0.0, 1.0);
     menuAnimMs = (_prefs.getInt(_k.anim) ?? menuAnimMs).clamp(
       kMinMenuAnimMs,
       kMaxMenuAnimMs,
@@ -209,6 +218,8 @@ class AppSettings extends ChangeNotifier {
       'portrait',
     ], kDefaultOrientation);
     menuSide = _oneOf(menuSide, const ['right', 'left'], kDefaultMenuSide);
+    menuStyle = _oneOf(menuStyle, const ['button', 'strip'], kDefaultMenuStyle);
+    menuButtonY = menuButtonY.clamp(0.0, 1.0);
     fit = _oneOf(fit, const ['fit', 'original'], kDefaultFit);
     unawaited(_save());
     notifyListeners();
@@ -242,6 +253,8 @@ class AppSettings extends ChangeNotifier {
     await _prefs.setBool(_k.aq, autoQuality);
     await _prefs.setString(_k.orient, orientation);
     await _prefs.setString(_k.side, menuSide);
+    await _prefs.setString(_k.style, menuStyle);
+    await _prefs.setDouble(_k.btnY, menuButtonY);
     await _prefs.setInt(_k.anim, menuAnimMs);
     await _prefs.setString(_k.fit, fit);
   }
@@ -274,6 +287,8 @@ class AppSettings extends ChangeNotifier {
     s.autoQuality = kDefaultAutoQuality;
     s.orientation = kDefaultOrientation;
     s.menuSide = kDefaultMenuSide;
+    s.menuStyle = kDefaultMenuStyle;
+    s.menuButtonY = kMenu.buttonStartY;
     s.menuAnimMs = kMenu.animMs;
     s.fit = kDefaultFit;
   });

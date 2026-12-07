@@ -1,6 +1,7 @@
-// The quick menu on the screen edge (like AnyDesk's): a thin handle you tap or swipe inwards, a panel that slides out and
-// back smoothly, and a dim layer that closes it when touched. The entries are data (see session_page.dart), the side and the
-// speed come from Settings.
+// The quick menu (like AnyDesk's): either a floating round button you tap (and drag to any place on either edge) or a thin
+// strip handle on the screen edge you tap or swipe inwards; then a panel that slides out and back smoothly, and a dim layer
+// that closes it when touched. The entries are data (see session_page.dart); the style, side, button place and speed come
+// from Settings.
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -48,12 +49,19 @@ class EdgeMenu extends StatefulWidget {
     this.rightSide = true,
     this.animMs = 240,
     this.haptics = false,
+    this.style = 'button',
+    this.buttonY = 0.5,
+    this.onButtonMoved,
   });
   final EdgeMenuController controller;
   final List<MenuEntry> entries;
   final bool rightSide;
   final int animMs;
   final bool haptics;
+  final String style; // 'button' | 'strip'
+  final double buttonY; // the button's place, fraction of the height
+  /// The button was dropped: the edge it snapped to and its new place.
+  final void Function(bool rightSide, double y)? onButtonMoved;
 
   @override
   State<EdgeMenu> createState() => _EdgeMenuState();
@@ -133,7 +141,14 @@ class _EdgeMenuState extends State<EdgeMenu>
                 onTap: widget.controller.close,
                 child: ColoredBox(color: Color.fromRGBO(0, 0, 0, 0.38 * v)),
               ),
-            if (!widget.controller.isOpen && !shown)
+            if (!widget.controller.isOpen && !shown && widget.style == 'button')
+              _FloatingButton(
+                right: right,
+                y: widget.buttonY,
+                onOpen: widget.controller.open,
+                onMoved: widget.onButtonMoved,
+              ),
+            if (!widget.controller.isOpen && !shown && widget.style != 'button')
               Align(
                 alignment: edge,
                 child: GestureDetector(
@@ -198,6 +213,92 @@ class _EdgeMenuState extends State<EdgeMenu>
         );
       },
     );
+  }
+}
+
+/// The round button. A short touch opens the menu; dragging moves it, and on release it snaps to the nearer side edge.
+class _FloatingButton extends StatefulWidget {
+  const _FloatingButton({
+    required this.right,
+    required this.y,
+    required this.onOpen,
+    required this.onMoved,
+  });
+  final bool right;
+  final double y;
+  final VoidCallback onOpen;
+  final void Function(bool rightSide, double y)? onMoved;
+
+  @override
+  State<_FloatingButton> createState() => _FloatingButtonState();
+}
+
+class _FloatingButtonState extends State<_FloatingButton> {
+  Offset? _drag; // top-left while a finger is moving it
+
+  @override
+  Widget build(BuildContext context) {
+    return LayoutBuilder(
+      builder: (context, box) {
+        final px = kMenu.buttonPx, m = kMenu.buttonMargin;
+        final w = box.maxWidth, h = box.maxHeight;
+        final travel = (h - px).clamp(0.0, double.infinity);
+        final rest = Offset(
+          widget.right ? w - px - m : m,
+          (widget.y * travel).clamp(0.0, travel),
+        );
+        final at = _drag ?? rest;
+        return Stack(
+          children: [
+            Positioned(
+              left: at.dx,
+              top: at.dy,
+              width: px,
+              height: px,
+              child: GestureDetector(
+                key: const ValueKey('menu-fab'),
+                behavior: HitTestBehavior.opaque, // a touch on the button must not also click the remote screen under it
+                onTap: widget.onOpen,
+                onPanStart: (_) => setState(() => _drag = rest),
+                onPanUpdate: (d) => setState(() {
+                  final p = (_drag ?? rest) + d.delta;
+                  _drag = Offset(
+                    p.dx.clamp(0.0, (w - px).clamp(0.0, double.infinity)),
+                    p.dy.clamp(0.0, travel),
+                  );
+                }),
+                onPanEnd: (_) => _drop(w, travel, px),
+                onPanCancel: () => setState(() => _drag = null),
+                child: Semantics(
+                  button: true,
+                  label: t('menu_open'),
+                  child: Container(
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: Color.fromRGBO(22, 32, 41, kMenu.buttonOpacity),
+                      border: Border.all(color: kBrandLight, width: 2),
+                      boxShadow: const [
+                        BoxShadow(color: Color(0x66000000), blurRadius: 8),
+                      ],
+                    ),
+                    child: const Icon(Icons.menu, color: Color(0xFFE6EDF3)),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  void _drop(double w, double travel, double px) {
+    final d = _drag;
+    if (d == null) return;
+    final right = d.dx + px / 2 > w / 2;
+    final y = travel <= 0 ? 0.5 : (d.dy / travel).clamp(0.0, 1.0);
+    setState(() => _drag = null);
+    widget.onMoved?.call(right, y);
   }
 }
 

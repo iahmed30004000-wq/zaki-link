@@ -82,6 +82,10 @@ class MenuDefaults {
   final double handleHeight = 56;
   final double handleOpacity = 0.55;
   final double swipeOpenPx = 8; // how far a swipe from the edge must go (beyond the usual touch slop) to open the menu
+  final double buttonPx = 52; // the floating round button that opens the menu
+  final double buttonMargin = 6; // gap between the button and the screen edge
+  final double buttonOpacity = 0.82;
+  final double buttonStartY = 0.5; // where a fresh install puts it: this fraction of the screen height, from the top
 }
 
 const MenuDefaults kMenu = MenuDefaults();
@@ -164,6 +168,7 @@ const bool kDefaultAutoQuality =
 const String kDefaultOrientation =
     'auto'; // 'auto' | 'landscape' | 'portrait' while a session is open
 const String kDefaultMenuSide = 'right'; // 'right' | 'left'
+const String kDefaultMenuStyle = 'button'; // 'button' = a floating round button you can drag | 'strip' = a thin handle on the screen edge
 const String kDefaultFit = 'fit'; // 'fit' | 'original'
 const int kPasswordLengthHint = 8;
 
