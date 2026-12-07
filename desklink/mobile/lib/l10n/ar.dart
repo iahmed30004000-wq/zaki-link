@@ -266,6 +266,12 @@ const Map<String, String> kAr = {
   'dev_enter_pw': 'اكتب كلمة مرور هذا الجهاز ثم اضغط اتصال',
   'dev_tap_hint': 'اضغط على جهاز للاتصال به مباشرة',
   'dev_saved_pw': 'كلمة المرور محفوظة',
+  'dev_rename': 'تسمية الجهاز',
+  'dev_name_hint': 'اسم من اختيارك',
+  'dev_name_help': 'يبقى هذا الاسم كما كتبته حتى لو غيّر الجهاز اسمه. اتركه فارغاً للعودة إلى اسم الجهاز نفسه.',
+  'dev_name_save': 'حفظ',
+  'm_save_device': 'حفظ الجهاز',
+  'm_device_name': 'اسم الجهاز',
 
   // settings
   'settings': 'الإعدادات',

@@ -7,6 +7,7 @@ import '../core/protocol.dart';
 import '../core/relay.dart';
 import '../core/viewer.dart';
 import '../l10n/ar.dart';
+import 'device_name_dialog.dart';
 import 'settings_page.dart';
 import 'theme.dart';
 
@@ -142,7 +143,7 @@ class _ConnectPageState extends State<ConnectPage> {
         onPressed: () => c.devices.setFavorite(d.id, !d.favorite),
       ),
       title: Text(
-        d.name.isEmpty ? t('dev_unnamed') : d.name,
+        d.title.isEmpty ? t('dev_unnamed') : d.title,
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
       ),
@@ -151,14 +152,26 @@ class _ConnectPageState extends State<ConnectPage> {
         textDirection: TextDirection.ltr,
         style: const TextStyle(letterSpacing: 1.5),
       ),
-      trailing: _saved.contains(d.id)
-          ? Icon(
+      trailing: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          IconButton(
+            key: ValueKey('rename-${d.id}'),
+            tooltip: t('dev_rename'),
+            icon: const Icon(Icons.edit, size: 18, color: kMutedColor),
+            onPressed: () => showDeviceNameDialog(context, c.devices, d.id),
+          ),
+          if (_saved.contains(d.id))
+            Icon(
               Icons.key,
               size: 18,
               color: kBrandLight,
               semanticLabel: t('dev_saved_pw'),
             )
-          : const Icon(Icons.chevron_left, color: kMutedColor),
+          else
+            const Icon(Icons.chevron_left, color: kMutedColor),
+        ],
+      ),
     ),
   );
 

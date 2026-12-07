@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../core/gestures.dart';
 import '../core/viewer.dart';
 import '../l10n/ar.dart';
+import 'device_name_dialog.dart';
 import 'edge_menu.dart';
 import 'files_sheet.dart';
 import 'keyboard_catcher.dart';
@@ -117,6 +118,7 @@ class _SessionPageState extends State<SessionPage> {
   List<MenuEntry> _entries() {
     final control = c.canControl;
     final direct = c.gestures.mode == TouchMode.direct;
+    final dev = c.sess == null ? null : c.devices.find('${c.sess!.id}');
     VoidCallback act(VoidCallback f) => () {
       _menu.close();
       f();
@@ -185,6 +187,21 @@ class _SessionPageState extends State<SessionPage> {
         detail: t('q_${c.settings.quality}'),
         onTap: act(() => showScreenSheet(context, c)),
       ),
+      if (dev != null)
+        MenuEntry(
+          id: 'save-device',
+          icon: dev.favorite ? Icons.edit : Icons.bookmark_add,
+          label: t(dev.favorite ? 'm_device_name' : 'm_save_device'),
+          detail: dev.title.isEmpty ? null : dev.title,
+          onTap: act(
+            () => showDeviceNameDialog(
+              context,
+              c.devices,
+              dev.id,
+              markFavourite: !dev.favorite,
+            ),
+          ),
+        ),
       MenuEntry(
         id: 'shot',
         icon: Icons.photo_camera,
@@ -249,7 +266,7 @@ class _SessionPageState extends State<SessionPage> {
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
-      listenable: Listenable.merge([c, c.settings, _menu, c.files]),
+      listenable: Listenable.merge([c, c.settings, _menu, c.files, c.devices]),
       builder: (context, _) {
         final control = c.canControl;
         final note = _note();
