@@ -723,6 +723,7 @@ void main() {
       await closeMenuByTapOutside(tester);
       // dragged far down, then Settings flips the style to the strip
       final g2 = await tester.startGesture(tester.getCenter(fab));
+      await g2.moveBy(const Offset(0, 40)); // the first move only starts the drag
       await g2.moveBy(const Offset(0, 4000));
       await g2.up();
       await tester.pump();
