@@ -17,6 +17,7 @@ class FakePc {
   bool control;
   bool files;
   bool twoScreens = true;
+  Map<String, Object?>? caps; // what the host says it can do in `accept` (null = an old host: no caps field at all)
   final Uint8List picture;
   final List<Map<String, dynamic>> received = [];
   String? rejectReason;
@@ -78,6 +79,7 @@ class FakeRelaySocket extends Stream<dynamic> implements WebSocket {
                 {'index': 1, 'width': 1280, 'height': 1024, 'primary': false},
             ],
             'name': 'مكتب أحمد',
+            if (pc.caps != null) 'caps': pc.caps,
           });
         }
       case 'ctrl':
