@@ -877,6 +877,76 @@ void main() {
     },
   );
 
+  testWidgets(
+    'special keys panel: Win / Alt pressed on their own, and the keys that were missing (Insert, PrintScreen, Space, CapsLock, NumLock, Menu)',
+    (tester) async {
+      await boot(tester);
+      await enterSession(tester);
+      await menuTap(tester, 'keys');
+      Future<void> press(String key) async {
+        final f = find.byKey(ValueKey(key));
+        await tester.ensureVisible(f);
+        await tester.pump();
+        await tester.tap(f);
+        await tester.pump();
+      }
+
+      pc.received.clear();
+      await press('key-alone-MetaLeft');
+      await press('key-alone-AltLeft');
+      for (final code in ['Insert', 'PrintScreen', 'Space', 'CapsLock', 'NumLock', 'ContextMenu']) {
+        await press('key-$code');
+      }
+      final seq = pc.received
+          .where((m) => m['t'] == 'input')
+          .map((m) => '${m['k']}:${m['code']}')
+          .toList();
+      expect(seq, [
+        'kd:MetaLeft', 'ku:MetaLeft',
+        'kd:AltLeft', 'ku:AltLeft',
+        'kd:Insert', 'ku:Insert',
+        'kd:PrintScreen', 'ku:PrintScreen',
+        'kd:Space', 'ku:Space',
+        'kd:CapsLock', 'ku:CapsLock',
+        'kd:NumLock', 'ku:NumLock',
+        'kd:ContextMenu', 'ku:ContextMenu',
+      ]);
+    },
+  );
+
+  testWidgets(
+    'hardware keyboard: Ctrl+C, Alt+Tab and Win reach the PC as key presses in the right order; a plain letter is left to the text field',
+    (tester) async {
+      await boot(tester);
+      await enterSession(tester);
+      await menuTap(tester, 'keyboard');
+      pc.received.clear();
+      List<String> seq() => pc.received
+          .where((m) => m['t'] == 'input')
+          .map((m) => '${m['k']}:${m['code']}')
+          .toList();
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft, physicalKey: PhysicalKeyboardKey.controlLeft);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.keyC, physicalKey: PhysicalKeyboardKey.keyC);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.keyC, physicalKey: PhysicalKeyboardKey.keyC);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft, physicalKey: PhysicalKeyboardKey.controlLeft);
+      expect(seq(), ['kd:ControlLeft', 'kd:KeyC', 'ku:KeyC', 'ku:ControlLeft']);
+      pc.received.clear();
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.altLeft, physicalKey: PhysicalKeyboardKey.altLeft);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.tab, physicalKey: PhysicalKeyboardKey.tab);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.tab, physicalKey: PhysicalKeyboardKey.tab);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.altLeft, physicalKey: PhysicalKeyboardKey.altLeft);
+      expect(seq(), ['kd:AltLeft', 'kd:Tab', 'ku:Tab', 'ku:AltLeft']);
+      pc.received.clear();
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft, physicalKey: PhysicalKeyboardKey.metaLeft);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft, physicalKey: PhysicalKeyboardKey.metaLeft);
+      expect(seq(), ['kd:MetaLeft', 'ku:MetaLeft'], reason: 'Win alone opens the Start menu');
+      pc.received.clear();
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.keyC, physicalKey: PhysicalKeyboardKey.keyC);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.keyC, physicalKey: PhysicalKeyboardKey.keyC);
+      expect(seq(), isEmpty, reason: 'a plain letter is typed through the text field (Arabic works the same way)');
+    },
+  );
+
   // ------------------------------------------------------------------------------------------ special keys
   testWidgets(
     'special keys: Esc, Tab, Win, arrows, F1-F12, copy / paste / undo; Ctrl+Alt+Del only with the PC owner\'s secure grant',
