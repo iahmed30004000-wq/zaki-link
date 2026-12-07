@@ -122,6 +122,7 @@ const S = {
   hostPending: new Map(),// host: from -> { nonce, timer, authed }
   fails: 0, lockUntil: 0,
   reconnectDelay: 1000, reconnectTimer: null, pingTimer: null, lastPong: 0,
+  connTimer: null, attempt: 0, opened: false, connReason: '', regFail: '', regenCount: 0,   // one attempt to reach the relay (link-gate.js)
   linkDown: false, downTimer: null,
   secureArmed: false, secureDesk: false, secureReady: false, sasFrom: null,   // host: secure-desktop helper (lock screen / UAC)
   secureMinutes: 60, secureAsking: false,
@@ -182,28 +183,43 @@ function sendTo(s, obj) {
 function connectWs() {
   clearTimeout(S.reconnectTimer);
   if (S.ws) { S.ws.onclose = null; S.ws.close(); }
+  clearTimeout(S.connTimer);
+  S.attempt++; S.opened = false;
   setWsState('wait');
   let ws;
-  try { ws = new WebSocket(S.server); } catch { setWsState('off'); scheduleReconnect(); return; }
+  try { ws = new WebSocket(S.server); } catch { S.connReason = ZLLink.reasonKey({ stage: 'closed' }); setWsState('off'); scheduleReconnect(); return; }
   ws.binaryType = 'arraybuffer';
   S.ws = ws;
-  ws.onopen = () => { register(); };
+  // an attempt that neither opens nor registers in time is given up (a blocked port or a black hole never says no)
+  S.connTimer = setTimeout(() => {
+    if (S.ws !== ws || S.wsState === 'on') return;
+    logEvent('connect-timeout', `attempt=${S.attempt}`);
+    ws.onclose = null; try { ws.close(); } catch { /* already gone */ }
+    socketGone(S.regFail || ZLLink.reasonKey({ stage: 'timeout' }));
+  }, ZLLink.CONNECT_TIMEOUT_MS);
+  ws.onopen = () => { S.opened = true; register(); };
   ws.onmessage = (ev) => {
     if (typeof ev.data === 'string') { try { onText(JSON.parse(ev.data)); } catch (e) { console.error(e); } }
     else onBinary(ev.data);
   };
   ws.onclose = (ev) => {
     logEvent('socket-closed', ev?.code);
-    clearInterval(S.pingTimer);
-    setWsState('off');
-    if (S.pending) failPending(t('err_not_connected'));   // a half-done handshake dies with the socket
-    cancelAllHostPending();
-    // Accepted sessions are NOT ended here: the server keeps them for ~2 minutes
-    // and we reconnect in the background (see onLinkDown / onRegistered).
-    if (S.sessions.size) onLinkDown();
-    scheduleReconnect();
+    socketGone(S.regFail || ZLLink.reasonKey({ stage: 'closed', opened: S.opened }));
   };
   ws.onerror = () => {};
+}
+// the socket is gone (closed, or an attempt given up): remember why for the screen, and try again later
+function socketGone(reason) {
+  clearTimeout(S.connTimer);
+  clearInterval(S.pingTimer);
+  S.connReason = reason;
+  setWsState('off');
+  if (S.pending) failPending(t('err_not_connected'));   // a half-done handshake dies with the socket
+  cancelAllHostPending();
+  // Accepted sessions are NOT ended here: the server keeps them for ~2 minutes
+  // and we reconnect in the background (see onLinkDown / onRegistered).
+  if (S.sessions.size) onLinkDown();
+  scheduleReconnect();
 }
 // `fresh`: the first registration of this app instance. The relay then drops whatever sessions an earlier
 // instance (restarted by an update, or crashed) left open under our number.
@@ -212,7 +228,7 @@ function scheduleReconnect() {
   clearTimeout(S.reconnectTimer);
   const jitter = Math.random() * 300;
   S.reconnectTimer = setTimeout(connectWs, S.reconnectDelay + jitter);
-  S.reconnectDelay = Math.min(S.reconnectDelay * 1.6, S.sessions.size ? 3000 : 15000);
+  S.reconnectDelay = ZLLink.backoff(S.reconnectDelay, S.sessions.size > 0);
 }
 function startPing() {
   clearInterval(S.pingTimer);
@@ -279,6 +295,7 @@ function onPeerState(m) {
   }
 }
 function onRegistered(m) {
+  clearTimeout(S.connTimer); S.attempt = 0; S.connReason = ''; S.regFail = ''; S.regenCount = 0;
   S.reconnectDelay = 1000; setWsState('on'); startPing();
   S.ice = Array.isArray(m.ice) ? m.ice.filter((e) => e && typeof e === 'object' && e.urls).slice(0, 4) : [];
   S.registeredOnce = true;
@@ -301,7 +318,10 @@ function setWsState(s) { S.wsState = s; S.online = s === 'on'; renderConn(); }
 function renderConn() {
   const el = $('#conn');
   el.dataset.state = S.wsState;
-  $('#conn-text').textContent = t(S.wsState === 'on' ? 'server_on' : S.wsState === 'wait' ? 'server_wait' : 'server_off');
+  let txt = t(S.wsState === 'on' ? 'server_on' : S.wsState === 'wait' ? 'server_wait' : 'server_off');
+  if (S.wsState === 'wait' && S.attempt > 1) txt += ` (${t('conn_try', { n: S.attempt })})`;
+  if (S.wsState === 'off' && S.connReason) txt += ` — ${t(S.connReason)}`;
+  $('#conn-text').textContent = txt;
 }
 
 /* ------------------------------------------------------------------ dispatch */
@@ -339,7 +359,20 @@ function onText(m) {
 }
 
 function onServerError(m) {
-  if (m.code === 'id_taken') {
+  if (S.wsState !== 'on' && (m.code === 'id_taken' || m.code === 'bad_register')) {   // the relay refused `register`
+    const act = ZLLink.registerError(m.code, S.regenCount);
+    logEvent('register-refused', `${m.code} -> ${act}`);
+    if (act === 'regenerate') {
+      S.regenCount++;
+      S.id = randomId(); S.key = hex(rand(16)); store.set('id', S.id); store.set('key', S.key);
+      register();
+    } else {   // a fresh identity did not help either: stop, say why, and let the slow retry go on
+      S.regFail = ZLLink.reasonKey({ stage: 'register', code: m.code });
+      clearTimeout(S.connTimer);
+      const ws = S.ws; if (ws) { ws.onclose = null; try { ws.close(); } catch { /* gone */ } }
+      socketGone(S.regFail);
+    }
+  } else if (m.code === 'id_taken') {   // (kept) a take-over of a number while connected: take a new one
     S.id = randomId(); S.key = hex(rand(16)); store.set('id', S.id); store.set('key', S.key);
     register();
   } else if (m.code === 'rate_limited') { failPending(t('err_rate')); }
