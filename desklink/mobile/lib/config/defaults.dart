@@ -5,7 +5,7 @@
 /// The relay a fresh install talks to (Settings > Server changes it).
 const String kDefaultServer = 'wss://link.zakiai.io';
 
-/// The two quality presets of the phone page (`app/ui` and `server/mobile/proto.js` use the same numbers).
+/// The quality presets of the phone (`speed` and `balanced` use the same numbers as `app/ui` and `server/mobile/proto.js`).
 class QualityPreset {
   const QualityPreset({
     required this.fps,
@@ -20,7 +20,14 @@ class QualityPreset {
 const Map<String, QualityPreset> kQualityPresets = {
   'speed': QualityPreset(fps: 15, quality: 40, scale: 0.5),
   'balanced': QualityPreset(fps: 24, quality: 55, scale: 0.75),
+  // High: the most the PC accepts today without any change on its side (it clamps fps 1..60, JPEG quality 10..95 and
+  // scale 0.25..1, see onCtrl in app/ui/app.js). Full screen size, best JPEG, and the fastest rate Settings allows.
+  // On a slow line the PC's automatic drop (Settings > "automatic quality") still lowers it by itself.
+  'high': QualityPreset(fps: 30, quality: 95, scale: 1.0),
 };
+
+/// The choices in the order they are shown (the presets above, then the person's own numbers).
+const List<String> kQualityChoices = ['speed', 'balanced', 'high', 'custom'];
 
 /// What "Custom" starts from.
 const QualityPreset kCustomQualityStart = QualityPreset(

@@ -1043,7 +1043,7 @@ class ViewerController extends ChangeNotifier {
   }
 
   void setQuality(String q) {
-    if (q != 'speed' && q != 'balanced' && q != 'custom') return;
+    if (!kQualityChoices.contains(q)) return;
     settings.update((s) => s.quality = q);
   }
 

@@ -2,6 +2,7 @@
 // (including the automatic drop on a slow line) and the phone's orientation.
 import 'package:material_ui/material_ui.dart';
 
+import '../config/defaults.dart';
 import '../core/viewer.dart';
 import '../l10n/ar.dart';
 import 'theme.dart';
@@ -97,12 +98,8 @@ class ScreenSheet extends StatelessWidget {
                 SegmentedButton<String>(
                   key: const ValueKey('scr-quality'),
                   segments: [
-                    ButtonSegment(value: 'speed', label: Text(t('q_speed'))),
-                    ButtonSegment(
-                      value: 'balanced',
-                      label: Text(t('q_balanced')),
-                    ),
-                    ButtonSegment(value: 'custom', label: Text(t('q_custom'))),
+                    for (final q in kQualityChoices)
+                      ButtonSegment(value: q, label: Text(t('q_$q'))),
                   ],
                   selected: {st.quality},
                   onSelectionChanged: (v) => c.setQuality(v.first),
