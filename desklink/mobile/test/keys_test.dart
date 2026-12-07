@@ -7,7 +7,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:zaki_link_mobile/core/hw_keys.dart';
 import 'package:zaki_link_mobile/core/remote_keys.dart';
 import 'package:zaki_link_mobile/ui/keys_panel.dart';
-import 'package:zaki_link_mobile/ui/keyboard_catcher.dart';
 
 void main() {
   RemoteKeys rig(List<String> out) => RemoteKeys(
