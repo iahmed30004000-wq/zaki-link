@@ -1541,6 +1541,66 @@ void main() {
   );
 
   testWidgets(
+    'device list: the pencil gives a device your own name; the PC reporting its name later does not overwrite it; empty brings the PC\'s name back',
+    (tester) async {
+      await boot(tester);
+      await enterSession(tester);
+      await menuTap(tester, 'end');
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.tap(find.byKey(const ValueKey('rename-555000111')));
+      await tester.pumpAndSettle();
+      final field = find.byKey(const ValueKey('dev-name-field'));
+      expect(
+        tester.widget<TextField>(field).controller!.text,
+        'مكتب أحمد',
+        reason: 'starts from the name the PC gave itself',
+      );
+      await tester.enterText(field, 'مكتب الإدارة');
+      await tester.tap(find.byKey(const ValueKey('dev-name-save')));
+      await tester.pumpAndSettle();
+      Finder inTile(String text) => find.descendant(
+        of: find.byKey(const ValueKey('dev-555000111')),
+        matching: find.text(text),
+      );
+      expect(inTile('مكتب الإدارة'), findsOneWidget);
+      expect(inTile('مكتب أحمد'), findsNothing);
+      c.devices.touch('555000111', 'اسم جديد من الجهاز');
+      await tester.pump();
+      expect(inTile('مكتب الإدارة'), findsOneWidget, reason: 'never written over');
+      // emptied: the PC's name again
+      await tester.tap(find.byKey(const ValueKey('rename-555000111')));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byKey(const ValueKey('dev-name-field')), '');
+      await tester.tap(find.byKey(const ValueKey('dev-name-save')));
+      await tester.pumpAndSettle();
+      expect(inTile('اسم جديد من الجهاز'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'session menu: after a connection «save the device» names it and makes it a favourite; it becomes «device name» afterwards',
+    (tester) async {
+      await boot(tester);
+      await enterSession(tester);
+      expect(c.devices.find('555000111')!.favorite, isFalse);
+      await menuTap(tester, 'save-device');
+      await tester.pumpAndSettle();
+      final field = find.byKey(const ValueKey('dev-name-field'));
+      expect(tester.widget<TextField>(field).controller!.text, 'مكتب أحمد');
+      await tester.enterText(field, 'لابتوب أحمد');
+      await tester.tap(find.byKey(const ValueKey('dev-name-save')));
+      await tester.pumpAndSettle();
+      final d = c.devices.find('555000111')!;
+      expect(d.favorite, isTrue);
+      expect(d.alias, 'لابتوب أحمد');
+      expect(c.sess, isNotNull, reason: 'the session goes on');
+      await openMenu(tester);
+      expect(find.text(t('m_device_name')), findsOneWidget);
+      expect(find.text(t('m_save_device')), findsNothing);
+    },
+  );
+
+  testWidgets(
     'settings: every control changes the stored value; defaults come back with one button',
     (tester) async {
       await boot(tester);
