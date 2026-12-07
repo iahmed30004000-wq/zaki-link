@@ -1,4 +1,6 @@
 // The device list: favourites stay, recents are the newest few, nothing but a number and a name is stored.
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:zaki_link_mobile/config/defaults.dart';
@@ -128,5 +130,39 @@ void main() {
     expect(s.clipboardSync, kDefaultClipboardSync);
     expect(s.acceleration, kAccel.acceleration);
     expect(s.gestureConfig.accel, kAccel.acceleration);
+  });
+
+  test('the High quality preset: the highest the PC accepts, above Balanced in every number, kept and validated', () async {
+    final high = kQualityPresets['high']!;
+    final bal = kQualityPresets['balanced']!;
+    expect(kQualityChoices, ['speed', 'balanced', 'high', 'custom']);
+    expect(high.fps, greaterThan(bal.fps));
+    expect(high.quality, greaterThan(bal.quality));
+    expect(high.scale, greaterThan(bal.scale));
+    // what the PC accepts is read from its own code (onCtrl in app/ui/app.js): High must not ask for more than that,
+    // and it must be the most it takes for the picture (JPEG quality and size), so nothing is left on the table
+    final host = File('../app/ui/app.js').readAsStringSync();
+    List<num> range(String field) {
+      final m = RegExp('$field: num\\(m\\.$field, ([\\d.]+), ([\\d.]+)\\)').firstMatch(host);
+      expect(m, isNotNull, reason: 'the PC clamps $field in onCtrl');
+      return [num.parse(m!.group(1)!), num.parse(m.group(2)!)];
+    }
+    final fps = range('fps'), quality = range('quality'), scale = range('scale');
+    expect(high.fps, inInclusiveRange(fps[0], fps[1]));
+    expect(high.quality, quality[1], reason: 'the best JPEG the PC takes');
+    expect(high.scale, scale[1], reason: 'the full screen size');
+    expect(high.fps, lessThanOrEqualTo(kMaxFps), reason: 'within the rate Settings lets the person choose');
+    // the choice is kept; an unknown stored value falls back
+    SharedPreferences.setMockInitialValues({});
+    final p = await SharedPreferences.getInstance();
+    final s = AppSettings(p);
+    s.update((x) => x.quality = 'high');
+    expect(s.qualityNumbers.quality, high.quality);
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    expect(AppSettings(p).quality, 'high');
+    s.update((x) => x.quality = 'ultra');
+    expect(s.quality, 'speed');
+    SharedPreferences.setMockInitialValues({'quality': 'ultra'});
+    expect(AppSettings(await SharedPreferences.getInstance()).quality, 'speed');
   });
 }

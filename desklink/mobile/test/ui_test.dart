@@ -668,6 +668,43 @@ void main() {
   );
 
   testWidgets(
+    'High quality: a fourth choice in the screen sheet; it sends the numbers of kQualityPresets[high], is kept, and Settings shows them',
+    (tester) async {
+      await boot(tester);
+      await enterSession(tester);
+      await menuTap(tester, 'screens');
+      pc.received.clear();
+      await tester.tap(find.text(t('q_high')));
+      await tester.pump(const Duration(milliseconds: 40));
+      final cfg = pc.received.lastWhere(
+        (m) => m['t'] == 'ctrl' && m['op'] == 'cfg',
+      );
+      final h = kQualityPresets['high']!;
+      expect(cfg['fps'], h.fps);
+      expect(cfg['quality'], h.quality);
+      expect((cfg['scale'] as num).toDouble(), h.scale);
+      expect(
+        pc.received.any((m) => m['t'] == 'ctrl' && m['op'] == 'refresh'),
+        isTrue,
+        reason: 'a fresh picture at the new quality',
+      );
+      expect(settings.quality, 'high');
+      await settle(tester, 100); // saving is asynchronous
+      expect(AppSettings(await SharedPreferences.getInstance()).quality, 'high');
+      // Settings shows the same numbers
+      await tester.tapAt(const Offset(200, 40)); // close the sheet
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      await menuTap(tester, 'settings');
+      await reveal(tester, 'quality-numbers');
+      final line = tester.widget<Text>(find.byKey(const ValueKey('quality-numbers'))).data!;
+      expect(line, contains('${h.fps}'));
+      expect(line, contains('${h.quality}%'));
+      expect(line, contains('${(h.scale * 100).round()}%'));
+    },
+  );
+
+  testWidgets(
     'quick menu: the animation time comes from Settings (0 = no animation)',
     (tester) async {
       await boot(tester, prefs: {'menu_anim_ms': 0});
