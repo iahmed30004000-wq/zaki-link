@@ -190,10 +190,12 @@ const String kDefaultFit = 'fit'; // 'fit' | 'original'
 const int kPasswordLengthHint = 8;
 
 /// Shown in Settings > About. A test keeps it equal to `version:` in pubspec.yaml.
-const String kAppVersion = '1.0.1';
+// A release build gets the real numbers from the release workflow (--dart-define=ZL_VERSION / ZL_BUILD, the same numbers it gives
+// Android as versionName / versionCode); a build on a developer machine uses the defaults, which a test keeps equal to pubspec.yaml.
+const String kAppVersion = String.fromEnvironment('ZL_VERSION', defaultValue: '1.0.1');
 
 /// Android's versionCode (the number after `+` in pubspec.yaml; a test keeps them equal). Only this number decides what is newer.
-const int kAppBuild = 2;
+const int kAppBuild = int.fromEnvironment('ZL_BUILD', defaultValue: 2);
 
 /// Self-update (core/app_update.dart): the automatic check is on by default and looks at most this often; every request ends after the time-out.
 const bool kDefaultAutoUpdate = true;

@@ -17,7 +17,7 @@ function Find-Keytool {
     if (Test-Path $root) { $cands += (Get-ChildItem $root -Recurse -Filter keytool.exe -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName }) }
   }
   foreach ($p in $cands) { if ($p -and (Test-Path $p)) { return $p } }
-  throw 'keytool not found. Install Java 17 (https://adoptium.net) or Android Studio, then run this again.'
+  throw 'keytool not found. Install Java once:  winget install EclipseAdoptium.Temurin.17.JDK   then open a NEW PowerShell window and run this again.'
 }
 
 function New-Secret([int]$n) {
@@ -45,6 +45,8 @@ Write-Host "Passwords: $info   <- back up the whole .keys folder somewhere safe 
 $b64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes($jks))
 $tokenFile = Join-Path $keys 'update-token.txt'
 $token = if (Test-Path $tokenFile) { (Get-Content $tokenFile -Raw).Trim() } else { '' }
+$tauriFile = Join-Path $keys 'zakilink-updater.key'
+$tauri = if (Test-Path $tauriFile) { (Get-Content $tauriFile -Raw).Trim() } else { '' }
 $steps = @(
   @('ANDROID_KEYSTORE_BASE64', $b64),
   @('ANDROID_KEYSTORE_PASSWORD', $pw),
@@ -52,11 +54,13 @@ $steps = @(
   @('ANDROID_KEY_PASSWORD', $pw)
 )
 if ($token) { $steps += ,@('UPDATE_TOKEN', $token) }
+if ($tauri) { $steps += ,@('TAURI_SIGNING_PRIVATE_KEY', $tauri) }
 Write-Host 'GitHub page: the repository > Settings > Secrets and variables > Actions > New repository secret'
 foreach ($s in $steps) {
   Set-Clipboard -Value $s[1]
   Read-Host ("Name: {0}   (the value is on the clipboard: paste it in 'Secret', press Add secret, then Enter here)" -f $s[0]) | Out-Null
 }
+if (-not $tauri) { Write-Host "No $tauriFile: add TAURI_SIGNING_PRIVATE_KEY by hand (the content of the Windows updater key file)." -ForegroundColor Yellow }
 if (-not $token) { Write-Host "No $tokenFile: add UPDATE_TOKEN by hand (the same upload token release.ps1 uses)." -ForegroundColor Yellow }
 $url = Read-Host 'Last one. Name: UPDATE_BASE_URL   value: the https address of the relay, e.g. https://link.example.com (no slash at the end). Type it here to copy it, then paste it in GitHub'
 Set-Clipboard -Value $url.Trim().TrimEnd('/')

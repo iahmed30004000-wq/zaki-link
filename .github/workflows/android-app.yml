@@ -8,7 +8,8 @@
 # (ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD: never in the repository, and a
 # pull request from a fork gets none), so every build installs over the previous one and keeps its data and the app's self-update
 # works. Without the secrets it makes a throw-away key on the runner (same signing path), and says so in signing.txt (`throwaway`). The APK is kept 14
-# days as a workflow artifact, together with the screenshots; android-release.yml is what publishes one.
+# days as a workflow artifact, together with the screenshots, for looking at a pull request. It is NOT what reaches phones: release.yml builds and
+# publishes the official one on every merge to main.
 name: android-app
 
 on:
@@ -100,7 +101,7 @@ jobs:
           else
             # no release key here (a fork, or the secrets are not set yet): a key made just now, thrown away with the runner. It makes the
             # build go through the very same signing path as a release (so that path is tested on every run); the APK is good to try, and
-            # android-release.yml refuses it (signing.txt says `throwaway`).
+            # it is only a build check (signing.txt says `throwaway`).
             keytool -genkeypair -keystore "$RUNNER_TEMP/release.jks" -storetype PKCS12 -alias throwaway -keyalg RSA -keysize 2048 -validity 30 \
               -storepass throwaway-pass -keypass throwaway-pass -dname 'CN=Zaki Link throwaway' >/dev/null 2>&1
             {
