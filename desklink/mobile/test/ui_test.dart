@@ -560,6 +560,8 @@ void main() {
       expect(inputs('md').map((m) => m['b']), [0]);
       expect(inputs('mu').map((m) => m['b']), [0]);
       await realWait(tester);
+      // (a touch that starts within the double-tap window of the tap above is the second tap of «double tap, then drag»)
+      await realWait(tester, 600); // (the gestures run on a real clock)
       // two-finger tap = right click
       pc.received.clear();
       final a = await tester.startGesture(
@@ -1793,6 +1795,62 @@ void main() {
       expect(settings.invertScroll, kDefaultInvertScroll);
       expect(settings.rememberPassword, kDefaultRememberPassword);
       expect(settings.customFps, kCustomQualityStart.fps);
+    },
+  );
+
+  testWidgets(
+    'touch timings (double-tap window, its distance, tap length) are settings: stored, clamped, reset, and used by the gestures',
+    (tester) async {
+      await boot(tester);
+      // defaults come from config/defaults.dart
+      expect(settings.doubleMs, kTouch.doubleMs);
+      expect(settings.doubleDist, kTouch.doubleDist);
+      expect(settings.tapMs, kTouch.tapMs);
+      expect(kTouch.doubleMs, greaterThan(320), reason: 'wider than the old 320 ms');
+      expect(kTouch.doubleDist, greaterThan(48), reason: 'wider than the old 48 px');
+      // the sliders are in Settings
+      await tester.tap(find.byKey(const ValueKey('b-settings')));
+      await tester.pumpAndSettle();
+      await reveal(tester, 's-tap-ms'); // (the list builds what is in view: go down in the order they are shown)
+      expect(find.byKey(const ValueKey('s-tap-ms')), findsOneWidget);
+      await reveal(tester, 's-double-ms');
+      expect(find.byKey(const ValueKey('s-double-ms')), findsOneWidget);
+      await tester.drag(find.byKey(const ValueKey('s-double-ms')), const Offset(120, 0));
+      await tester.pump();
+      expect(settings.doubleMs, isNot(kTouch.doubleMs), reason: 'the slider moved the stored value');
+      await reveal(tester, 's-double-dist');
+      expect(find.byKey(const ValueKey('s-double-dist')), findsOneWidget);
+      // out-of-range values are clamped, and the engine's config follows the settings
+      settings.update((x) {
+        x.doubleMs = 1;
+        x.doubleDist = 99999;
+        x.tapMs = 99999;
+      });
+      expect(settings.doubleMs, kMinDoubleMs);
+      expect(settings.doubleDist, kMaxDoubleDist);
+      expect(settings.tapMs, kMaxTapMs);
+      expect(settings.gestureConfig.doubleMs, kMinDoubleMs);
+      expect(settings.gestureConfig.doubleDist, kMaxDoubleDist);
+      expect(settings.gestureConfig.tapMs, kMaxTapMs);
+      await tester.pump();
+      expect(c.gestureConfig.doubleMs, kMinDoubleMs, reason: 'a running session uses them at once');
+      expect(c.gestureConfig.doubleDist, kMaxDoubleDist);
+      expect(c.gestureConfig.tapMs, kMaxTapMs);
+      // stored and read back
+      await tester.pump(const Duration(milliseconds: 50));
+      final again = AppSettings(await SharedPreferences.getInstance());
+      expect(again.doubleMs, kMinDoubleMs);
+      expect(again.doubleDist, kMaxDoubleDist);
+      expect(again.tapMs, kMaxTapMs);
+      // the reset button brings the defaults back
+      await reveal(tester, 's-reset');
+      await tester.tap(find.byKey(const ValueKey('s-reset')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(t('yes')));
+      await tester.pumpAndSettle();
+      expect(settings.doubleMs, kTouch.doubleMs);
+      expect(settings.doubleDist, kTouch.doubleDist);
+      expect(settings.tapMs, kTouch.tapMs);
     },
   );
 

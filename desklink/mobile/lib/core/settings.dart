@@ -45,6 +45,9 @@ class AppSettings extends ChangeNotifier {
   double wheelK = kTouch.wheelK;
   bool invertScroll = kDefaultInvertScroll;
   int longMs = kTouch.longMs;
+  int doubleMs = kTouch.doubleMs;
+  double doubleDist = kTouch.doubleDist;
+  int tapMs = kTouch.tapMs;
   bool showPointer = kDefaultShowPointer;
   double pointerSize = kDefaultPointerSize; // size of the drawn mouse pointer, a multiple of the standard arrow
   bool haptics = kDefaultHaptics;
@@ -79,6 +82,9 @@ class AppSettings extends ChangeNotifier {
     wheel: 'wheel_k',
     invert: 'invert_scroll',
     longMs: 'long_ms',
+    doubleMs: 'double_ms',
+    doubleDist: 'double_dist',
+    tapMs: 'tap_ms',
     pointer: 'show_pointer',
     pointerSize: 'pointer_size',
     haptics: 'haptics',
@@ -132,6 +138,9 @@ class AppSettings extends ChangeNotifier {
     );
     invertScroll = _prefs.getBool(_k.invert) ?? invertScroll;
     longMs = (_prefs.getInt(_k.longMs) ?? longMs).clamp(kMinLongMs, kMaxLongMs);
+    doubleMs = (_prefs.getInt(_k.doubleMs) ?? doubleMs).clamp(kMinDoubleMs, kMaxDoubleMs);
+    doubleDist = (_prefs.getDouble(_k.doubleDist) ?? doubleDist).clamp(kMinDoubleDist, kMaxDoubleDist);
+    tapMs = (_prefs.getInt(_k.tapMs) ?? tapMs).clamp(kMinTapMs, kMaxTapMs);
     showPointer = _prefs.getBool(_k.pointer) ?? showPointer;
     pointerSize = (_prefs.getDouble(_k.pointerSize) ?? pointerSize).clamp(
       kMinPointerSize,
@@ -199,6 +208,9 @@ class AppSettings extends ChangeNotifier {
     ..sens = sensitivity
     ..wheelK = wheelK
     ..longMs = longMs
+    ..doubleMs = doubleMs
+    ..doubleDist = doubleDist
+    ..tapMs = tapMs
     ..invertScroll = invertScroll
     ..accel = acceleration;
 
@@ -216,6 +228,9 @@ class AppSettings extends ChangeNotifier {
     sensitivity = sensitivity.clamp(kMinSensitivity, kMaxSensitivity);
     wheelK = wheelK.clamp(kMinWheelK, kMaxWheelK);
     longMs = longMs.clamp(kMinLongMs, kMaxLongMs);
+    doubleMs = doubleMs.clamp(kMinDoubleMs, kMaxDoubleMs);
+    doubleDist = doubleDist.clamp(kMinDoubleDist, kMaxDoubleDist);
+    tapMs = tapMs.clamp(kMinTapMs, kMaxTapMs);
     pointerSize = pointerSize.clamp(kMinPointerSize, kMaxPointerSize);
     acceleration = acceleration.clamp(kMinAccel, kMaxAccel);
     menuAnimMs = menuAnimMs.clamp(kMinMenuAnimMs, kMaxMenuAnimMs);
@@ -244,6 +259,9 @@ class AppSettings extends ChangeNotifier {
     await _prefs.setDouble(_k.wheel, wheelK);
     await _prefs.setBool(_k.invert, invertScroll);
     await _prefs.setInt(_k.longMs, longMs);
+    await _prefs.setInt(_k.doubleMs, doubleMs);
+    await _prefs.setDouble(_k.doubleDist, doubleDist);
+    await _prefs.setInt(_k.tapMs, tapMs);
     await _prefs.setBool(_k.pointer, showPointer);
     await _prefs.setDouble(_k.pointerSize, pointerSize);
     await _prefs.setBool(_k.haptics, haptics);
@@ -280,6 +298,9 @@ class AppSettings extends ChangeNotifier {
     s.wheelK = kTouch.wheelK;
     s.invertScroll = kDefaultInvertScroll;
     s.longMs = kTouch.longMs;
+    s.doubleMs = kTouch.doubleMs;
+    s.doubleDist = kTouch.doubleDist;
+    s.tapMs = kTouch.tapMs;
     s.showPointer = kDefaultShowPointer;
     s.pointerSize = kDefaultPointerSize;
     s.haptics = kDefaultHaptics;
