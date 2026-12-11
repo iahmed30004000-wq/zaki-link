@@ -1,8 +1,10 @@
 // The screens, driven like a person would (typing, tapping), against a stand-in relay + PC (no network, nothing real).
 // Also writes screenshots (build/screens, or $SCREENS_DIR) so the screens can be reviewed without a phone.
+import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' as ui;
 
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
 import 'package:material_ui/material_ui.dart';
@@ -17,6 +19,7 @@ import 'package:zaki_link_mobile/core/protocol.dart';
 import 'package:zaki_link_mobile/core/settings.dart';
 import 'package:zaki_link_mobile/core/viewer.dart';
 import 'package:zaki_link_mobile/l10n/ar.dart';
+import 'package:zaki_link_mobile/ui/keys_panel.dart';
 import 'package:zaki_link_mobile/ui/screen_view.dart';
 
 import 'support/fake_file_io.dart';
@@ -298,6 +301,7 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('mod-ControlLeft')));
     await tester.pump();
     expect(c.keys.mods, {'ControlLeft'});
+    await tester.ensureVisible(find.text(t('k_copy'))); // the panel scrolls
     await tester.tap(find.text(t('k_copy')));
     await tester.pump();
     final seq = pc.received
@@ -314,6 +318,7 @@ void main() {
       ]),
     );
     expect(c.keys.mods, isEmpty);
+    await tester.ensureVisible(find.text('↑'));
     await tester.tap(find.text('↑'));
     await tester.pump();
     expect(
@@ -322,6 +327,52 @@ void main() {
       ),
       isTrue,
     );
+  });
+
+  testWidgets('special keys panel, from the tap to the messages that leave the phone: every button gives exactly what test/fixtures/panel_events.json says (the host tests replay the same file)', (tester) async {
+    await boot(tester);
+    await enterSession(tester);
+    await menuTap(tester, 'keys');
+    List<Map<String, Object?>> sent() => [
+      for (final m in pc.received)
+        if (m['t'] == 'input' && (m['k'] == 'kd' || m['k'] == 'ku')) {'k': m['k'], 'code': m['code']},
+    ];
+    final buttons = find.descendant(of: find.byType(KeysPanel), matching: find.byType(OutlinedButton));
+    final n = buttons.evaluate().length;
+    expect(n, greaterThan(30), reason: 'the panel has its buttons');
+    final out = <Map<String, Object?>>[];
+    for (var i = 0; i < n; i++) {
+      final b = buttons.at(i);
+      final label = tester.widget<Text>(find.descendant(of: b, matching: find.byType(Text))).data ?? '';
+      await tester.ensureVisible(b);
+      pc.received.clear();
+      await tester.tap(b);
+      await tester.pump();
+      out.add({'button': label, 'events': sent()});
+    }
+    // a sticky Ctrl, then the copy button: the order that leaves the phone
+    await tester.ensureVisible(find.byKey(const ValueKey('mod-ControlLeft')));
+    pc.received.clear();
+    await tester.tap(find.byKey(const ValueKey('mod-ControlLeft')));
+    await tester.pump();
+    final copy = find.byKey(const ValueKey('key-KeyC'));
+    await tester.ensureVisible(copy);
+    await tester.tap(copy);
+    await tester.pump();
+    out.add({'button': 'Ctrl (sticky) + copy', 'events': sent()});
+    for (final e in out) {
+      final ev = e['events']! as List;
+      expect(ev, isNotEmpty, reason: '${e['button']} sends something');
+      // every press is let go again, in the opposite order
+      final down = [for (final x in ev) if ((x as Map)['k'] == 'kd') x['code']];
+      final up = [for (final x in ev) if ((x as Map)['k'] == 'ku') x['code']];
+      expect(up.reversed.toList(), down, reason: '${e['button']}: released in reverse order');
+    }
+    final file = File('test/fixtures/panel_events.json');
+    if (Platform.environment['UPDATE_FIXTURE'] == '1') {
+      file.writeAsStringSync('${const JsonEncoder.withIndent(' ').convert(out)}\n');
+    }
+    expect(jsonDecode(file.readAsStringSync()), out);
   });
 
   testWidgets(
@@ -874,6 +925,76 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 1));
       expect(find.byKey(const ValueKey('menu-panel')), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'special keys panel: Win / Alt pressed on their own, and the keys that were missing (Insert, PrintScreen, Space, CapsLock, NumLock, Menu)',
+    (tester) async {
+      await boot(tester);
+      await enterSession(tester);
+      await menuTap(tester, 'keys');
+      Future<void> press(String key) async {
+        final f = find.byKey(ValueKey(key));
+        await tester.ensureVisible(f);
+        await tester.pump();
+        await tester.tap(f);
+        await tester.pump();
+      }
+
+      pc.received.clear();
+      await press('key-alone-MetaLeft');
+      await press('key-alone-AltLeft');
+      for (final code in ['Insert', 'PrintScreen', 'Space', 'CapsLock', 'NumLock', 'ContextMenu']) {
+        await press('key-$code');
+      }
+      final seq = pc.received
+          .where((m) => m['t'] == 'input')
+          .map((m) => '${m['k']}:${m['code']}')
+          .toList();
+      expect(seq, [
+        'kd:MetaLeft', 'ku:MetaLeft',
+        'kd:AltLeft', 'ku:AltLeft',
+        'kd:Insert', 'ku:Insert',
+        'kd:PrintScreen', 'ku:PrintScreen',
+        'kd:Space', 'ku:Space',
+        'kd:CapsLock', 'ku:CapsLock',
+        'kd:NumLock', 'ku:NumLock',
+        'kd:ContextMenu', 'ku:ContextMenu',
+      ]);
+    },
+  );
+
+  testWidgets(
+    'hardware keyboard: Ctrl+C, Alt+Tab and Win reach the PC as key presses in the right order; a plain letter is left to the text field',
+    (tester) async {
+      await boot(tester);
+      await enterSession(tester);
+      await menuTap(tester, 'keyboard');
+      pc.received.clear();
+      List<String> seq() => pc.received
+          .where((m) => m['t'] == 'input')
+          .map((m) => '${m['k']}:${m['code']}')
+          .toList();
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft, physicalKey: PhysicalKeyboardKey.controlLeft);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.keyC, physicalKey: PhysicalKeyboardKey.keyC);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.keyC, physicalKey: PhysicalKeyboardKey.keyC);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft, physicalKey: PhysicalKeyboardKey.controlLeft);
+      expect(seq(), ['kd:ControlLeft', 'kd:KeyC', 'ku:KeyC', 'ku:ControlLeft']);
+      pc.received.clear();
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.altLeft, physicalKey: PhysicalKeyboardKey.altLeft);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.tab, physicalKey: PhysicalKeyboardKey.tab);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.tab, physicalKey: PhysicalKeyboardKey.tab);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.altLeft, physicalKey: PhysicalKeyboardKey.altLeft);
+      expect(seq(), ['kd:AltLeft', 'kd:Tab', 'ku:Tab', 'ku:AltLeft']);
+      pc.received.clear();
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft, physicalKey: PhysicalKeyboardKey.metaLeft);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft, physicalKey: PhysicalKeyboardKey.metaLeft);
+      expect(seq(), ['kd:MetaLeft', 'ku:MetaLeft'], reason: 'Win alone opens the Start menu');
+      pc.received.clear();
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.keyC, physicalKey: PhysicalKeyboardKey.keyC);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.keyC, physicalKey: PhysicalKeyboardKey.keyC);
+      expect(seq(), isEmpty, reason: 'a plain letter is typed through the text field (Arabic works the same way)');
     },
   );
 
