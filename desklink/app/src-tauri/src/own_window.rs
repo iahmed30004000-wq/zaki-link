@@ -377,3 +377,132 @@ mod tests {
         assert!(w.release(2) && !w.release(2), "swallowed exactly once");
     }
 }
+
+/// The same thing for real: an actual top-level window on this desktop, a remote press and release on its title-bar buttons, and
+/// the state Windows reports afterwards. (The tests above only check the decisions; this one checks that the window really changes.)
+#[cfg(all(test, windows))]
+mod real_window {
+    use super::*;
+    use std::sync::mpsc;
+    use windows::core::w;
+    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::*;
+
+    unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+        if m == WM_DESTROY {
+            unsafe { PostQuitMessage(0) };
+            return LRESULT(0);
+        }
+        unsafe { DefWindowProcW(h, m, wp, lp) }
+    }
+
+    /// A window with the ordinary frame (caption, minimise / maximise / close), pumping its messages on its own thread, as the app's does.
+    fn window() -> (isize, std::thread::JoinHandle<()>) {
+        let (tx, rx) = mpsc::channel();
+        let th = std::thread::spawn(move || unsafe {
+            let class = WNDCLASSW { lpfnWndProc: Some(proc), lpszClassName: w!("ZakiLinkOwnWindowTest"), ..Default::default() };
+            RegisterClassW(&class);
+            let h = CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("ZakiLinkOwnWindowTest"),
+                w!("own window test"),
+                WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+                200,
+                150,
+                900,
+                600,
+                None,
+                None,
+                None,
+                None,
+            )
+            .expect("a test window");
+            tx.send(h.0 as isize).unwrap();
+            let mut msg = MSG::default();
+            while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        });
+        (rx.recv().unwrap(), th)
+    }
+
+    /// The screen point of the title-bar part `want` (found the way Windows answers, scanning the top strip from the right).
+    fn find(win: isize, want: i32) -> Option<(i32, i32)> {
+        let r = os::rect(win)?;
+        for y in (r.t + 4..r.t + 40).step_by(3) {
+            for x in (r.l + 20..r.r - 2).rev() {
+                if os::own_hit((x, y)).is_some_and(|(w, h)| w == win && h == want) {
+                    return Some((x, y));
+                }
+            }
+        }
+        None
+    }
+
+    fn close_window(win: isize) {
+        unsafe {
+            let _ = PostMessageW(Some(HWND(win as *mut _)), WM_CLOSE, WPARAM(0), LPARAM(0));
+        }
+    }
+
+    fn until(mut f: impl FnMut() -> bool) -> bool {
+        for _ in 0..40 {
+            if f() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        false
+    }
+
+    #[test]
+    fn a_remote_press_on_the_real_frame_buttons_minimises_maximises_and_never_closes() {
+        let (win, th) = window();
+        os::activate(win);
+        std::thread::sleep(Duration::from_millis(400));
+        let r = os::rect(win).unwrap();
+        let centre = ((r.l + r.r) / 2, (r.t + r.b) / 2);
+        if !os::own_hit(centre).is_some_and(|(w, _)| w == win) {
+            eprintln!("SKIPPED: this session has no interactive desktop where the test window can be hit-tested");
+            close_window(win);
+            th.join().unwrap();
+            return;
+        }
+        let own = OwnWindow::default();
+        let click = |pt: (i32, i32)| {
+            own.moved(pt);
+            assert!(own.press(0), "a press on our own frame is dealt with here, never injected");
+            assert!(own.release(0), "...and its release is swallowed too");
+        };
+        let iconic = || unsafe { IsIconic(HWND(win as *mut _)).as_bool() };
+        let zoomed = || unsafe { IsZoomed(HWND(win as *mut _)).as_bool() };
+        let restore = || unsafe { let _ = ShowWindow(HWND(win as *mut _), SW_RESTORE); };
+
+        // a press inside the window is not ours (it is injected as usual)
+        own.moved(centre);
+        assert!(!own.press(0));
+        assert!(!own.release(0));
+
+        let min = find(win, HT_MINBUTTON).expect("the minimise button of the frame");
+        click(min);
+        assert!(until(iconic), "the minimise button minimised the window");
+        restore();
+        assert!(until(|| !iconic()));
+
+        let max = find(win, HT_MAXBUTTON).expect("the maximise button of the frame");
+        click(max);
+        assert!(until(zoomed), "the maximise button maximised the window");
+        let max = find(win, HT_MAXBUTTON).expect("the restore button of the maximised frame");
+        click(max);
+        assert!(until(|| !zoomed()), "pressed again it restores the window");
+
+        let close = find(win, HT_CLOSE).expect("the close button of the frame");
+        click(close);
+        assert!(until(iconic), "the close button only minimises (closing from afar would end the session for good)");
+        assert!(unsafe { IsWindow(Some(HWND(win as *mut _))).as_bool() }, "the window is still there");
+
+        close_window(win);
+        th.join().unwrap();
+    }
+}

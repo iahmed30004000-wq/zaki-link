@@ -1,8 +1,10 @@
 // The screens, driven like a person would (typing, tapping), against a stand-in relay + PC (no network, nothing real).
 // Also writes screenshots (build/screens, or $SCREENS_DIR) so the screens can be reviewed without a phone.
+import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' as ui;
 
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
 import 'package:material_ui/material_ui.dart';
@@ -17,6 +19,7 @@ import 'package:zaki_link_mobile/core/protocol.dart';
 import 'package:zaki_link_mobile/core/settings.dart';
 import 'package:zaki_link_mobile/core/viewer.dart';
 import 'package:zaki_link_mobile/l10n/ar.dart';
+import 'package:zaki_link_mobile/ui/keys_panel.dart';
 import 'package:zaki_link_mobile/ui/screen_view.dart';
 
 import 'support/fake_file_io.dart';
@@ -298,6 +301,7 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('mod-ControlLeft')));
     await tester.pump();
     expect(c.keys.mods, {'ControlLeft'});
+    await tester.ensureVisible(find.text(t('k_copy'))); // the panel scrolls
     await tester.tap(find.text(t('k_copy')));
     await tester.pump();
     final seq = pc.received
@@ -314,6 +318,7 @@ void main() {
       ]),
     );
     expect(c.keys.mods, isEmpty);
+    await tester.ensureVisible(find.text('↑'));
     await tester.tap(find.text('↑'));
     await tester.pump();
     expect(
@@ -322,6 +327,52 @@ void main() {
       ),
       isTrue,
     );
+  });
+
+  testWidgets('special keys panel, from the tap to the messages that leave the phone: every button gives exactly what test/fixtures/panel_events.json says (the host tests replay the same file)', (tester) async {
+    await boot(tester);
+    await enterSession(tester);
+    await menuTap(tester, 'keys');
+    List<Map<String, Object?>> sent() => [
+      for (final m in pc.received)
+        if (m['t'] == 'input' && (m['k'] == 'kd' || m['k'] == 'ku')) {'k': m['k'], 'code': m['code']},
+    ];
+    final buttons = find.descendant(of: find.byType(KeysPanel), matching: find.byType(OutlinedButton));
+    final n = buttons.evaluate().length;
+    expect(n, greaterThan(30), reason: 'the panel has its buttons');
+    final out = <Map<String, Object?>>[];
+    for (var i = 0; i < n; i++) {
+      final b = buttons.at(i);
+      final label = tester.widget<Text>(find.descendant(of: b, matching: find.byType(Text))).data ?? '';
+      await tester.ensureVisible(b);
+      pc.received.clear();
+      await tester.tap(b);
+      await tester.pump();
+      out.add({'button': label, 'events': sent()});
+    }
+    // a sticky Ctrl, then the copy button: the order that leaves the phone
+    await tester.ensureVisible(find.byKey(const ValueKey('mod-ControlLeft')));
+    pc.received.clear();
+    await tester.tap(find.byKey(const ValueKey('mod-ControlLeft')));
+    await tester.pump();
+    final copy = find.byKey(const ValueKey('key-KeyC'));
+    await tester.ensureVisible(copy);
+    await tester.tap(copy);
+    await tester.pump();
+    out.add({'button': 'Ctrl (sticky) + copy', 'events': sent()});
+    for (final e in out) {
+      final ev = e['events']! as List;
+      expect(ev, isNotEmpty, reason: '${e['button']} sends something');
+      // every press is let go again, in the opposite order
+      final down = [for (final x in ev) if ((x as Map)['k'] == 'kd') x['code']];
+      final up = [for (final x in ev) if ((x as Map)['k'] == 'ku') x['code']];
+      expect(up.reversed.toList(), down, reason: '${e['button']}: released in reverse order');
+    }
+    final file = File('test/fixtures/panel_events.json');
+    if (Platform.environment['UPDATE_FIXTURE'] == '1') {
+      file.writeAsStringSync('${const JsonEncoder.withIndent(' ').convert(out)}\n');
+    }
+    expect(jsonDecode(file.readAsStringSync()), out);
   });
 
   testWidgets(
@@ -509,6 +560,8 @@ void main() {
       expect(inputs('md').map((m) => m['b']), [0]);
       expect(inputs('mu').map((m) => m['b']), [0]);
       await realWait(tester);
+      // (a touch that starts within the double-tap window of the tap above is the second tap of «double tap, then drag»)
+      await realWait(tester, 600); // (the gestures run on a real clock)
       // two-finger tap = right click
       pc.received.clear();
       final a = await tester.startGesture(
@@ -877,6 +930,76 @@ void main() {
     },
   );
 
+  testWidgets(
+    'special keys panel: Win / Alt pressed on their own, and the keys that were missing (Insert, PrintScreen, Space, CapsLock, NumLock, Menu)',
+    (tester) async {
+      await boot(tester);
+      await enterSession(tester);
+      await menuTap(tester, 'keys');
+      Future<void> press(String key) async {
+        final f = find.byKey(ValueKey(key));
+        await tester.ensureVisible(f);
+        await tester.pump();
+        await tester.tap(f);
+        await tester.pump();
+      }
+
+      pc.received.clear();
+      await press('key-alone-MetaLeft');
+      await press('key-alone-AltLeft');
+      for (final code in ['Insert', 'PrintScreen', 'Space', 'CapsLock', 'NumLock', 'ContextMenu']) {
+        await press('key-$code');
+      }
+      final seq = pc.received
+          .where((m) => m['t'] == 'input')
+          .map((m) => '${m['k']}:${m['code']}')
+          .toList();
+      expect(seq, [
+        'kd:MetaLeft', 'ku:MetaLeft',
+        'kd:AltLeft', 'ku:AltLeft',
+        'kd:Insert', 'ku:Insert',
+        'kd:PrintScreen', 'ku:PrintScreen',
+        'kd:Space', 'ku:Space',
+        'kd:CapsLock', 'ku:CapsLock',
+        'kd:NumLock', 'ku:NumLock',
+        'kd:ContextMenu', 'ku:ContextMenu',
+      ]);
+    },
+  );
+
+  testWidgets(
+    'hardware keyboard: Ctrl+C, Alt+Tab and Win reach the PC as key presses in the right order; a plain letter is left to the text field',
+    (tester) async {
+      await boot(tester);
+      await enterSession(tester);
+      await menuTap(tester, 'keyboard');
+      pc.received.clear();
+      List<String> seq() => pc.received
+          .where((m) => m['t'] == 'input')
+          .map((m) => '${m['k']}:${m['code']}')
+          .toList();
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft, physicalKey: PhysicalKeyboardKey.controlLeft);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.keyC, physicalKey: PhysicalKeyboardKey.keyC);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.keyC, physicalKey: PhysicalKeyboardKey.keyC);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft, physicalKey: PhysicalKeyboardKey.controlLeft);
+      expect(seq(), ['kd:ControlLeft', 'kd:KeyC', 'ku:KeyC', 'ku:ControlLeft']);
+      pc.received.clear();
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.altLeft, physicalKey: PhysicalKeyboardKey.altLeft);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.tab, physicalKey: PhysicalKeyboardKey.tab);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.tab, physicalKey: PhysicalKeyboardKey.tab);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.altLeft, physicalKey: PhysicalKeyboardKey.altLeft);
+      expect(seq(), ['kd:AltLeft', 'kd:Tab', 'ku:Tab', 'ku:AltLeft']);
+      pc.received.clear();
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft, physicalKey: PhysicalKeyboardKey.metaLeft);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft, physicalKey: PhysicalKeyboardKey.metaLeft);
+      expect(seq(), ['kd:MetaLeft', 'ku:MetaLeft'], reason: 'Win alone opens the Start menu');
+      pc.received.clear();
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.keyC, physicalKey: PhysicalKeyboardKey.keyC);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.keyC, physicalKey: PhysicalKeyboardKey.keyC);
+      expect(seq(), isEmpty, reason: 'a plain letter is typed through the text field (Arabic works the same way)');
+    },
+  );
+
   // ------------------------------------------------------------------------------------------ special keys
   testWidgets(
     'special keys: Esc, Tab, Win, arrows, F1-F12, copy / paste / undo; Ctrl+Alt+Del only with the PC owner\'s secure grant',
@@ -1200,6 +1323,34 @@ void main() {
     final sent = pc.received.where((m) => m['t'] == 'ctrl' && m['op'] == 'restart').toList();
     expect(sent.length, 1);
     expect(sent.single['force'], isTrue);
+  });
+
+  testWidgets('an old PC (no caps in accept, never answers): a few seconds after «restart the app» the phone says it is an old version instead of staying silent', (tester) async {
+    await boot(tester);
+    await enterSession(tester);
+    expect(c.requestAppRestart(), isTrue);
+    await tester.pump(const Duration(seconds: 2));
+    expect(find.text(t('peer_old')), findsNothing, reason: 'not yet: it may still answer');
+    await tester.pump(const Duration(seconds: 6));
+    expect(find.text(t('peer_old')), findsOneWidget, reason: 'no answer from a host without caps: it is an old version');
+  });
+
+  testWidgets('a PC without caps that DOES answer (it has the feature, only no caps field): nothing wrong is said', (tester) async {
+    await boot(tester);
+    await enterSession(tester);
+    expect(c.requestBlank(true), isTrue);
+    socket.fromPc({'t': 'ctrl', 'op': 'blank_denied', 'reason': 'disabled'});
+    await tester.pump(const Duration(seconds: 8));
+    expect(find.text(t('peer_old')), findsNothing);
+  });
+
+  testWidgets('a PC that says it knows the remote ops (caps.rc) is trusted: no waiting, no «old version» message', (tester) async {
+    await boot(tester);
+    pc.caps = {'rc': true};
+    await enterSession(tester);
+    expect(c.requestAppRestart(), isTrue);
+    await tester.pump(const Duration(seconds: 8));
+    expect(find.text(t('peer_old')), findsNothing);
   });
 
   testWidgets('«the session is being recorded»: a red banner with a timer shows while the PC says so, cannot be closed, and goes only when the PC says off', (tester) async {
@@ -1541,6 +1692,66 @@ void main() {
   );
 
   testWidgets(
+    'device list: the pencil gives a device your own name; the PC reporting its name later does not overwrite it; empty brings the PC\'s name back',
+    (tester) async {
+      await boot(tester);
+      await enterSession(tester);
+      await menuTap(tester, 'end');
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.tap(find.byKey(const ValueKey('rename-555000111')));
+      await tester.pumpAndSettle();
+      final field = find.byKey(const ValueKey('dev-name-field'));
+      expect(
+        tester.widget<TextField>(field).controller!.text,
+        'مكتب أحمد',
+        reason: 'starts from the name the PC gave itself',
+      );
+      await tester.enterText(field, 'مكتب الإدارة');
+      await tester.tap(find.byKey(const ValueKey('dev-name-save')));
+      await tester.pumpAndSettle();
+      Finder inTile(String text) => find.descendant(
+        of: find.byKey(const ValueKey('dev-555000111')),
+        matching: find.text(text),
+      );
+      expect(inTile('مكتب الإدارة'), findsOneWidget);
+      expect(inTile('مكتب أحمد'), findsNothing);
+      c.devices.touch('555000111', 'اسم جديد من الجهاز');
+      await tester.pump();
+      expect(inTile('مكتب الإدارة'), findsOneWidget, reason: 'never written over');
+      // emptied: the PC's name again
+      await tester.tap(find.byKey(const ValueKey('rename-555000111')));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byKey(const ValueKey('dev-name-field')), '');
+      await tester.tap(find.byKey(const ValueKey('dev-name-save')));
+      await tester.pumpAndSettle();
+      expect(inTile('اسم جديد من الجهاز'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'session menu: after a connection «save the device» names it and makes it a favourite; it becomes «device name» afterwards',
+    (tester) async {
+      await boot(tester);
+      await enterSession(tester);
+      expect(c.devices.find('555000111')!.favorite, isFalse);
+      await menuTap(tester, 'save-device');
+      await tester.pumpAndSettle();
+      final field = find.byKey(const ValueKey('dev-name-field'));
+      expect(tester.widget<TextField>(field).controller!.text, 'مكتب أحمد');
+      await tester.enterText(field, 'لابتوب أحمد');
+      await tester.tap(find.byKey(const ValueKey('dev-name-save')));
+      await tester.pumpAndSettle();
+      final d = c.devices.find('555000111')!;
+      expect(d.favorite, isTrue);
+      expect(d.alias, 'لابتوب أحمد');
+      expect(c.sess, isNotNull, reason: 'the session goes on');
+      await openMenu(tester);
+      expect(find.text(t('m_device_name')), findsOneWidget);
+      expect(find.text(t('m_save_device')), findsNothing);
+    },
+  );
+
+  testWidgets(
     'settings: every control changes the stored value; defaults come back with one button',
     (tester) async {
       await boot(tester);
@@ -1612,6 +1823,62 @@ void main() {
       expect(settings.invertScroll, kDefaultInvertScroll);
       expect(settings.rememberPassword, kDefaultRememberPassword);
       expect(settings.customFps, kCustomQualityStart.fps);
+    },
+  );
+
+  testWidgets(
+    'touch timings (double-tap window, its distance, tap length) are settings: stored, clamped, reset, and used by the gestures',
+    (tester) async {
+      await boot(tester);
+      // defaults come from config/defaults.dart
+      expect(settings.doubleMs, kTouch.doubleMs);
+      expect(settings.doubleDist, kTouch.doubleDist);
+      expect(settings.tapMs, kTouch.tapMs);
+      expect(kTouch.doubleMs, greaterThan(320), reason: 'wider than the old 320 ms');
+      expect(kTouch.doubleDist, greaterThan(48), reason: 'wider than the old 48 px');
+      // the sliders are in Settings
+      await tester.tap(find.byKey(const ValueKey('b-settings')));
+      await tester.pumpAndSettle();
+      await reveal(tester, 's-tap-ms'); // (the list builds what is in view: go down in the order they are shown)
+      expect(find.byKey(const ValueKey('s-tap-ms')), findsOneWidget);
+      await reveal(tester, 's-double-ms');
+      expect(find.byKey(const ValueKey('s-double-ms')), findsOneWidget);
+      await tester.drag(find.byKey(const ValueKey('s-double-ms')), const Offset(120, 0));
+      await tester.pump();
+      expect(settings.doubleMs, isNot(kTouch.doubleMs), reason: 'the slider moved the stored value');
+      await reveal(tester, 's-double-dist');
+      expect(find.byKey(const ValueKey('s-double-dist')), findsOneWidget);
+      // out-of-range values are clamped, and the engine's config follows the settings
+      settings.update((x) {
+        x.doubleMs = 1;
+        x.doubleDist = 99999;
+        x.tapMs = 99999;
+      });
+      expect(settings.doubleMs, kMinDoubleMs);
+      expect(settings.doubleDist, kMaxDoubleDist);
+      expect(settings.tapMs, kMaxTapMs);
+      expect(settings.gestureConfig.doubleMs, kMinDoubleMs);
+      expect(settings.gestureConfig.doubleDist, kMaxDoubleDist);
+      expect(settings.gestureConfig.tapMs, kMaxTapMs);
+      await tester.pump();
+      expect(c.gestureConfig.doubleMs, kMinDoubleMs, reason: 'a running session uses them at once');
+      expect(c.gestureConfig.doubleDist, kMaxDoubleDist);
+      expect(c.gestureConfig.tapMs, kMaxTapMs);
+      // stored and read back
+      await tester.pump(const Duration(milliseconds: 50));
+      final again = AppSettings(await SharedPreferences.getInstance());
+      expect(again.doubleMs, kMinDoubleMs);
+      expect(again.doubleDist, kMaxDoubleDist);
+      expect(again.tapMs, kMaxTapMs);
+      // the reset button brings the defaults back
+      await reveal(tester, 's-reset');
+      await tester.tap(find.byKey(const ValueKey('s-reset')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(t('yes')));
+      await tester.pumpAndSettle();
+      expect(settings.doubleMs, kTouch.doubleMs);
+      expect(settings.doubleDist, kTouch.doubleDist);
+      expect(settings.tapMs, kTouch.tapMs);
     },
   );
 

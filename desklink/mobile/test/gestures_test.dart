@@ -140,6 +140,27 @@ void main() {
     expect(r.g.heldButtons, isEmpty);
   });
 
+  test('double tap + drag: the default window fits a real finger (a slower second tap, a little to the side)', () {
+    final r = Rig();
+    r.g.pointerDown(1, 200, 200, 0);
+    r.g.pointerUp(1, 200, 200, 60);
+    r.take();
+    // 400 ms after the first tap and 70 px away: slower and sloppier than the old 320 ms / 48 px, still one gesture
+    r.g.pointerDown(1, 270, 200, 460);
+    expect(shape(r.take()), 'move,down0', reason: 'the second touch presses the button, so dragging works');
+    expect(r.g.heldButtons, [0]);
+  });
+
+  test('the double-tap window comes from the config: a shorter one makes the same second touch a normal tap', () {
+    final r = Rig(config: GestureConfig.defaults()..doubleMs = 200..doubleDist = 30);
+    r.g.pointerDown(1, 200, 200, 0);
+    r.g.pointerUp(1, 200, 200, 60);
+    r.take();
+    r.g.pointerDown(1, 200, 200, 330);
+    expect(r.take(), isEmpty, reason: '270 ms after the first tap is outside a 200 ms window');
+    expect(r.g.heldButtons, isEmpty);
+  });
+
   test('a quick second tap is the second click of a double click; too late is a normal tap', () {
     final r = Rig();
     r.g.pointerDown(1, 200, 200, 0);

@@ -571,6 +571,7 @@ async function blankScenario() {
 
     const { p: p1, a } = await join(444444444, 'p'.repeat(32));
     check(L('phone in with control'), a.t === 'accept' && a.perms?.control === true, a);
+    check(L('the host says in `accept` that it knows restart / hide-screen (caps.rc), an optional extra field'), a.caps?.rc === true && a.caps?.rec === true, a.caps);
     p1.send({ t: 'ctrl', to: 111111111, op: 'blank', on: true });
     const on = await p1.take((m) => m.t === 'ctrl' && m.op === 'blank_ok');
     check(L('on: confirmed to the phone, the black windows are up'), on?.on === true && (await host.ev('__H.black')) === true, on);
@@ -818,6 +819,29 @@ async function connScenario() {
   } finally { await h3.close(); quiet.close(); }
 }
 
+/* ---------------------------------------------------------------- the phone's «special keys» panel: every button's messages reach the host's injector, in order */
+async function panelScenario() {
+  const L = (x) => `special keys panel: ${x}`;
+  const HOSTID = 111111111;
+  const fixture = JSON.parse(fs.readFileSync(path.resolve(here, '../../mobile/test/fixtures/panel_events.json'), 'utf8'));
+  const host = await openPage(`http://localhost:${PORT}/index.html`, { server: `ws://127.0.0.1:${RELAY}`, pw: 'TESTPW12', direct: false, h264: false, id: HOSTID, key: 'h'.repeat(32), name: 'HOSTPC', autostartDecided: true });
+  let p;
+  try {
+    check(L('host online'), await host.until('S.online'));
+    p = await phone(444444443, 'p'.repeat(31) + '3');
+    const a = await p.connect({ pw: 'TESTPW12' });
+    check(L('phone in with control'), a.t === 'accept' && a.perms?.control === true, a);
+    for (const b of fixture) {
+      await host.ev('__H.inputs.length = 0; 1');
+      for (const ev of b.events) p.send({ t: 'input', to: HOSTID, ...ev });
+      const ok = await host.until(`__H.inputs.length === ${b.events.length}`, 4000);
+      const got = await host.ev('JSON.stringify(__H.inputs)');
+      check(L(`${b.button}: the host injects exactly ${b.events.length} events, in the order the phone sent them`), ok && got === JSON.stringify(b.events), got);
+    }
+    check(L('no page errors'), host.logs.length === 0, host.logs);
+  } finally { await host.close(); try { p?.ws.close(); } catch { /* gone */ } }
+}
+
 /* ---------------------------------------------------------------- main */
 await new Promise((r) => server.listen(PORT, '127.0.0.1', r));
 const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zl-e2e-'));
@@ -837,6 +861,7 @@ try {
   else if (process.env.ONLY === 'blank') await blankScenario();
   else if (process.env.ONLY === 'rec') { await recScenario(); await recViewerScenario(); }
   else if (process.env.ONLY === 'conn') await connScenario();
+  else if (process.env.ONLY === 'panel') await panelScenario();
   else {
     if (process.env.ONLY !== 'jpeg') await scenario('toggles ON', true);
     await scenario('toggles OFF (default)', false);
@@ -850,6 +875,7 @@ try {
     await recScenario();
     await recViewerScenario();
     await connScenario();
+    await panelScenario();
   }
   results.edge = (await (await fetch(`http://127.0.0.1:${CDP}/json/version`)).json()).Browser;
   console.log(JSON.stringify(results, null, 1));

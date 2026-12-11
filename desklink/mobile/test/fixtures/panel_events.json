@@ -1,0 +1,578 @@
+[
+ {
+  "button": "ويندوز وحده (قائمة ابدأ)",
+  "events": [
+   {
+    "k": "kd",
+    "code": "MetaLeft"
+   },
+   {
+    "k": "ku",
+    "code": "MetaLeft"
+   }
+  ]
+ },
+ {
+  "button": "بديل وحده",
+  "events": [
+   {
+    "k": "kd",
+    "code": "AltLeft"
+   },
+   {
+    "k": "ku",
+    "code": "AltLeft"
+   }
+  ]
+ },
+ {
+  "button": "←",
+  "events": [
+   {
+    "k": "kd",
+    "code": "ArrowLeft"
+   },
+   {
+    "k": "ku",
+    "code": "ArrowLeft"
+   }
+  ]
+ },
+ {
+  "button": "↑",
+  "events": [
+   {
+    "k": "kd",
+    "code": "ArrowUp"
+   },
+   {
+    "k": "ku",
+    "code": "ArrowUp"
+   }
+  ]
+ },
+ {
+  "button": "↓",
+  "events": [
+   {
+    "k": "kd",
+    "code": "ArrowDown"
+   },
+   {
+    "k": "ku",
+    "code": "ArrowDown"
+   }
+  ]
+ },
+ {
+  "button": "→",
+  "events": [
+   {
+    "k": "kd",
+    "code": "ArrowRight"
+   },
+   {
+    "k": "ku",
+    "code": "ArrowRight"
+   }
+  ]
+ },
+ {
+  "button": "خروج",
+  "events": [
+   {
+    "k": "kd",
+    "code": "Escape"
+   },
+   {
+    "k": "ku",
+    "code": "Escape"
+   }
+  ]
+ },
+ {
+  "button": "تبويب ⇥",
+  "events": [
+   {
+    "k": "kd",
+    "code": "Tab"
+   },
+   {
+    "k": "ku",
+    "code": "Tab"
+   }
+  ]
+ },
+ {
+  "button": "إدخال ↵",
+  "events": [
+   {
+    "k": "kd",
+    "code": "Enter"
+   },
+   {
+    "k": "ku",
+    "code": "Enter"
+   }
+  ]
+ },
+ {
+  "button": "مسح ⌫",
+  "events": [
+   {
+    "k": "kd",
+    "code": "Backspace"
+   },
+   {
+    "k": "ku",
+    "code": "Backspace"
+   }
+  ]
+ },
+ {
+  "button": "حذف",
+  "events": [
+   {
+    "k": "kd",
+    "code": "Delete"
+   },
+   {
+    "k": "ku",
+    "code": "Delete"
+   }
+  ]
+ },
+ {
+  "button": "بداية",
+  "events": [
+   {
+    "k": "kd",
+    "code": "Home"
+   },
+   {
+    "k": "ku",
+    "code": "Home"
+   }
+  ]
+ },
+ {
+  "button": "نهاية",
+  "events": [
+   {
+    "k": "kd",
+    "code": "End"
+   },
+   {
+    "k": "ku",
+    "code": "End"
+   }
+  ]
+ },
+ {
+  "button": "صفحة ▲",
+  "events": [
+   {
+    "k": "kd",
+    "code": "PageUp"
+   },
+   {
+    "k": "ku",
+    "code": "PageUp"
+   }
+  ]
+ },
+ {
+  "button": "صفحة ▼",
+  "events": [
+   {
+    "k": "kd",
+    "code": "PageDown"
+   },
+   {
+    "k": "ku",
+    "code": "PageDown"
+   }
+  ]
+ },
+ {
+  "button": "إدراج",
+  "events": [
+   {
+    "k": "kd",
+    "code": "Insert"
+   },
+   {
+    "k": "ku",
+    "code": "Insert"
+   }
+  ]
+ },
+ {
+  "button": "طباعة الشاشة",
+  "events": [
+   {
+    "k": "kd",
+    "code": "PrintScreen"
+   },
+   {
+    "k": "ku",
+    "code": "PrintScreen"
+   }
+  ]
+ },
+ {
+  "button": "مسافة",
+  "events": [
+   {
+    "k": "kd",
+    "code": "Space"
+   },
+   {
+    "k": "ku",
+    "code": "Space"
+   }
+  ]
+ },
+ {
+  "button": "Caps Lock",
+  "events": [
+   {
+    "k": "kd",
+    "code": "CapsLock"
+   },
+   {
+    "k": "ku",
+    "code": "CapsLock"
+   }
+  ]
+ },
+ {
+  "button": "Num Lock",
+  "events": [
+   {
+    "k": "kd",
+    "code": "NumLock"
+   },
+   {
+    "k": "ku",
+    "code": "NumLock"
+   }
+  ]
+ },
+ {
+  "button": "قائمة السياق",
+  "events": [
+   {
+    "k": "kd",
+    "code": "ContextMenu"
+   },
+   {
+    "k": "ku",
+    "code": "ContextMenu"
+   }
+  ]
+ },
+ {
+  "button": "نسخ (على الجهاز)",
+  "events": [
+   {
+    "k": "kd",
+    "code": "ControlLeft"
+   },
+   {
+    "k": "kd",
+    "code": "KeyC"
+   },
+   {
+    "k": "ku",
+    "code": "KeyC"
+   },
+   {
+    "k": "ku",
+    "code": "ControlLeft"
+   }
+  ]
+ },
+ {
+  "button": "قص",
+  "events": [
+   {
+    "k": "kd",
+    "code": "ControlLeft"
+   },
+   {
+    "k": "kd",
+    "code": "KeyX"
+   },
+   {
+    "k": "ku",
+    "code": "KeyX"
+   },
+   {
+    "k": "ku",
+    "code": "ControlLeft"
+   }
+  ]
+ },
+ {
+  "button": "لصق (على الجهاز)",
+  "events": [
+   {
+    "k": "kd",
+    "code": "ControlLeft"
+   },
+   {
+    "k": "kd",
+    "code": "KeyV"
+   },
+   {
+    "k": "ku",
+    "code": "KeyV"
+   },
+   {
+    "k": "ku",
+    "code": "ControlLeft"
+   }
+  ]
+ },
+ {
+  "button": "تراجع",
+  "events": [
+   {
+    "k": "kd",
+    "code": "ControlLeft"
+   },
+   {
+    "k": "kd",
+    "code": "KeyZ"
+   },
+   {
+    "k": "ku",
+    "code": "KeyZ"
+   },
+   {
+    "k": "ku",
+    "code": "ControlLeft"
+   }
+  ]
+ },
+ {
+  "button": "إعادة",
+  "events": [
+   {
+    "k": "kd",
+    "code": "ControlLeft"
+   },
+   {
+    "k": "kd",
+    "code": "KeyY"
+   },
+   {
+    "k": "ku",
+    "code": "KeyY"
+   },
+   {
+    "k": "ku",
+    "code": "ControlLeft"
+   }
+  ]
+ },
+ {
+  "button": "تحديد الكل",
+  "events": [
+   {
+    "k": "kd",
+    "code": "ControlLeft"
+   },
+   {
+    "k": "kd",
+    "code": "KeyA"
+   },
+   {
+    "k": "ku",
+    "code": "KeyA"
+   },
+   {
+    "k": "ku",
+    "code": "ControlLeft"
+   }
+  ]
+ },
+ {
+  "button": "ف١",
+  "events": [
+   {
+    "k": "kd",
+    "code": "F1"
+   },
+   {
+    "k": "ku",
+    "code": "F1"
+   }
+  ]
+ },
+ {
+  "button": "ف٢",
+  "events": [
+   {
+    "k": "kd",
+    "code": "F2"
+   },
+   {
+    "k": "ku",
+    "code": "F2"
+   }
+  ]
+ },
+ {
+  "button": "ف٣",
+  "events": [
+   {
+    "k": "kd",
+    "code": "F3"
+   },
+   {
+    "k": "ku",
+    "code": "F3"
+   }
+  ]
+ },
+ {
+  "button": "ف٤",
+  "events": [
+   {
+    "k": "kd",
+    "code": "F4"
+   },
+   {
+    "k": "ku",
+    "code": "F4"
+   }
+  ]
+ },
+ {
+  "button": "ف٥",
+  "events": [
+   {
+    "k": "kd",
+    "code": "F5"
+   },
+   {
+    "k": "ku",
+    "code": "F5"
+   }
+  ]
+ },
+ {
+  "button": "ف٦",
+  "events": [
+   {
+    "k": "kd",
+    "code": "F6"
+   },
+   {
+    "k": "ku",
+    "code": "F6"
+   }
+  ]
+ },
+ {
+  "button": "ف٧",
+  "events": [
+   {
+    "k": "kd",
+    "code": "F7"
+   },
+   {
+    "k": "ku",
+    "code": "F7"
+   }
+  ]
+ },
+ {
+  "button": "ف٨",
+  "events": [
+   {
+    "k": "kd",
+    "code": "F8"
+   },
+   {
+    "k": "ku",
+    "code": "F8"
+   }
+  ]
+ },
+ {
+  "button": "ف٩",
+  "events": [
+   {
+    "k": "kd",
+    "code": "F9"
+   },
+   {
+    "k": "ku",
+    "code": "F9"
+   }
+  ]
+ },
+ {
+  "button": "ف١٠",
+  "events": [
+   {
+    "k": "kd",
+    "code": "F10"
+   },
+   {
+    "k": "ku",
+    "code": "F10"
+   }
+  ]
+ },
+ {
+  "button": "ف١١",
+  "events": [
+   {
+    "k": "kd",
+    "code": "F11"
+   },
+   {
+    "k": "ku",
+    "code": "F11"
+   }
+  ]
+ },
+ {
+  "button": "ف١٢",
+  "events": [
+   {
+    "k": "kd",
+    "code": "F12"
+   },
+   {
+    "k": "ku",
+    "code": "F12"
+   }
+  ]
+ },
+ {
+  "button": "Ctrl (sticky) + copy",
+  "events": [
+   {
+    "k": "kd",
+    "code": "ControlLeft"
+   },
+   {
+    "k": "kd",
+    "code": "KeyC"
+   },
+   {
+    "k": "ku",
+    "code": "KeyC"
+   },
+   {
+    "k": "ku",
+    "code": "ControlLeft"
+   }
+  ]
+ }
+]

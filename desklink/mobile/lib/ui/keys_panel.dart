@@ -22,6 +22,20 @@ const List<(String, String)> _main = [
   ('PageUp', 'k_pgup'),
   ('PageDown', 'k_pgdn'),
 ];
+// keys the panel was missing (the host knows all of them)
+const List<(String, String)> _extra = [
+  ('Insert', 'k_ins'),
+  ('PrintScreen', 'k_prtsc'),
+  ('Space', 'k_space'),
+  ('CapsLock', 'k_caps'),
+  ('NumLock', 'k_numlock'),
+  ('ContextMenu', 'k_menu'),
+];
+// a modifier pressed on its own
+const List<(String, String)> _alone = [
+  ('MetaLeft', 'k_alone_win'),
+  ('AltLeft', 'k_alone_alt'),
+];
 const List<(String, String)> _arrows = [
   ('ArrowLeft', '←'),
   ('ArrowUp', '↑'),
@@ -36,6 +50,13 @@ const List<(String, String)> _short = [
   ('KeyY', 'k_redo'),
   ('KeyA', 'k_all'),
 ];
+
+/// Every key code this panel can send (a test checks the Windows host knows each of them).
+Set<String> get kPanelKeyCodes => {
+  for (final (c, _) in [..._mods, ..._main, ..._arrows, ..._short, ..._extra, ..._alone]) c,
+  for (var i = 1; i <= 12; i++) 'F$i',
+  'ControlLeft', // the shortcuts above are sent with it
+};
 
 String _label(String l) => l.startsWith('k_') ? t(l) : l;
 
@@ -69,6 +90,12 @@ class KeysPanel extends StatelessWidget {
                       label: Text(_label(lab)),
                       selected: keys.mods.contains(code),
                       onSelected: (_) => keys.toggleMod(code),
+                    ),
+                  for (final (code, lab) in _alone)
+                    _KeyBtn(
+                      key: ValueKey('key-alone-$code'),
+                      label: _label(lab),
+                      onTap: () => keys.pressAlone(code),
                     ),
                 ],
               ),
@@ -110,6 +137,12 @@ class KeysPanel extends StatelessWidget {
                 children: [
                   for (final (code, lab) in _main)
                     _KeyBtn(label: _label(lab), onTap: () => keys.tap(code)),
+                  for (final (code, lab) in _extra)
+                    _KeyBtn(
+                      key: ValueKey('key-$code'),
+                      label: _label(lab),
+                      onTap: () => keys.tap(code),
+                    ),
                   for (final (code, lab) in _short)
                     _KeyBtn(
                       key: ValueKey('key-$code'),

@@ -15,15 +15,21 @@ class DeviceEntry {
     required this.name,
     required this.favorite,
     required this.lastAt,
+    this.alias = '',
   });
   final String id; // 9 digits
-  String name; // as the other PC called itself, may be empty
+  String name; // as the other PC called itself, may be empty (rewritten by every session)
+  String alias; // the person's OWN name for it: never written over by a session; empty = none
   bool favorite;
   int lastAt; // milliseconds since epoch of the last session
+
+  /// What the lists show: the person's own name, else the name the PC gave itself (may be empty).
+  String get title => alias.isNotEmpty ? alias : name;
 
   Map<String, Object?> toJson() => {
     'id': id,
     'name': name,
+    'alias': alias,
     'fav': favorite,
     'at': lastAt,
   };
@@ -54,10 +60,14 @@ class DeviceBook extends ChangeNotifier {
         var name = e['name'] is String ? e['name'] as String : '';
         if (name.length > kDeviceNameMax)
           { name = name.substring(0, kDeviceNameMax); }
+        var alias = e['alias'] is String ? (e['alias'] as String).trim() : '';
+        if (alias.length > kDeviceNameMax)
+          { alias = alias.substring(0, kDeviceNameMax); }
         _all.add(
           DeviceEntry(
             id: id,
             name: name,
+            alias: alias,
             favorite: e['fav'] == true,
             lastAt: e['at'] is num ? (e['at'] as num).toInt() : 0,
           ),
@@ -110,6 +120,31 @@ class DeviceBook extends ChangeNotifier {
     } else {
       if (n.isNotEmpty) e.name = n;
       e.lastAt = _now().millisecondsSinceEpoch;
+    }
+    _trim();
+    _save();
+  }
+
+  /// The person's own name for [id] (trimmed, limited). Empty = back to the name the PC gave itself.
+  /// An unknown device is not invented here (a device enters the list by a session).
+  void setAlias(String id, String alias) {
+    final e = find(id);
+    if (e == null) return;
+    var a = alias.trim();
+    if (a.length > kDeviceNameMax) a = a.substring(0, kDeviceNameMax);
+    e.alias = a;
+    _save();
+  }
+
+  /// «Save the device»: a favourite (kept until removed), with the person's own name when one is given.
+  void save(String id, {String? alias}) {
+    final e = find(id);
+    if (e == null) return;
+    e.favorite = true;
+    if (alias != null) {
+      var a = alias.trim();
+      if (a.length > kDeviceNameMax) a = a.substring(0, kDeviceNameMax);
+      e.alias = a;
     }
     _trim();
     _save();

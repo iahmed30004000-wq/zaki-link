@@ -194,4 +194,41 @@ void main() {
     expect(s.pointerSize, kDefaultPointerSize);
     expect(kDefaultPointerSize, inInclusiveRange(kMinPointerSize, kMaxPointerSize));
   });
+
+  test('own name (alias): the PC reporting its name never overwrites it; empty returns to the PC\'s name; limited; old lists still load; save() makes a favourite', () async {
+    final b = book();
+    b.touch('111111111', 'DESKTOP-ABC');
+    expect(b.find('111111111')!.title, 'DESKTOP-ABC', reason: 'no own name yet: the name the PC gave itself');
+    b.setAlias('111111111', '  مكتب الإدارة  ');
+    expect(b.find('111111111')!.alias, 'مكتب الإدارة', reason: 'trimmed');
+    expect(b.find('111111111')!.title, 'مكتب الإدارة');
+    b.touch('111111111', 'DESKTOP-NEW'); // the next session: the PC says its (new) name
+    expect(b.find('111111111')!.name, 'DESKTOP-NEW');
+    expect(b.find('111111111')!.title, 'مكتب الإدارة', reason: 'the own name is never written over');
+    // it is kept on the phone
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(DeviceBook(prefs).find('111111111')!.alias, 'مكتب الإدارة');
+    // empty = back to the PC's own name
+    b.setAlias('111111111', '   ');
+    expect(b.find('111111111')!.title, 'DESKTOP-NEW');
+    // limited, and an unknown device is not invented
+    b.setAlias('111111111', 'x' * (kDeviceNameMax + 40));
+    expect(b.find('111111111')!.alias.length, kDeviceNameMax);
+    b.setAlias('999999999', 'ghost');
+    expect(b.find('999999999'), isNull);
+    // save(): favourite + own name in one step
+    b.touch('222222222', '');
+    b.save('222222222', alias: 'لابتوب أحمد');
+    expect(b.find('222222222')!.favorite, isTrue);
+    expect(b.find('222222222')!.title, 'لابتوب أحمد');
+    b.save('222222222');
+    expect(b.find('222222222')!.title, 'لابتوب أحمد', reason: 'saving again without a name keeps the name');
+    // a list stored by the previous version (no alias field) loads
+    SharedPreferences.setMockInitialValues({
+      'devices': '[{"id":"333333333","name":"old","fav":true,"at":5}]',
+    });
+    final old = DeviceBook(await SharedPreferences.getInstance());
+    expect(old.find('333333333')!.alias, '');
+    expect(old.find('333333333')!.title, 'old');
+  });
 }
