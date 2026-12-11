@@ -1325,6 +1325,34 @@ void main() {
     expect(sent.single['force'], isTrue);
   });
 
+  testWidgets('an old PC (no caps in accept, never answers): a few seconds after «restart the app» the phone says it is an old version instead of staying silent', (tester) async {
+    await boot(tester);
+    await enterSession(tester);
+    expect(c.requestAppRestart(), isTrue);
+    await tester.pump(const Duration(seconds: 2));
+    expect(find.text(t('peer_old')), findsNothing, reason: 'not yet: it may still answer');
+    await tester.pump(const Duration(seconds: 6));
+    expect(find.text(t('peer_old')), findsOneWidget, reason: 'no answer from a host without caps: it is an old version');
+  });
+
+  testWidgets('a PC without caps that DOES answer (it has the feature, only no caps field): nothing wrong is said', (tester) async {
+    await boot(tester);
+    await enterSession(tester);
+    expect(c.requestBlank(true), isTrue);
+    socket.fromPc({'t': 'ctrl', 'op': 'blank_denied', 'reason': 'disabled'});
+    await tester.pump(const Duration(seconds: 8));
+    expect(find.text(t('peer_old')), findsNothing);
+  });
+
+  testWidgets('a PC that says it knows the remote ops (caps.rc) is trusted: no waiting, no «old version» message', (tester) async {
+    await boot(tester);
+    pc.caps = {'rc': true};
+    await enterSession(tester);
+    expect(c.requestAppRestart(), isTrue);
+    await tester.pump(const Duration(seconds: 8));
+    expect(find.text(t('peer_old')), findsNothing);
+  });
+
   testWidgets('«the session is being recorded»: a red banner with a timer shows while the PC says so, cannot be closed, and goes only when the PC says off', (tester) async {
     await boot(tester);
     await enterSession(tester);
