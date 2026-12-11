@@ -9,6 +9,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import net from 'node:net';
+import { createRequire } from 'node:module';
 import { server } from './serve.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -771,6 +773,52 @@ async function recViewerScenario() {
 }
 
 
+/* ---------------------------------------------------------------- the connection to the relay: time-out, progressive retry, refusal, reason on screen */
+async function connScenario() {
+  const L = (x) => `connection: ${x}`;
+  const { WebSocketServer } = createRequire(import.meta.url)(path.resolve(here, '../../server/node_modules/ws'));
+  const BH = RELAY + 10, FAKE = RELAY + 11, SILENT = RELAY + 12;
+  const text = (h) => h.ev('document.querySelector("#conn-text").textContent');
+  const state = (h) => h.ev('document.querySelector("#conn").dataset.state');
+  const I = async (h, k) => h.ev(`window.I18N.ar[${JSON.stringify(k)}]`);
+
+  // 1. a port that accepts the TCP connection and never speaks (a firewall that swallows the handshake): used to stay on "connecting" for ever
+  const hole = net.createServer((sock) => { sock.on('error', () => {}); });
+  await new Promise((r) => hole.listen(BH, '127.0.0.1', r));
+  const h1 = await openPage(`http://localhost:${PORT}/index.html`, { server: `ws://127.0.0.1:${BH}`, pw: 'TESTPW12', direct: false, h264: false, id: 222222222, key: 'c'.repeat(32), name: 'CONNPC', autostartDecided: true });
+  try {
+    check(L('page up, connecting'), await h1.until('document.querySelector("#conn-text")?.textContent.length > 0', 8000));
+    await h1.ev('ZLLink.CONNECT_TIMEOUT_MS = 1500; connectWs(); 1');
+    check(L('black hole: the attempt is given up (off, not "connecting" for ever)'), await h1.until('document.querySelector("#conn").dataset.state === "off"', 6000), await state(h1));
+    const why = await I(h1, 'why_timeout');
+    check(L('black hole: the screen says why'), !!why && (await text(h1)).includes(why), await text(h1));
+    check(L('black hole: it tries again by itself, more than once'), await h1.until('S.attempt >= 3', 15000), await h1.ev('S.attempt'));
+    check(L('black hole: no page errors'), h1.logs.length === 0, h1.logs);
+  } finally { await h1.close(); hole.close(); }
+
+  // 2. the relay refuses the registration (bad_register): one fresh identity, then it stops changing it and says so
+  const seen = [];
+  const fake = new WebSocketServer({ port: FAKE, host: '127.0.0.1' });
+  fake.on('connection', (ws) => ws.on('message', (d) => { try { const m = JSON.parse(String(d)); if (m.t === 'register') { seen.push(m.id); ws.send(JSON.stringify({ t: 'error', code: 'bad_register' })); } } catch { /* ignore */ } }));
+  const h2 = await openPage(`http://localhost:${PORT}/index.html`, { server: `ws://127.0.0.1:${FAKE}`, pw: 'TESTPW12', direct: false, h264: false, id: 333333333, key: 'd'.repeat(32), name: 'CONNPC2', autostartDecided: true });
+  try {
+    check(L('refused: the screen says the relay refused this device'), await h2.until('document.querySelector("#conn").dataset.state === "off" && document.querySelector("#conn-text").textContent.includes(window.I18N.ar.why_bad_register)', 8000), await text(h2));
+    await sleep(4500);
+    check(L('refused: one new identity was tried, then the same one (no loop of new numbers)'), new Set(seen).size === 2 && seen.length >= 2, seen);
+    check(L('refused: the new identity was stored'), (await h2.ev('S.id === ' + JSON.stringify(seen[1]))) === true, seen);
+    check(L('refused: no page errors'), h2.logs.length === 0, h2.logs);
+  } finally { await h2.close(); fake.close(); }
+
+  // 3. the relay accepts the socket but never answers `register`
+  const quiet = new WebSocketServer({ port: SILENT, host: '127.0.0.1' });
+  const h3 = await openPage(`http://localhost:${PORT}/index.html`, { server: `ws://127.0.0.1:${SILENT}`, pw: 'TESTPW12', direct: false, h264: false, id: 444444441, key: 'e'.repeat(32), name: 'CONNPC3', autostartDecided: true });
+  try {
+    await h3.until('document.querySelector("#conn-text")?.textContent.length > 0', 8000);
+    await h3.ev('ZLLink.CONNECT_TIMEOUT_MS = 1500; connectWs(); 1');
+    check(L('silent relay: given up with the time-out reason'), await h3.until('document.querySelector("#conn").dataset.state === "off" && document.querySelector("#conn-text").textContent.includes(window.I18N.ar.why_timeout)', 6000), await text(h3));
+  } finally { await h3.close(); quiet.close(); }
+}
+
 /* ---------------------------------------------------------------- the phone's «special keys» panel: every button's messages reach the host's injector, in order */
 async function panelScenario() {
   const L = (x) => `special keys panel: ${x}`;
@@ -812,6 +860,7 @@ try {
   else if (process.env.ONLY === 'return') await returnScenario();
   else if (process.env.ONLY === 'blank') await blankScenario();
   else if (process.env.ONLY === 'rec') { await recScenario(); await recViewerScenario(); }
+  else if (process.env.ONLY === 'conn') await connScenario();
   else if (process.env.ONLY === 'panel') await panelScenario();
   else {
     if (process.env.ONLY !== 'jpeg') await scenario('toggles ON', true);
@@ -825,6 +874,7 @@ try {
     await blankScenario();
     await recScenario();
     await recViewerScenario();
+    await connScenario();
     await panelScenario();
   }
   results.edge = (await (await fetch(`http://127.0.0.1:${CDP}/json/version`)).json()).Browser;
