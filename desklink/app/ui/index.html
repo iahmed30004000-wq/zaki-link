@@ -13,6 +13,7 @@
   <script src="secure-gate.js" defer></script>
   <script src="lock-gate.js" defer></script>
   <script src="link-gate.js" defer></script>
+  <script src="mv-gate.js" defer></script>
   <script src="return-gate.js" defer></script>
   <script src="blank-gate.js" defer></script>
   <script src="rec-gate.js" defer></script>
@@ -285,6 +286,16 @@
         <label class="inline"><span data-i18n="set_rec_cap"></span>
           <input type="number" id="set-rec-cap" min="100" max="102400" step="100" inputmode="numeric"></label>
         <button type="button" class="btn small" id="set-rec-open" data-i18n="set_rec_open"></button>
+      </div>
+      <label class="check"><input type="checkbox" id="set-mv"><span data-i18n="set_mv"></span></label>
+      <p class="hint" data-i18n="set_mv_hint"></p>
+      <div class="rec-opts">
+        <label class="inline"><span data-i18n="set_mvmax"></span>
+          <input type="number" id="set-mvmax" min="2" max="8" step="1" inputmode="numeric"></label>
+        <label class="inline"><span data-i18n="set_mvmode"></span>
+          <select id="set-mvmode"><option value="ask" data-i18n="set_mvmode_ask"></option><option value="host" data-i18n="set_mvmode_host"></option></select></label>
+        <label class="check"><input type="checkbox" id="set-mvptr"><span data-i18n="set_mvptr"></span></label>
+        <label class="check"><input type="checkbox" id="set-mvlbl"><span data-i18n="set_mvlbl"></span></label>
       </div>
       <label class="check"><input type="checkbox" id="set-remoterestart"><span data-i18n="set_remoterestart"></span></label>
       <p class="hint" data-i18n="set_remoterestart_hint"></p>
