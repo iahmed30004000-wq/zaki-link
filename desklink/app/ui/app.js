@@ -76,7 +76,6 @@ const QUALITY = {
 const MAX_FILE = 4 * 1024 * 1024 * 1024;
 const CHUNK = 64 * 1024;
 const SET_MAX_ENTRIES = 2000;          // files + folders in one copied-files set (Rust enforces the same cap)
-const MAX_VIEWERS = 8;                 // viewers one host serves at once
 const MAX_VIEW_SESSIONS = 6;           // hosts one viewer keeps open at once
 const BACKGROUND_FPS = 2;              // a tab you are not looking at only needs a trickle
 const CONTROL_IDLE_MS = 1200;          // a viewer keeps the real mouse until it has been idle this long
@@ -94,6 +93,9 @@ const S = {
   blankAllowed: store.get('blankout', true),   // may a viewer with control hide this PC's screen from the room (blank-gate.js): ON by default, the owner can switch it off
   // session recording (rec-gate.js, recorder.rs): OFF by default, every value comes from Settings
   recEnabled: store.get('rec', false), recFps: store.get('recfps', ZLRec.DEFAULTS.fps), recSegMin: store.get('recseg', ZLRec.DEFAULTS.segmentMin), recCapMb: store.get('reccap', ZLRec.DEFAULTS.capMb),
+  // more than one mouse (mv-gate.js): OFF by default, every value comes from Settings
+  mvEnabled: store.get('mv', ZLMv.DEFAULTS.enabled) === true, mvMax: ZLMv.limits.max(store.get('mvmax', ZLMv.DEFAULTS.max)), mvPointers: store.get('mvptr', ZLMv.DEFAULTS.pointers) !== false,
+  mvMode: ZLMv.normMode(store.get('mvmode', ZLMv.DEFAULTS.mode)), mvLabels: store.get('mvlbl', ZLMv.DEFAULTS.labels) !== false, mvAsks: new Set(), mvHostHeld: false,
   recOn: false, recSince: 0, recKey: '', recWhy: '', recFailed: false, recErr: '', recLastAt: 0, recPend: null, recTimer: null,
   blankers: new Set(), blankAt: 0,   // the viewers whose black-out is on right now
   returns: new Map(), restartAt: 0,   // viewer id -> { viewer, token, control, files, until } (see ZLReturn)
@@ -162,8 +164,8 @@ function sendBin(kind, payload, peer) {
  * caps ride as extra fields in accept/hello/caps messages; a 0.4.0 peer ignores them, which is
  * exactly "no h264, no direct". */
 const rtcSupported = () => typeof window.ZLDirect === 'function' && window.ZLDirect.supported();
-const myCaps = () => ({ v: 2, h264: S.vdecOk, rtc: rtcSupported() && S.direct, echo: true, fa: true, ci: !!window.ZLBulk, aq: S.autoQuality && !!window.ZLAdapt, rec: true, rc: true });   // rc: this version answers restart / restart_app / blank (an old one ignores them in silence)
-const normCaps = (c) => ({ h264: !!c && c.h264 === true, rtc: !!c && c.rtc === true, echo: !!c && c.echo === true, fa: !!c && c.fa === true, ci: !!c && c.ci === true, aq: !!c && c.aq === true, rec: !!c && c.rec === true, rc: !!c && c.rc === true });
+const myCaps = (role = 'host') => ({ v: 2, h264: S.vdecOk, rtc: rtcSupported() && S.direct, echo: true, fa: true, ci: !!window.ZLBulk, aq: S.autoQuality && !!window.ZLAdapt, rec: true, rc: true, ...(role === 'viewer' || S.mvEnabled ? { mv: 1 } : {}) });   // mv: this end understands «take control» / the control state (sent by a host only while the switch is on); rc: this version answers restart / restart_app / blank (an old one ignores them in silence)
+const normCaps = (c) => ({ h264: !!c && c.h264 === true, rtc: !!c && c.rtc === true, echo: !!c && c.echo === true, fa: !!c && c.fa === true, ci: !!c && c.ci === true, aq: !!c && c.aq === true, rec: !!c && c.rec === true, rc: !!c && c.rc === true, mv: !!c && c.mv === 1 });
 // s.caps stays null ("pending") until the peer's hello/accept/caps says what it can do
 function setCaps(s, c) {
   clearTimeout(s.capsTimer); s.capsTimer = null; s.caps = normCaps(c);
@@ -287,6 +289,7 @@ function onPeerState(m) {
     failLiveTransfers(s.id);
     s.voice?.stop();   // a peer that reconnects starts with voice off: never leave our mic open towards nobody
     if (S.controller === s.id) { S.controller = null; invoke('release_all_input').catch(() => {}); }
+    if (s.role === 'host') mvSync();
   }
   renderLink(); renderHostPeers();
   if (!down) {
@@ -496,7 +499,7 @@ function onAccepted(m) {
       .then((pwe) => saveContact(m.from, nm, pwe));
   } else if (saved && pend.pwUsed) saveContact(m.from, saved.name || name, saved.pwe); // refresh order/name only
   if (pend.usedPw) rememberPassword(m.from, pend.usedPw);
-  send({ t: 'hello', to: m.from, name: S.deviceName, caps: myCaps() });
+  send({ t: 'hello', to: m.from, name: S.deviceName, caps: myCaps('viewer') });
   // a quiet (automatic) reconnect never pulls the person away from the device they are working on
   if (pend.quiet && activeViewer() && S.view === 'session') { renderSessions(); renderActive(); applyCfgAll(); }
   else { S.active = s.id; showView('session'); }
@@ -540,7 +543,7 @@ function onIncoming(from) {
 }
 // busy only with the same device the other way round (or one we are dialling right now), or when full
 const cannotShareWith = (from) => S.pending?.to === from || S.sessions.get(from)?.role === 'viewer'
-  || (hostSessions().length >= MAX_VIEWERS && S.sessions.get(from)?.role !== 'host');
+  || (!ZLMv.canAdmit({ enabled: S.mvEnabled, max: S.mvMax, current: hostSessions().length }) && S.sessions.get(from)?.role !== 'host');
 function dropHostPending(from, notify) {
   const p = S.hostPending.get(from);
   if (!p) return;
@@ -1039,7 +1042,7 @@ function arbitrate(s) {
   return true;
 }
 function onRemoteInput(m, s) {
-  if (!s.perms.control) return;
+  if (!s.perms.control && !(S.mvEnabled && m.k === 'mm')) return;   // a watcher's pointer is still shown (several viewers on)
   let ev;
   switch (m.k) {
     case 'mm': ev = { k: 'mm', x: num(m.x, 0, 1), y: num(m.y, 0, 1) }; break;
@@ -1050,7 +1053,10 @@ function onRemoteInput(m, s) {
     default: return;
   }
   if (ev.k === 'mm') { s.cursor = { x: ev.x, y: ev.y }; scheduleCursors(); }
-  if (!arbitrate(s)) return;
+  if (S.mvEnabled) {   // several viewers: the real mouse belongs to the one who was given it (never to whoever moves)
+    if (ZLMv.inputDecision({ enabled: true, holder: S.controller, id: s.id, control: s.perms.control }) !== 'ok') return;
+    S.controllerAt = Date.now(); S.lastDriver = s.id;
+  } else if (!arbitrate(s)) return;
   // the ONE gate lives in Rust (route.rs): while the lock screen / UAC is up it forwards this event to the
   // helper only if the driving viewer holds the secure grant, and drops it otherwise
   invoke('inject_input', { ev, secureOk: SecureGate.canDriveSecure(s.perms) }).catch(() => {});
@@ -1074,6 +1080,8 @@ function onCtrl(m, s) {
     if (s.flow?.flight.length && Date.now() - s.flow.flight[0].t > 2000) { s.flow.flush(); s.unackedSince = 0; }
     invoke('request_frame');
   }
+  else if (m.op === 'ctl_take') mvTake(s);
+  else if (m.op === 'ctl_release') mvRelease(s);
   else if (m.op === 'release') { if (S.controller === null || S.controller === s.id) invoke('release_all_input'); }
   else if (m.op === 'lock') {
     // A viewer that is ending its session asks for a Windows lock. Only when the person at THIS PC allowed it (Settings,
@@ -1283,15 +1291,84 @@ function onHello(m) {
   if (s?.role !== 'host') return;
   s.name = String(m.name ?? '').slice(0, 60);
   setCaps(s, m.caps);
-  renderHostPeers(); renderSessionBar(); broadcastRoster();
+  renderHostPeers(); renderSessionBar(); broadcastRoster(); mvSync();
   applyHostCfg();
   // the newcomer was left out of the H.264 stream until now: it needs an IDR to start
   if (S.codecApplied === 1 && s.caps.h264) { s.needKey = true; invoke('request_frame').catch(() => {}); }
 }
+/* ---- more than one mouse (mv-gate.js): who holds the real mouse, and the messages about it ----
+ * Everything here does nothing while the switch is off. Viewers that do not know the new messages (caps.mv missing) are never sent
+ * any; they keep working, and the host gives them the control from the peers list. */
+function mvState(s) { return { t: 'ctrl', op: 'ctl_state', holder: S.controller, host: S.mvHostHeld && S.controller === null, mode: S.mvMode, control: !!s.perms.control, ...(S.mvAsks.has(s.id) ? { asked: true } : {}) }; }
+function broadcastCtlState() {
+  if (!S.mvEnabled) return;
+  for (const s of hostSessions()) if (s.caps?.mv && !s.peerDown) sendTo(s, mvState(s));
+}
+function mvSync() {   // after anybody joined / left / went away: the control must still belong to someone who is here
+  if (!S.mvEnabled) return;
+  const ss = hostSessions();
+  if (S.controller !== null && !ss.some((x) => x.id === S.controller)) S.controller = null;
+  for (const id of [...S.mvAsks]) if (!ss.some((x) => x.id === id)) S.mvAsks.delete(id);
+  if (!ss.length) S.mvHostHeld = false;
+  if (S.controller === null && !S.mvHostHeld) {
+    const one = ss.length === 1 ? ss[0] : null;
+    if (one && ZLMv.autoHolder({ enabled: true, holder: null, count: 1, id: one.id, control: one.perms.control }) === one.id) { S.controller = one.id; S.controllerAt = Date.now(); }
+  }
+  renderHostPeers(); scheduleCursors(); broadcastCtlState();
+}
+function mvSetHolder(id) {
+  if (S.controller === id) return;
+  S.controller = id; S.controllerAt = Date.now(); S.mvHostHeld = id === null; S.mvAsks.delete(id);
+  invoke('release_all_input').catch(() => {});   // never leave the previous holder's keys held
+  audit('control handed over: ' + (id === null ? 'this PC' : maskId(id)));
+  renderHostPeers(); scheduleCursors(); broadcastCtlState();
+}
+function mvTake(s) {
+  const d = ZLMv.takeDecision({ enabled: S.mvEnabled, mode: S.mvMode, control: s.perms.control, holder: S.controller, id: s.id });
+  if (d.act === 'grant') mvSetHolder(s.id);
+  else if (d.act === 'ask') { S.mvAsks.add(s.id); renderHostPeers(); broadcastCtlState(); toast(t('mv_asked', { name: peerLabel(s) })); }
+  else if (d.act === 'same') sendTo(s, mvState(s));
+  else sendTo(s, { t: 'ctrl', op: 'ctl_denied', reason: d.reason });
+}
+function mvRelease(s) {
+  if (!S.mvEnabled || !ZLMv.mayRelease({ holder: S.controller, id: s.id })) return;
+  mvSetHolder(null);
+}
+const mvAsked = () => [...S.mvAsks];
+function mvGive(id) { const s = S.sessions.get(id); if (S.mvEnabled && s?.role === 'host' && s.perms.control) mvSetHolder(id); }
+function mvHostTake() { if (!S.mvEnabled) return; S.mvHostHeld = true; S.mvAsks.clear(); S.controller === null ? (renderHostPeers(), broadcastCtlState()) : mvSetHolder(null); }
+function mvSetControl(id, on) {
+  const s = S.sessions.get(id);
+  if (!S.mvEnabled || s?.role !== 'host') return;
+  s.perms.control = !!on;
+  if (!on && S.controller === id) { mvSetHolder(null); return; }
+  renderHostPeers(); if (s.caps?.mv) sendTo(s, mvState(s));
+}
+// the switch / mode / labels were changed in Settings: everybody learns the new state; turning it off puts everything back as it was
+function mvApply(was) {
+  if (S.mvEnabled) { mvSync(); broadcastRoster(); }
+  else {
+    if (was) {
+      for (const s of hostSessions()) if (s.caps?.mv && !s.peerDown) sendTo(s, { t: 'ctrl', op: 'ctl_state', off: true });
+      S.controller = null; S.mvHostHeld = false; S.mvAsks.clear(); invoke('release_all_input').catch(() => {}); overlaySync([]);
+      broadcastRoster();
+    }
+    renderHostPeers();
+  }
+}
+// the pointers of the viewers on THIS PC's own screen: a transparent click-through window (Windows only; a no-op elsewhere)
+let overlayKey = '';
+function overlaySync(shared) {
+  const list = S.mvEnabled && S.mvPointers ? shared.filter((x) => x.cursor && !x.peerDown).map((x) => ({ id: x.id, x: x.cursor.x, y: x.cursor.y, color: x.color, name: S.mvLabels ? x.name || peerLabel(x) : '' })) : [];
+  const key = JSON.stringify(list);
+  if (key === overlayKey) return;
+  overlayKey = key;
+  invoke('overlay_pointers', { list }).catch(() => {});
+}
 function broadcastRoster() {
   const shared = hostSessions();
   const list = shared.map((s) => ({ id: s.id, name: s.name, color: s.color }));
-  for (const s of shared) send({ t: 'roster', to: s.id, list });
+  for (const s of shared) send({ t: 'roster', to: s.id, list, ...ZLMv.extras({ enabled: S.mvEnabled, labels: S.mvLabels }) });
 }
 function onRoster(m) {
   const s = S.sessions.get(m.from);
@@ -1301,20 +1378,22 @@ function onRoster(m) {
 }
 let cursorTimer = null;
 function scheduleCursors() {
-  if (cursorTimer || hostSessions().length < 2) return;
+  if (cursorTimer || hostSessions().length < (S.mvEnabled ? 1 : 2)) return;
   cursorTimer = setTimeout(() => { cursorTimer = null; broadcastCursors(); }, 80);
 }
 function broadcastCursors() {
   const shared = hostSessions();
+  if (S.mvEnabled) overlaySync(shared);
   if (shared.length < 2) return;
+  if (S.mvEnabled && !S.mvPointers) return;   // «show others' pointers» is off: nobody gets a pointer message
   const withCursor = shared.filter((x) => x.cursor && !x.peerDown);
   for (const s of shared) {
     const others = withCursor.filter((o) => o.id !== s.id).map((o) => ({ id: o.id, x: o.cursor.x, y: o.cursor.y }));
-    sendTo(s, { t: 'cursors', ctl: S.controller, list: others });
+    sendTo(s, { t: 'cursors', ctl: S.controller, list: others, ...ZLMv.extras({ enabled: S.mvEnabled, labels: S.mvLabels }) });
   }
 }
 setInterval(() => { // the driver went idle: free the mouse
-  if (isHosting() && S.controller !== null && Date.now() - S.controllerAt > CONTROL_IDLE_MS * 2) {
+  if (isHosting() && !S.mvEnabled && S.controller !== null && Date.now() - S.controllerAt > CONTROL_IDLE_MS * 2) {
     S.controller = null; renderHostPeers(); scheduleCursors();
   }
 }, 700);
@@ -1418,7 +1497,7 @@ function onCaps(m) {
 }
 window.addEventListener('online', () => { for (const s of S.sessions.values()) s.rtc?.retryNow(); });   // a different network may allow what the last one did not
 function broadcastCaps() {
-  for (const s of S.sessions.values()) send({ t: 'caps', to: s.id, caps: myCaps() });
+  for (const s of S.sessions.values()) send({ t: 'caps', to: s.id, caps: myCaps(s.role === 'host' ? 'host' : 'viewer') });
 }
 // JSON that came over the direct channel. `from` is OUR knowledge of who is on the other end, never a claim of the sender.
 function onPeerCtl(s, m) {
@@ -1540,7 +1619,7 @@ function endSession(id, msg, { notify = true, error = false } = {}) {
       const other = viewerSessions().at(-1)?.id ?? null;
       S.active = isHosting() && (wasHost || other === null) ? HOST_TAB : other;
     }
-    if (isHosting()) { broadcastRoster(); scheduleCursors(); applyHostCfg(); }
+    if (isHosting()) { broadcastRoster(); scheduleCursors(); applyHostCfg(); mvSync(); }
     renderSessions(); renderActive();
     if (viewerSessions().length) applyCfgAll();
   }
@@ -1762,6 +1841,18 @@ function renderSessionBar() {
   $('#host-msg').textContent = t('host_msg_multi');
   $('#host-title').textContent = t('viewers_now');
 }
+// «give the control» / «take it back» / «watch only ⇄ control» per person (only while several viewers is on)
+function mvButtons(s, chip) {
+  if (!S.mvEnabled) return [];
+  const btn = (text, fn) => { const b = document.createElement('button'); b.type = 'button'; b.className = 'btn small'; b.textContent = text; b.onclick = fn; return b; };
+  const out = [];
+  if (S.mvAsks.has(s.id)) { chip.textContent = t('mv_asks'); chip.classList.add('on'); }
+  if (s.caps && !s.caps.mv) chip.textContent += ` · ${t('mv_no_handover')}`;
+  if (S.controller === s.id) out.push(btn(t('mv_take_back'), () => mvHostTake()));
+  else if (s.perms.control) out.push(btn(t('mv_give'), () => mvGive(s.id)));
+  out.push(btn(s.perms.control ? t('mv_make_watch') : t('mv_make_control'), () => mvSetControl(s.id, !s.perms.control)));
+  return out;
+}
 function renderHostPeers() {
   const ul = $('#host-peers');
   ul.replaceChildren(...hostSessions().map((s) => {
@@ -1777,7 +1868,8 @@ function renderHostPeers() {
     kick.type = 'button'; kick.className = 'btn danger small'; kick.textContent = t('kick');
     kick.onclick = () => endSession(s.id, t('ended'));
     const vb = hostVoiceBtn(s);
-    li.append(dot, nm, chip, ...(vb ? [vb] : []), kick);
+    const mvb = mvButtons(s, chip);
+    li.append(dot, nm, chip, ...mvb, ...(vb ? [vb] : []), kick);
     return li;
   }));
 }
@@ -2576,6 +2668,7 @@ $('#btn-settings').addEventListener('click', async () => {
   $('#set-remotelock').checked = S.remoteLock === true;
   $('#set-blankout').checked = S.blankAllowed;
   $('#set-rec').checked = S.recEnabled;
+  $('#set-mv').checked = S.mvEnabled; $('#set-mvmax').value = String(S.mvMax); $('#set-mvptr').checked = S.mvPointers; $('#set-mvmode').value = S.mvMode; $('#set-mvlbl').checked = S.mvLabels;
   { const c = recCfg(); $('#set-rec-fps').value = String(c.fps); $('#set-rec-seg').value = String(c.seg); $('#set-rec-cap').value = String(c.cap); }
   $('#set-remoterestart').checked = S.remoteRestart; $('#set-remoteapprestart').checked = S.remoteAppRestart;
   $('#set-autosecure').checked = S.autoSecure; $('#set-watchdog').checked = S.watchdog;
@@ -2618,6 +2711,17 @@ $('#dlg-settings').addEventListener('close', () => {
     if (was !== S.recEnabled) audit('recording setting ' + (S.recEnabled ? 'on' : 'off'));
     S.recFailed = false;   // saving the settings is a fresh start after a disk error
     recSync();
+  }
+  {
+    const was = S.mvEnabled;
+    S.mvEnabled = $('#set-mv').checked; store.set('mv', S.mvEnabled);
+    S.mvMax = ZLMv.limits.max($('#set-mvmax').value); store.set('mvmax', S.mvMax);
+    S.mvPointers = $('#set-mvptr').checked; store.set('mvptr', S.mvPointers);
+    S.mvMode = ZLMv.normMode($('#set-mvmode').value); store.set('mvmode', S.mvMode);
+    S.mvLabels = $('#set-mvlbl').checked; store.set('mvlbl', S.mvLabels);
+    if (was !== S.mvEnabled) audit('several viewers ' + (S.mvEnabled ? 'on' : 'off'));
+    mvApply(was);
+    if (was !== S.mvEnabled) broadcastCaps();
   }
   S.remoteRestart = $('#set-remoterestart').checked; store.set('remoterestart', S.remoteRestart);
   S.remoteAppRestart = $('#set-remoteapprestart').checked; store.set('remoteapprestart', S.remoteAppRestart);

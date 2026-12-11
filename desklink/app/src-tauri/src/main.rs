@@ -18,6 +18,7 @@ mod helper_shared;
 mod helper_client;
 mod h264;
 mod input;
+mod overlay;
 mod own_window;
 mod picture;
 mod power;
@@ -441,6 +442,14 @@ fn blackout_status() -> (bool, bool) {
     blackout::status()
 }
 
+/// The viewers' pointers on this PC's own screen («أكثر من ماوس»): a click-through window over the shared monitor, hidden from the
+/// capture. An empty list hides it. The page only sends a list while the owner has the feature and the option on.
+#[tauri::command]
+fn overlay_pointers(list: Vec<overlay::Pointer>, state: State<AppState>) {
+    let g = state.capture.geometry();
+    overlay::set(overlay::prepare(&list, (g.x, g.y, g.width, g.height)), (g.x, g.y, g.width, g.height));
+}
+
 /// Session recording (the page decided it is allowed: the setting is on and every viewer announced it can show the "recording"
 /// banner). Returns the folder. Only the JPEG frames the app already sends are kept; see recorder.rs.
 #[tauri::command]
@@ -669,6 +678,7 @@ fn main() {
             restart_app,
             system_restart,
             blackout_set,
+            overlay_pointers,
             blackout_status,
             rec_start,
             rec_frame,
