@@ -361,6 +361,22 @@ const Map<String, String> kAr = {
   's_unit_ms': 'م.ث',
   's_about': 'حول التطبيق',
   's_version': 'الإصدار',
+  's_auto_update': 'افحص التحديثات تلقائياً',
+  's_auto_update_hint': 'عند فتح التطبيق (مرة كل 12 ساعة على الأكثر) يسأل السيرفر إن كان هناك إصدار أحدث ويعرض لك زر «تحديث». لا يُثبَّت شيء إلا بعد أن تضغط وتؤكد على شاشة أندرويد.',
+  's_check_update': 'افحص التحديثات الآن',
+  'upd_latest': 'أنت على أحدث إصدار',
+  'upd_checking': 'جارٍ الفحص…',
+  'upd_available': 'يتوفر إصدار {v}',
+  'upd_install': 'تحديث',
+  'upd_downloading': 'جارٍ تنزيل التحديث… {p}%',
+  'upd_ready': 'تم التنزيل — أكّد التثبيت على شاشة أندرويد',
+  'upd_allow': 'اسمح لـ Zaki Link بتثبيت التطبيقات من الصفحة التي فُتحت، ثم ارجع واضغط «تحديث» مرة ثانية',
+  'upd_later': 'لاحقاً',
+  'upd_err_net': 'تعذّر الاتصال بالسيرفر لتنزيل التحديث',
+  'upd_err_feed': 'ردّ السيرفر غير مفهوم',
+  'upd_err_sum': 'الملف المُنزَّل تالف فلم يُستعمل — حاول مرة ثانية',
+  'upd_err_disk': 'لا توجد مساحة كافية لتنزيل التحديث',
+  'upd_err_unsafe': 'عنوان السيرفر لا يسمح بالتحديث (يلزم https)',
 };
 
 /// Arabic text for [key], with `{name}` placeholders filled from [params]. An unknown key shows itself

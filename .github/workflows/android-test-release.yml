@@ -2,8 +2,8 @@
 # tester can download it from a phone. Manual only. It does NOT build anything: it takes the `android-apk` artifact of the run
 # you name (the same file CI verified) and attaches it unchanged.
 #
-# The APK is signed with the throw-away DEBUG key of that CI runner (every build has another one): the release notes say so.
-# The release key is Ahmed's decision and is not in the repository.
+# The notes say how the APK was signed (signing.txt of that run): the ONE release key (installs over the previous one and keeps
+# its data), or, for a build without the key, a throw-away key (every build another one: the old app must be uninstalled).
 name: android-test-release
 
 on:
@@ -52,16 +52,22 @@ jobs:
         run: |
           set -euo pipefail
           short=${SHA::7}
-          apk="apk/zaki-link-android-debugsigned-$short.apk"
+          apk="apk/zaki-link-android-$short.apk"
           ls -l apk
           test -f "$apk"
+          signing=$(cat apk/signing.txt)
+          if [ "$signing" = release ]; then
+            how="- موقّعة بمفتاح الإصدار الثابت: تُثبَّت فوق النسخة السابقة وتحتفظ بالبيانات (التطبيق نفسه يعرض «تحديث» لما تصدر نسخة أحدث)."
+          else
+            how="- موقّعة بمفتاح مؤقت من جهاز البناء، وكل بناء له مفتاح مختلف: **احذف أي نسخة تجريبية قديمة من Zaki Link قبل التثبيت**، وإلا يرفض أندرويد التحديث فوقها."
+          fi
           sum=$(sha256sum "$apk" | cut -d' ' -f1)
           tag="test-android-$short"
           cat > notes.md <<NOTES
           نسخة تجريبية (Pre-release) وليست إصداراً نهائياً.
 
-          - موقّعة بمفتاح مؤقت (debug) من جهاز البناء، وكل بناء له مفتاح مختلف: **احذف أي نسخة تجريبية قديمة من Zaki Link قبل التثبيت**، وإلا يرفض أندرويد التحديث فوقها.
-          - مبنية من الكود \`$SHA\` (نسخة التطبيق 1.0.0+1) ومفحوصة في CI: التحليل والاختبارات وبناء الإصدار ومحتوى الـAPK.
+          $how
+          - مبنية من الكود \`$SHA\` ومفحوصة في CI: التحليل والاختبارات وبناء الإصدار ومحتوى الـAPK.
           - SHA-256: \`$sum\`
           - لتعمل «إعادة تشغيل التطبيق» لازم يكون الكمبيوتر الآخر على نسخة ويندوز مبنية من نفس الكود.
           NOTES

@@ -190,4 +190,13 @@ const String kDefaultFit = 'fit'; // 'fit' | 'original'
 const int kPasswordLengthHint = 8;
 
 /// Shown in Settings > About. A test keeps it equal to `version:` in pubspec.yaml.
-const String kAppVersion = '1.0.0';
+const String kAppVersion = '1.0.1';
+
+/// Android's versionCode (the number after `+` in pubspec.yaml; a test keeps them equal). Only this number decides what is newer.
+const int kAppBuild = 2;
+
+/// Self-update (core/app_update.dart): the automatic check is on by default and looks at most this often; every request ends after the time-out.
+const bool kDefaultAutoUpdate = true;
+const Duration kUpdateEvery = Duration(hours: 12);
+const Duration kUpdateTimeout = Duration(seconds: 20);
+const int kUpdateMaxBytes = 200 * 1024 * 1024;

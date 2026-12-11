@@ -2,6 +2,9 @@ package io.zakiai.zakilink
 
 import android.content.ContentValues
 import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
+import androidx.core.content.FileProvider
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
@@ -22,6 +25,14 @@ class MainActivity : FlutterActivity() {
         super.configureFlutterEngine(flutterEngine)
         // Sending / receiving files (picker + saving into Download/ZakiLink), no storage permission.
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "io.zakiai.zakilink/files").setMethodCallHandler(files::handle)
+        // The app's own update (lib/core/app_update.dart): the folder the downloaded APK is kept in, and the hand-over to Android's installer.
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "io.zakiai.zakilink/update").setMethodCallHandler { call, result ->
+            when (call.method) {
+                "dir" -> result.success(updateDir().apply { mkdirs() }.path)
+                "install" -> result.success(installApk(call.argument<String>("path")))
+                else -> result.notImplemented()
+            }
+        }
         // Saves a screenshot of the remote screen (a PNG made by the app) into the phone's pictures, without any storage permission.
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "io.zakiai.zakilink/gallery").setMethodCallHandler { call, result ->
             if (call.method != "savePng") {
@@ -43,6 +54,39 @@ class MainActivity : FlutterActivity() {
                 }
                 runOnUiThread { result.success(ok) }
             }.start()
+        }
+    }
+
+    private fun updateDir() = File(cacheDir, "zl-update")
+
+    /**
+     * Hands a downloaded APK to Android's installer (the person confirms on the system screen: an install from outside the Play
+     * Store always needs that). Only a file inside the app's own update folder is ever offered. Returns "started",
+     * "needs_permission" (Android's page for allowing installs from this app was opened; the person comes back and taps again)
+     * or "failed".
+     */
+    private fun installApk(path: String?): String {
+        if (path == null) return "failed"
+        return try {
+            val dir = updateDir().canonicalFile
+            val f = File(path).canonicalFile
+            if (!f.path.startsWith(dir.path + File.separator) || !f.isFile || !f.name.endsWith(".apk")) return "failed"
+            if (!packageManager.canRequestPackageInstalls()) {
+                startActivity(
+                    Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName"))
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+                return "needs_permission"
+            }
+            val uri = FileProvider.getUriForFile(this, "$packageName.updates", f)
+            startActivity(
+                Intent(Intent.ACTION_VIEW)
+                    .setDataAndType(uri, "application/vnd.android.package-archive")
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+            "started"
+        } catch (e: Exception) {
+            "failed"
         }
     }
 

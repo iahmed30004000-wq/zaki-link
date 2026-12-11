@@ -2023,6 +2023,7 @@ void main() {
     var feedHits = 0;
 
     setUp(() async {
+      HttpOverrides.global = null; // widget tests block real HTTP by default; this group talks to a local server on purpose
       apk = List<int>.generate(40000, (i) => (i * 3) & 255);
       feedBuild = 9;
       feedHits = 0;
@@ -2046,6 +2047,14 @@ void main() {
       work.deleteSync(recursive: true);
     });
 
+    // real sockets under the test clock: let the event loop run, then let the framework's own (fake) queue catch up
+    Future<void> ioDone(WidgetTester tester) async {
+      for (var i = 0; i < 12; i++) {
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 60)));
+        await tester.pump(const Duration(milliseconds: 20));
+      }
+    }
+
     UpdateService mk(AppSettings s) {
       s.update((x) => x.server = 'ws://127.0.0.1:${web.port}');
       return UpdateService(settings: s, installer: inst, currentBuild: kAppBuild);
@@ -2067,8 +2076,7 @@ void main() {
       expect(find.textContaining('$kAppVersion ($kAppBuild)'), findsOneWidget, reason: 'the version shown in Settings');
       feedBuild = kAppBuild; // nothing newer
       await tester.tap(find.byKey(const ValueKey('s-check-update')));
-      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 300)));
-      await tester.pump();
+      await ioDone(tester);
       expect(find.text(t('upd_latest')), findsOneWidget);
       expect(feedHits, 1);
     });
@@ -2081,8 +2089,7 @@ void main() {
       expect(find.textContaining('1.4.0'), findsWidgets);
       expect(find.text(t('upd_install')), findsOneWidget);
       await tester.tap(find.byKey(const ValueKey('upd-install')));
-      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 500)));
-      await tester.pump();
+      await ioDone(tester);
       expect(inst.installed.length, 1, reason: 'handed to Android after the download was checked');
       expect(File(inst.installed.single).readAsBytesSync(), apk);
     });

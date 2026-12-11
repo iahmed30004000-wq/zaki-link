@@ -26,11 +26,26 @@ android {
         versionName = flutter.versionName
     }
 
+    // The ONE release key. It is never in this repository: CI writes it from GitHub secrets to a file in the runner's temp folder and
+    // names it here through the environment. Every build made with it can be installed over the previous one (same signature), which
+    // is what the app's self-update needs. Without the environment (a build on somebody's own machine) the build falls back to
+    // the throw-away debug key and says so: such an APK can be installed to try, never to update an app that has the release key.
+    val keystoreFile = System.getenv("ANDROID_KEYSTORE_FILE")
+    val haveReleaseKey = !keystoreFile.isNullOrBlank() && file(keystoreFile).isFile
+    signingConfigs {
+        if (haveReleaseKey) {
+            create("release") {
+                storeFile = file(keystoreFile!!)
+                storePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("ANDROID_KEY_ALIAS")
+                keyPassword = System.getenv("ANDROID_KEY_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
         release {
-            // The CI build is signed with the throw-away DEBUG key of the build machine: good for installing and trying
-            // the app, NOT a release. The key that signs a real release is Ahmed's decision and is never in this repository.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = if (haveReleaseKey) signingConfigs.getByName("release") else signingConfigs.getByName("debug")
         }
     }
 }
