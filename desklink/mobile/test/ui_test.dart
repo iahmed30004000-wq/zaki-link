@@ -2,6 +2,7 @@
 // Also writes screenshots (build/screens, or $SCREENS_DIR) so the screens can be reviewed without a phone.
 import 'dart:convert';
 import 'dart:io';
+import 'package:crypto/crypto.dart' show sha256;
 import 'dart:ui' as ui;
 
 import 'package:flutter/services.dart';
@@ -12,6 +13,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:zaki_link_mobile/app.dart';
 import 'package:zaki_link_mobile/config/defaults.dart';
 import 'package:zaki_link_mobile/core/gestures.dart';
+import 'package:zaki_link_mobile/core/app_update.dart';
 import 'package:zaki_link_mobile/core/file_transfer.dart';
 import 'package:zaki_link_mobile/core/identity_store.dart';
 import 'package:zaki_link_mobile/core/key_diff.dart';
@@ -49,6 +51,7 @@ void main() {
     Map<String, Object> prefs = const {},
     bool control = true,
     bool files = false,
+    UpdateService Function(AppSettings)? updates,
   }) async {
     tester.view.physicalSize = const Size(1080, 2200);
     tester.view.devicePixelRatio = 2.75;
@@ -74,6 +77,7 @@ void main() {
       saver: saver,
       fileIO: fileIO,
       clipPoll: const Duration(milliseconds: 100),
+      updates: updates?.call(settings),
     );
     addTearDown(c.dispose);
     await tester.pumpWidget(
@@ -2009,4 +2013,99 @@ void main() {
     );
     expect(ui.Size.zero, ui.Size.zero);
   });
+
+  group('the app updates itself', () {
+    late HttpServer web;
+    late Directory work;
+    late List<int> apk;
+    late _Installer inst;
+    var feedBuild = 9;
+    var feedHits = 0;
+
+    setUp(() async {
+      apk = List<int>.generate(40000, (i) => (i * 3) & 255);
+      feedBuild = 9;
+      feedHits = 0;
+      work = Directory.systemTemp.createTempSync('zl-ui-upd-');
+      web = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      web.listen((r) async {
+        if (r.uri.path.endsWith('/android.json')) {
+          feedHits++;
+          r.response.write(jsonEncode({'version': '1.4.0', 'build': feedBuild, 'file': 'zl.apk', 'size': apk.length, 'sha256': sha256.convert(apk).toString(), 'notes': 'تحسينات'}));
+        } else if (r.uri.path.endsWith('/zl.apk')) {
+          r.response.add(apk);
+        } else {
+          r.response.statusCode = 404;
+        }
+        await r.response.close();
+      });
+      inst = _Installer(work);
+    });
+    tearDown(() async {
+      await web.close(force: true);
+      work.deleteSync(recursive: true);
+    });
+
+    UpdateService mk(AppSettings s) {
+      s.update((x) => x.server = 'ws://127.0.0.1:${web.port}');
+      return UpdateService(settings: s, installer: inst, currentBuild: kAppBuild);
+    }
+
+    testWidgets('Settings: the version with its build number, the switch (on by default) and «check now»', (tester) async {
+      await boot(tester, updates: mk);
+      await tester.tap(find.byKey(const ValueKey('b-settings')));
+      await tester.pumpAndSettle();
+      await reveal(tester, 's-auto-update');
+      expect(tester.widget<SwitchListTile>(find.byKey(const ValueKey('s-auto-update'))).value, isTrue);
+      await tester.tap(find.byKey(const ValueKey('s-auto-update')));
+      await tester.pump();
+      expect(settings.autoUpdate, isFalse);
+      await tester.tap(find.byKey(const ValueKey('s-auto-update')));
+      await tester.pump();
+      expect(settings.autoUpdate, isTrue);
+      await reveal(tester, 's-check-update');
+      expect(find.textContaining('$kAppVersion ($kAppBuild)'), findsOneWidget, reason: 'the version shown in Settings');
+      feedBuild = kAppBuild; // nothing newer
+      await tester.tap(find.byKey(const ValueKey('s-check-update')));
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 300)));
+      await tester.pump();
+      expect(find.text(t('upd_latest')), findsOneWidget);
+      expect(feedHits, 1);
+    });
+
+    testWidgets('a newer version shows «تحديث» on the first screen; one tap downloads and hands it to Android', (tester) async {
+      await boot(tester, updates: mk);
+      await tester.runAsync(() => c.updates!.check(manual: true));
+      await tester.pump();
+      expect(find.byKey(const ValueKey('upd-banner')), findsOneWidget);
+      expect(find.textContaining('1.4.0'), findsWidgets);
+      expect(find.text(t('upd_install')), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('upd-install')));
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 500)));
+      await tester.pump();
+      expect(inst.installed.length, 1, reason: 'handed to Android after the download was checked');
+      expect(File(inst.installed.single).readAsBytesSync(), apk);
+    });
+
+    testWidgets('no banner while there is nothing newer', (tester) async {
+      feedBuild = kAppBuild;
+      await boot(tester, updates: mk);
+      await tester.runAsync(() => c.updates!.check(manual: true));
+      await tester.pump();
+      expect(find.byKey(const ValueKey('upd-banner')), findsNothing);
+    });
+  });
+}
+
+class _Installer implements UpdateInstaller {
+  _Installer(this.dir);
+  final Directory dir;
+  final installed = <String>[];
+  @override
+  Future<Directory> workDir() async => dir;
+  @override
+  Future<String> install(String path) async {
+    installed.add(path);
+    return 'started';
+  }
 }
