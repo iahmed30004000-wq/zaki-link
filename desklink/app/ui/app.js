@@ -161,8 +161,8 @@ function sendBin(kind, payload, peer) {
  * caps ride as extra fields in accept/hello/caps messages; a 0.4.0 peer ignores them, which is
  * exactly "no h264, no direct". */
 const rtcSupported = () => typeof window.ZLDirect === 'function' && window.ZLDirect.supported();
-const myCaps = () => ({ v: 2, h264: S.vdecOk, rtc: rtcSupported() && S.direct, echo: true, fa: true, ci: !!window.ZLBulk, aq: S.autoQuality && !!window.ZLAdapt, rec: true });
-const normCaps = (c) => ({ h264: !!c && c.h264 === true, rtc: !!c && c.rtc === true, echo: !!c && c.echo === true, fa: !!c && c.fa === true, ci: !!c && c.ci === true, aq: !!c && c.aq === true, rec: !!c && c.rec === true });
+const myCaps = () => ({ v: 2, h264: S.vdecOk, rtc: rtcSupported() && S.direct, echo: true, fa: true, ci: !!window.ZLBulk, aq: S.autoQuality && !!window.ZLAdapt, rec: true, rc: true });   // rc: this version answers restart / restart_app / blank (an old one ignores them in silence)
+const normCaps = (c) => ({ h264: !!c && c.h264 === true, rtc: !!c && c.rtc === true, echo: !!c && c.echo === true, fa: !!c && c.fa === true, ci: !!c && c.ci === true, aq: !!c && c.aq === true, rec: !!c && c.rec === true, rc: !!c && c.rc === true });
 // s.caps stays null ("pending") until the peer's hello/accept/caps says what it can do
 function setCaps(s, c) {
   clearTimeout(s.capsTimer); s.capsTimer = null; s.caps = normCaps(c);
