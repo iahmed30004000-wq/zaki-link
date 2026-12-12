@@ -89,6 +89,7 @@ class AppSettings extends ChangeNotifier {
     tapMs: 'tap_ms',
     pointer: 'show_pointer',
     pointerSize: 'pointer_size',
+    pointerVer: 'pointer_ver',
     haptics: 'haptics',
     awake: 'keep_awake',
     resume: 'resume',
@@ -146,10 +147,13 @@ class AppSettings extends ChangeNotifier {
     doubleDist = (_prefs.getDouble(_k.doubleDist) ?? doubleDist).clamp(kMinDoubleDist, kMaxDoubleDist);
     tapMs = (_prefs.getInt(_k.tapMs) ?? tapMs).clamp(kMinTapMs, kMaxTapMs);
     showPointer = _prefs.getBool(_k.pointer) ?? showPointer;
-    pointerSize = (_prefs.getDouble(_k.pointerSize) ?? pointerSize).clamp(
-      kMinPointerSize,
-      kMaxPointerSize,
-    );
+    // a stored 1.0 from before the smaller default was never a choice (it was the default): it moves to the new default once.
+    // From the first save on, `pointer_ver` says every stored value is the person's own.
+    final storedPointer = _prefs.getDouble(_k.pointerSize);
+    final pointerChosen = (_prefs.getInt(_k.pointerVer) ?? 0) >= 2;
+    pointerSize = storedPointer == null || (!pointerChosen && storedPointer == kOldDefaultPointerSize)
+        ? kDefaultPointerSize
+        : storedPointer.clamp(kMinPointerSize, kMaxPointerSize);
     haptics = _prefs.getBool(_k.haptics) ?? haptics;
     keepAwake = _prefs.getBool(_k.awake) ?? keepAwake;
     resumeSession = _prefs.getBool(_k.resume) ?? resumeSession;
@@ -270,6 +274,7 @@ class AppSettings extends ChangeNotifier {
     await _prefs.setInt(_k.tapMs, tapMs);
     await _prefs.setBool(_k.pointer, showPointer);
     await _prefs.setDouble(_k.pointerSize, pointerSize);
+    await _prefs.setInt(_k.pointerVer, 2);
     await _prefs.setBool(_k.haptics, haptics);
     await _prefs.setBool(_k.awake, keepAwake);
     await _prefs.setBool(_k.resume, resumeSession);

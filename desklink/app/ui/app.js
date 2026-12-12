@@ -94,6 +94,7 @@ const S = {
   blankAllowed: store.get('blankout', true),   // may a viewer with control hide this PC's screen from the room (blank-gate.js): ON by default, the owner can switch it off
   // session recording (rec-gate.js, recorder.rs): OFF by default, every value comes from Settings
   recEnabled: store.get('rec', false), recFps: store.get('recfps', ZLRec.DEFAULTS.fps), recSegMin: store.get('recseg', ZLRec.DEFAULTS.segmentMin), recCapMb: store.get('reccap', ZLRec.DEFAULTS.capMb),
+  ptrSize: clampPtr(store.get('ptrsize', 0.6)),   // size of the other viewers' pointers, 1 = the old size; Settings, remembered per device
   recOn: false, recSince: 0, recKey: '', recWhy: '', recFailed: false, recErr: '', recLastAt: 0, recPend: null, recTimer: null,
   blankers: new Set(), blankAt: 0,   // the viewers whose black-out is on right now
   returns: new Map(), restartAt: 0,   // viewer id -> { viewer, token, control, files, until } (see ZLReturn)
@@ -1331,10 +1332,19 @@ function renderCtlNote(s) {
   if (s.id !== S.active) return;
   renderSessionBar();
 }
+// the pointers of the other viewers: a multiple of the old size, 0.2 .. 2, default 0.6 (it was 1 and was too big)
+function clampPtr(v) { v = Number(v); return Number.isFinite(v) ? Math.min(2, Math.max(0.2, Math.round(v * 20) / 20)) : 0.6; }
+function sizeGhost(el) {   // attributes, not CSS: the size must not depend on a stylesheet
+  const k = S.ptrSize, svg = el.querySelector('svg');
+  svg.setAttribute('width', String(+(16 * k).toFixed(1))); svg.setAttribute('height', String(+(22 * k).toFixed(1)));
+  el.lastChild.style.marginBlockStart = `${+(14 * k).toFixed(1)}px`;
+}
+function applyPtrSize() { for (const el of document.querySelectorAll('.ghost')) sizeGhost(el); }
 function makeGhost() {
   const el = document.createElement('div');
   el.className = 'ghost';
   el.innerHTML = '<svg viewBox="0 0 16 22" width="16" height="22" aria-hidden="true"><path d="M1 1l0 17 4.6-4.2 3 6.8 2.8-1.2-3-6.7 6.4 0z" fill="currentColor" stroke="#fff" stroke-width="1.2" stroke-linejoin="round"/></svg><span></span>';
+  sizeGhost(el);
   return el;
 }
 // where the remote picture really is inside its (letterboxed) canvas element
@@ -2576,6 +2586,7 @@ $('#btn-settings').addEventListener('click', async () => {
   $('#set-remotelock').checked = S.remoteLock === true;
   $('#set-blankout').checked = S.blankAllowed;
   $('#set-rec').checked = S.recEnabled;
+  $('#set-ptrsize').value = String(Math.round(S.ptrSize * 100)); $('#set-ptrsize-out').textContent = `${Math.round(S.ptrSize * 100)}%`;
   { const c = recCfg(); $('#set-rec-fps').value = String(c.fps); $('#set-rec-seg').value = String(c.seg); $('#set-rec-cap').value = String(c.cap); }
   $('#set-remoterestart').checked = S.remoteRestart; $('#set-remoteapprestart').checked = S.remoteAppRestart;
   $('#set-autosecure').checked = S.autoSecure; $('#set-watchdog').checked = S.watchdog;
@@ -2594,6 +2605,7 @@ $('#btn-settings').addEventListener('click', async () => {
   refreshSecureSettings();   // not awaited: the dialog opens at once, the status fills in
   $('#dlg-settings').showModal();
 });
+$('#set-ptrsize').addEventListener('input', () => { $('#set-ptrsize-out').textContent = `${$('#set-ptrsize').value}%`; });
 $('#set-rec-open').addEventListener('click', () => { invoke('rec_open_folder').catch(() => toast(t('rec_open_err'), true)); });
 $('#dlg-settings').addEventListener('close', () => {
   const dlg = $('#dlg-settings');
@@ -2619,6 +2631,7 @@ $('#dlg-settings').addEventListener('close', () => {
     S.recFailed = false;   // saving the settings is a fresh start after a disk error
     recSync();
   }
+  S.ptrSize = clampPtr(Number($('#set-ptrsize').value) / 100); store.set('ptrsize', S.ptrSize); applyPtrSize();
   S.remoteRestart = $('#set-remoterestart').checked; store.set('remoterestart', S.remoteRestart);
   S.remoteAppRestart = $('#set-remoteapprestart').checked; store.set('remoteapprestart', S.remoteAppRestart);
   S.autoSecure = $('#set-autosecure').checked; store.set('autosecure', S.autoSecure);
@@ -3245,6 +3258,7 @@ window.addEventListener('beforeunload', () => { for (const id of S.sessions.keys
 
 (async function init() {
   applyI18n();
+  applyPtrSize();
   migrateContacts();
   renderIdentity();
   try { S.deviceName = await invoke('device_name'); } catch { /* ignore */ }

@@ -105,8 +105,11 @@ const int kMinMenuAnimMs = 0, kMaxMenuAnimMs = 600;
 
 /// The mouse pointer the phone draws on the remote screen in trackpad mode: its size is a multiple of the standard arrow
 /// (1 = the arrow as drawn in ui/screen_view.dart, about 24 px tall). The person changes it in the quick menu or Settings.
-const double kDefaultPointerSize = 1.0;
-const double kMinPointerSize = 0.5, kMaxPointerSize = 3.0, kPointerSizeStep = 0.1;
+const double kDefaultPointerSize = 0.6; // it was 1.0 and was too big; the person can still set it anywhere in the range
+const double kMinPointerSize = 0.2, kMaxPointerSize = 3.0, kPointerSizeStep = 0.1;
+
+/// The size stored by an install that never chose one was the OLD default: such an install moves to the new default once (see AppSettings).
+const double kOldDefaultPointerSize = 1.0;
 
 /// The device list on the first screen: how many recent (not favourite) devices are kept.
 const int kRecentMax = 8;
