@@ -842,6 +842,35 @@ async function panelScenario() {
   } finally { await host.close(); try { p?.ws.close(); } catch { /* gone */ } }
 }
 
+
+/* ---------------------------------------------------------------- the size of the other viewers' pointers (a setting, smaller by default) */
+async function ptrScenario() {
+  const L = (x) => `pointer size: ${x}`;
+  const host = await openPage(`http://localhost:${PORT}/index.html`, { server: `ws://127.0.0.1:${RELAY}`, pw: 'TESTPW12', direct: false, h264: false, id: 111111111, key: 'h'.repeat(32), name: 'HOSTPC', autostartDecided: true });
+  const width = () => host.ev('(() => { const g = makeGhost(); document.body.append(g); const w = g.querySelector("svg").getBoundingClientRect().width; g.remove(); return w; })()');
+  const openSettings = async () => { await host.ev('document.querySelector("#btn-settings").click(); 1'); await host.until('document.querySelector("#dlg-settings").open', 4000); };
+  try {
+    check(L('host online'), await host.until('S.online'));
+    check(L('default: 60 % of the old size (it was 100 %)'), (await host.ev('S.ptrSize')) === 0.6, await host.ev('S.ptrSize'));
+    const w0 = await width();
+    check(L('default: the drawn pointer is clearly smaller than the old 16 px'), w0 > 0 && w0 <= 10.5, w0);
+    await openSettings();
+    check(L('Settings has the slider, at the default, with its limits'), (await host.ev('[document.querySelector("#set-ptrsize").value, document.querySelector("#set-ptrsize").min, document.querySelector("#set-ptrsize").max].join("/")')) === '60/20/200');
+    await host.ev('document.querySelector("#set-ptrsize").value = "30"; document.querySelector("#dlg-settings").close("save"); 1');
+    await sleep(300);
+    check(L('saved: 30 %'), (await host.ev('S.ptrSize')) === 0.3);
+    check(L('remembered on this device'), Number(await host.ev('store.get("ptrsize", null)')) === 0.3);
+    const w1 = await width();
+    check(L('the pointer follows the slider (smaller still)'), w1 > 0 && w1 < w0 - 2, [w0, w1]);
+    await openSettings();
+    await host.ev('document.querySelector("#set-ptrsize").value = "200"; document.querySelector("#dlg-settings").close("save"); 1');
+    await sleep(300);
+    const w2 = await width();
+    check(L('and larger when asked (200 % = twice the old size)'), w2 >= 31 && w2 <= 33, w2);
+    check(L('no page errors'), host.logs.length === 0, host.logs);
+  } finally { await host.close(); }
+}
+
 /* ---------------------------------------------------------------- main */
 await new Promise((r) => server.listen(PORT, '127.0.0.1', r));
 const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zl-e2e-'));
@@ -862,6 +891,7 @@ try {
   else if (process.env.ONLY === 'rec') { await recScenario(); await recViewerScenario(); }
   else if (process.env.ONLY === 'conn') await connScenario();
   else if (process.env.ONLY === 'panel') await panelScenario();
+  else if (process.env.ONLY === 'ptr') await ptrScenario();
   else {
     if (process.env.ONLY !== 'jpeg') await scenario('toggles ON', true);
     await scenario('toggles OFF (default)', false);
@@ -876,6 +906,7 @@ try {
     await recViewerScenario();
     await connScenario();
     await panelScenario();
+    await ptrScenario();
   }
   results.edge = (await (await fetch(`http://127.0.0.1:${CDP}/json/version`)).json()).Browser;
   console.log(JSON.stringify(results, null, 1));
