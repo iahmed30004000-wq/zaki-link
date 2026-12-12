@@ -66,8 +66,10 @@ async fn secure_status(app: tauri::AppHandle) -> Result<helper_client::SecureSta
 /// Ask for the arming: the PC's user sees a UAC prompt (the consent). Resolves when answered:
 /// "armed" | "declined" | "unavailable" | "refused" | "failed". `minutes` is capped at 8 hours.
 #[tauri::command]
-async fn secure_request_arm(minutes: u32) -> Result<helper_client::ArmOutcome, String> {
-    tauri::async_runtime::spawn_blocking(move || helper_client::request_arm(minutes)).await.map_err(|e| e.to_string())
+async fn secure_request_arm(minutes: u32, interactive: Option<bool>) -> Result<helper_client::ArmOutcome, String> {
+    // `interactive` = a person at this PC asked for it; absent means no (an old page never raises a prompt by itself)
+    let interactive = interactive.unwrap_or(false);
+    tauri::async_runtime::spawn_blocking(move || helper_client::request_arm(minutes, interactive)).await.map_err(|e| e.to_string())
 }
 
 /// Path + SHA-256 of the bundled helper, shown to the person before they confirm the installation.
