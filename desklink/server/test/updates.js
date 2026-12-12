@@ -35,6 +35,18 @@ ok(r.status === 200 && (await r.arrayBuffer()).byteLength === 100_000, 'installe
 ok((await put('..%2Fkeys.json', 'x')).status === 400, 'path traversal refused');
 ok((await fetch(`${base}/update/files/..%2Fkeys.json`)).status === 400, 'path traversal on download refused');
 ok((await fetch(`${base}/update/files/missing.exe`)).status === 404, 'missing file -> 404');
+// the Android app's feed (android.json) and APK live in the same store, with the same token, and never touch the Windows feed
+const apkFeed = { version: '1.0.1', build: 2, file: 'zakilink-android-1.0.1-2.apk', size: 70_000, sha256: 'a'.repeat(64) };
+ok((await fetch(`${base}/update/files/android.json`)).status === 404, 'android feed: nothing published yet -> 404 (the app reads that as "no update")');
+ok((await put('android.json', JSON.stringify(apkFeed), null)).status === 401, 'android feed: upload without token refused');
+ok((await put('zakilink-android-1.0.1-2.apk', Buffer.alloc(70_000, 9))).status === 200, 'android apk upload ok');
+ok((await put('android.json', JSON.stringify(apkFeed))).status === 200, 'android feed upload ok');
+r = await fetch(`${base}/update/files/android.json`);
+ok(r.status === 200 && (await r.json()).build === 2, 'android feed downloads (public, as the app reads it)');
+r = await fetch(`${base}/update/files/zakilink-android-1.0.1-2.apk`);
+ok(r.status === 200 && (await r.arrayBuffer()).byteLength === 70_000, 'android apk downloads intact');
+r = await fetch(`${base}/update/windows-x86_64/0.1.0`);
+ok(r.status === 200 && (await r.json()).version === '0.2.0', 'the Windows feed is untouched by the android files');
 ok(!fs.readdirSync(path.join(dir, 'updates')).some((f) => f.endsWith('.tmp')), 'no temp files left behind');
 
 srv.kill();

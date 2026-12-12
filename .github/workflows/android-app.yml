@@ -4,9 +4,12 @@
 # The relay and the phone page are NOT touched by this app: the job also runs when desklink/server changes, so a protocol change
 # there can never silently break the app.
 #
-# Nothing here publishes anything or uses a project key: the APK is signed with the throw-away DEBUG key of this runner (good to
-# install and try, never a release; the release key is Ahmed's decision and is not in the repository) and is kept 14 days as a
-# workflow artifact, together with the screenshots.
+# Nothing here publishes anything. The APK is signed with the ONE release key when the repository has it as GitHub secrets
+# (ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD: never in the repository, and a
+# pull request from a fork gets none), so every build installs over the previous one and keeps its data and the app's self-update
+# works. Without the secrets it makes a throw-away key on the runner (same signing path), and says so in signing.txt (`throwaway`). The APK is kept 14
+# days as a workflow artifact, together with the screenshots, for looking at a pull request. It is NOT what reaches phones: release.yml builds and
+# publishes the official one on every merge to main.
 name: android-app
 
 on:
@@ -77,7 +80,41 @@ jobs:
       - name: accept the Android SDK licences
         run: yes | flutter doctor --android-licenses >/dev/null 2>&1 || true
 
-      - name: flutter build apk (release mode, throw-away debug signing)
+      - name: release signing key (from the repository's secrets, if it has them)
+        id: key
+        env:
+          KS_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KS_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -n "$KS_B64" ] && [ -n "$KS_PASS" ] && [ -n "$KS_ALIAS" ] && [ -n "$KEY_PASS" ]; then
+            printf '%s' "$KS_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
+            {
+              echo "ANDROID_KEYSTORE_FILE=$RUNNER_TEMP/release.jks"
+              echo "ANDROID_KEYSTORE_PASSWORD=$KS_PASS"
+              echo "ANDROID_KEY_ALIAS=$KS_ALIAS"
+              echo "ANDROID_KEY_PASSWORD=$KEY_PASS"
+            } >> "$GITHUB_ENV"
+            echo "signing=release" >> "$GITHUB_OUTPUT"
+          else
+            # no release key here (a fork, or the secrets are not set yet): a key made just now, thrown away with the runner. It makes the
+            # build go through the very same signing path as a release (so that path is tested on every run); the APK is good to try, and
+            # it is only a build check (signing.txt says `throwaway`).
+            keytool -genkeypair -keystore "$RUNNER_TEMP/release.jks" -storetype PKCS12 -alias throwaway -keyalg RSA -keysize 2048 -validity 30 \
+              -storepass throwaway-pass -keypass throwaway-pass -dname 'CN=Zaki Link throwaway' >/dev/null 2>&1
+            {
+              echo "ANDROID_KEYSTORE_FILE=$RUNNER_TEMP/release.jks"
+              echo "ANDROID_KEYSTORE_PASSWORD=throwaway-pass"
+              echo "ANDROID_KEY_ALIAS=throwaway"
+              echo "ANDROID_KEY_PASSWORD=throwaway-pass"
+            } >> "$GITHUB_ENV"
+            echo "signing=throwaway" >> "$GITHUB_OUTPUT"
+            echo "::notice::no release key in this run: the APK is signed with a throw-away key (every build another one)"
+          fi
+
+      - name: flutter build apk (release mode)
         id: build
         continue-on-error: true
         working-directory: desklink/mobile
@@ -99,19 +136,27 @@ jobs:
           grep -q "package: name='io.zakiai.zakilink'" "$RUNNER_TEMP/badging.txt"
           grep -q "^minSdkVersion:'26'\|^sdkVersion:'26'" "$RUNNER_TEMP/badging.txt"
           grep -q "application-label:'Zaki Link'" "$RUNNER_TEMP/badging.txt"
+          grep -E "^package:" "$RUNNER_TEMP/badging.txt" | grep -q "versionName='$(sed -n 's/^version: *\([0-9.]*\)+.*/\1/p' pubspec.yaml)'"
           # only these permissions (AndroidX adds <package>.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION: a signature permission of the
           # app's own package, nothing a user is asked about, so it is left out of the comparison)
           perms=$(grep "^uses-permission:" "$RUNNER_TEMP/badging.txt" | sed -E "s/.*name='([^']+)'.*/\1/" | grep -v '^io\.zakiai\.zakilink\.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION$' | sort | tr '\n' ' ')
           echo "permissions: $perms"
-          test "$perms" = "android.permission.INTERNET android.permission.WAKE_LOCK "
+          # (REQUEST_INSTALL_PACKAGES: the app's self-update asks Android's installer; the person confirms each install)
+          test "$perms" = "android.permission.INTERNET android.permission.REQUEST_INSTALL_PACKAGES android.permission.WAKE_LOCK "
           # no backup, no cleartext
           "$bt/aapt2" dump xmltree --file AndroidManifest.xml "$apk" > "$RUNNER_TEMP/manifest.txt"
           grep -E "allowBackup|usesCleartextTraffic" "$RUNNER_TEMP/manifest.txt"
           grep -E "allowBackup.*=false|allowBackup.*=\(type 0x12\)0x0" "$RUNNER_TEMP/manifest.txt"
           grep -E "usesCleartextTraffic.*=false|usesCleartextTraffic.*=\(type 0x12\)0x0" "$RUNNER_TEMP/manifest.txt"
-          # who signed it: the debug key of this runner
-          "$bt/apksigner" verify --print-certs "$apk" | head -3
-          cp "$apk" "$RUNNER_TEMP/zaki-link-android-debugsigned-${GITHUB_SHA::7}.apk"
+          # the FileProvider that hands the update to Android's installer: only the app's own update folder
+          grep -q "FileProvider" "$RUNNER_TEMP/manifest.txt"
+          # who signed it
+          "$bt/apksigner" verify --print-certs "$apk" | tee "$RUNNER_TEMP/certs.txt" | head -3
+          # the key from the environment was used (never the runner's debug key), whichever key it was
+          if grep -qi "Android Debug" "$RUNNER_TEMP/certs.txt"; then echo "the APK carries the debug key"; exit 1; fi
+          if [ "${{ steps.key.outputs.signing }}" = throwaway ]; then grep -q "CN=Zaki Link throwaway" "$RUNNER_TEMP/certs.txt"; fi
+          echo "${{ steps.key.outputs.signing }}" > "$RUNNER_TEMP/signing.txt"
+          cp "$apk" "$RUNNER_TEMP/zaki-link-android-${GITHUB_SHA::7}.apk"
 
       - name: result
         if: always()
@@ -132,7 +177,9 @@ jobs:
         if: always()
         with:
           name: android-apk
-          path: ${{ runner.temp }}/zaki-link-android-debugsigned-*.apk
+          path: |
+            ${{ runner.temp }}/zaki-link-android-*.apk
+            ${{ runner.temp }}/signing.txt
           if-no-files-found: ignore
           retention-days: 14
 
@@ -144,6 +191,7 @@ jobs:
             ${{ runner.temp }}/screens/*.png
             ${{ runner.temp }}/flutter-test.log
             ${{ runner.temp }}/badging.txt
+            ${{ runner.temp }}/certs.txt
             ${{ runner.temp }}/manifest.txt
           if-no-files-found: ignore
           retention-days: 14

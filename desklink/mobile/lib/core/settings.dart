@@ -70,6 +70,8 @@ class AppSettings extends ChangeNotifier {
   double menuButtonY = kMenu.buttonStartY; // the floating button's place: fraction of the screen height (0 = top)
   int menuAnimMs = kMenu.animMs;
   String fit = kDefaultFit; // 'fit' | 'original'
+  bool autoUpdate = kDefaultAutoUpdate; // look for a newer app version by itself (core/app_update.dart)
+  int lastUpdateCheck = 0; // when it last did (ms since epoch); not a setting the person sees, never reset
 
   static const _k = (
     server: 'server',
@@ -107,6 +109,8 @@ class AppSettings extends ChangeNotifier {
     btnY: 'menu_button_y',
     anim: 'menu_anim_ms',
     fit: 'fit',
+    autoUpdate: 'auto_update',
+    lastUpdate: 'last_update_check',
   );
 
   void _load() {
@@ -167,6 +171,8 @@ class AppSettings extends ChangeNotifier {
       kMaxFileMaxMb,
     );
     autoQuality = _prefs.getBool(_k.aq) ?? autoQuality;
+    autoUpdate = _prefs.getBool(_k.autoUpdate) ?? autoUpdate;
+    lastUpdateCheck = _prefs.getInt(_k.lastUpdate) ?? lastUpdateCheck;
     orientation = _oneOf(_prefs.getString(_k.orient), const [
       'auto',
       'landscape',
@@ -284,6 +290,8 @@ class AppSettings extends ChangeNotifier {
     await _prefs.setDouble(_k.btnY, menuButtonY);
     await _prefs.setInt(_k.anim, menuAnimMs);
     await _prefs.setString(_k.fit, fit);
+    await _prefs.setBool(_k.autoUpdate, autoUpdate);
+    await _prefs.setInt(_k.lastUpdate, lastUpdateCheck);
   }
 
   /// Back to the values in config/defaults.dart. (The phone's relay identity is not a setting and is left alone.)
@@ -322,5 +330,6 @@ class AppSettings extends ChangeNotifier {
     s.menuButtonY = kMenu.buttonStartY;
     s.menuAnimMs = kMenu.animMs;
     s.fit = kDefaultFit;
+    s.autoUpdate = kDefaultAutoUpdate;
   });
 }

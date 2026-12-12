@@ -10,6 +10,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../config/defaults.dart';
 import '../l10n/ar.dart';
+import 'app_update.dart';
 import 'device_book.dart';
 import 'file_transfer.dart';
 import 'gestures.dart';
@@ -74,6 +75,8 @@ class Pending {
 }
 
 class ViewerController extends ChangeNotifier {
+  /// The app's own update check (null in tests that do not need it).
+  final UpdateService? updates;
   ViewerController({
     required this.settings,
     required this.identities,
@@ -91,6 +94,7 @@ class ViewerController extends ChangeNotifier {
     FileIO? fileIO,
     Duration? clipPoll,
     DateTime Function()? now,
+    this.updates,
   }) : devices = devices ?? DeviceBook(prefs),
        _clipPoll = clipPoll ?? Duration(milliseconds: kLink.clipPollMs),
        _now = now ?? DateTime.now,

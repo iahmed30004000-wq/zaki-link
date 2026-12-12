@@ -9,6 +9,7 @@ import '../core/viewer.dart';
 import '../l10n/ar.dart';
 import 'device_name_dialog.dart';
 import 'settings_page.dart';
+import 'update_banner.dart';
 import 'theme.dart';
 
 /// Shows 123456789 as "123 456 789" while the person types.
@@ -278,6 +279,7 @@ class _ConnectPageState extends State<ConnectPage> {
               child: ListView(
                 padding: const EdgeInsets.all(18),
                 children: [
+                  if (c.updates != null) UpdateBanner(updates: c.updates!),
                   Row(
                     children: [
                       Container(
