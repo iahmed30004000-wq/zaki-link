@@ -1,0 +1,35 @@
+# Every PowerShell in the repository must PARSE: all tracked *.ps1 files and the `run:` of every workflow step that GitHub runs with
+# PowerShell (explicit `shell: pwsh`, or no shell on a windows runner). Such a mistake only shows when the step runs, which for the
+# release job is after a merge ("$cur:" inside a double-quoted string stopped the Windows publish step of the first release).
+# The checker is desklink/tools/check-powershell.py; the first step proves it still catches that very mistake.
+name: powershell-syntax
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: powershell-syntax-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  parse:
+    name: every PowerShell script parses
+    runs-on: ubuntu-latest   # pwsh is part of the runner image
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -m pip install --quiet pyyaml
+      - name: the checker catches the mistake that was shipped, and accepts the correct form
+        run: |
+          set -euo pipefail
+          d=$(mktemp -d)
+          cp desklink/tools/ps-fixtures/colon-after-variable.ps1.txt "$d/bad.ps1"
+          cp desklink/tools/ps-fixtures/fine.ps1.txt "$d/fine.ps1"
+          if python3 desklink/tools/check-powershell.py "$d/bad.ps1"; then echo "the checker did NOT catch a drive-qualified variable"; exit 1; fi
+          python3 desklink/tools/check-powershell.py "$d/fine.ps1"
+      - name: parse everything
+        run: python3 desklink/tools/check-powershell.py
