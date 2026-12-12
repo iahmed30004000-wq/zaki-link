@@ -276,7 +276,7 @@ async function secureScenario() {
     check(L('UAC declined: no grant, viewer told'), await B.until(toastHas('secure_denied_viewer')) && (await host.ev(`${hB}.perms.secure`)) === false && (await host.ev('__H.secArm.length')) === 0);
 
     // consent given: ONLY the chosen viewer holds the grant
-    await host.ev('__H.arm = null; __H.armCalls.length = 0; grantSecure([' + hA + '], 15, true); 1');
+    await host.ev('__H.arm = null; __H.armCalls.length = 0; __H.armLog.length = 0; grantSecure([' + hA + '], 15, true); 1');
     check(L('a grant the person at the PC asked for may show the consent prompt (interactive)'), (await host.ev('__H.armLog[0]?.interactive')) === true);
     check(L('A holds the grant, B does not'), await host.until(`${hA}.perms.secure === true`) && (await host.ev(`${hB}.perms.secure`)) === false && (await host.ev('__H.armCalls[0]')) === 15);
     check(L('A is told and sees the Ctrl+Alt+Del button; B does not'), await A.until(`${vs}.perms.secure === true && !document.querySelector("#btn-sas").hidden`) && (await B.ev('document.querySelector("#btn-sas").hidden')) === true);
