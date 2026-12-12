@@ -776,6 +776,17 @@ mod tests {
     }
 
     #[test]
+    fn a_uac_prompt_for_arming_needs_a_person_and_a_helper_that_wants_one() {
+        // unattended helper: the service is asked directly, never a prompt (also not as a fallback)
+        assert!(!may_prompt(true, true));
+        assert!(!may_prompt(true, false));
+        // consent-mode helper: only when somebody at the PC asked for it (ticked the grant / pressed the button) ...
+        assert!(may_prompt(false, true));
+        // ... never for a viewer that came back by itself (after an update or restart) or an automatic grant
+        assert!(!may_prompt(false, false));
+    }
+
+    #[test]
     fn the_secure_grant_is_only_offered_for_an_installed_running_trusted_compatible_helper() {
         assert!(status_from_raw(raw(true, true, true, "0.5.0")).ok);
         assert!(!status_from_raw(raw(false, true, true, "0.5.0")).ok, "not installed");

@@ -54,7 +54,7 @@ const shim = (cfg) => `(() => {
     for (let at = 0; at + 4 <= b.byteLength;) { const n = dv.getUint32(at); frames.push(new Uint8Array(b, at + 4, n)); at += 4 + n; }
   });
   const H = { ch: null, cfg: null, timer: null, idx: 0, seq: 0, needKey: true, inputs: [], cfgLog: [], sent: { 1: 0, 5: 0 }, released: 0,
-    injects: [], autostart: false, autostartCalls: [], secArm: [], armCalls: [], sasCalls: 0, secState: null, secFrame: null, secureOn: false, arm: null,
+    injects: [], autostart: false, autostartCalls: [], secArm: [], armCalls: [], armLog: [], sasCalls: 0, secState: null, secFrame: null, secureOn: false, arm: null,
     audit: [], calls: [], returnSaves: 0, alive: 0, black: false, localOff: false, blackFail: null,
     rec: false, recStarts: 0, recPics: [], recFail: null, recErr: '' };
   window.__H = H;
@@ -94,7 +94,7 @@ const shim = (cfg) => `(() => {
       case 'stop_capture': clearInterval(H.timer); H.ch = null; return null;
       case 'inject_input': H.inputs.push(args.ev); H.injects.push({ ev: args.ev, secureOk: args.secureOk }); return null;
       case 'secure_status': return { ok: true, installed: !H.notInstalled, running: true, trusted: true, armed: false, unattended: !!CFG.helperUnattended, sas_ready: true, ver: '0.4.0', bundled: !H.notBundled };
-      case 'secure_request_arm': H.armCalls.push(args.minutes); return H.arm || 'armed';
+      case 'secure_request_arm': H.armCalls.push(args.minutes); H.armLog.push({ minutes: args.minutes, interactive: args.interactive }); return H.arm || 'armed';
       case 'secure_arm': H.secArm.push({ on: args.on, hasFrame: !!args.onFrame }); if (args.on) { H.secState = args.onState; H.secFrame = args.onFrame; } return null;
       case 'secure_sas': H.sasCalls++; return null;
       case 'release_all_input': H.released++; return null;
@@ -276,7 +276,8 @@ async function secureScenario() {
     check(L('UAC declined: no grant, viewer told'), await B.until(toastHas('secure_denied_viewer')) && (await host.ev(`${hB}.perms.secure`)) === false && (await host.ev('__H.secArm.length')) === 0);
 
     // consent given: ONLY the chosen viewer holds the grant
-    await host.ev('__H.arm = null; __H.armCalls.length = 0; grantSecure([' + hA + '], 15); 1');
+    await host.ev('__H.arm = null; __H.armCalls.length = 0; grantSecure([' + hA + '], 15, true); 1');
+    check(L('a grant the person at the PC asked for may show the consent prompt (interactive)'), (await host.ev('__H.armLog[0]?.interactive')) === true);
     check(L('A holds the grant, B does not'), await host.until(`${hA}.perms.secure === true`) && (await host.ev(`${hB}.perms.secure`)) === false && (await host.ev('__H.armCalls[0]')) === 15);
     check(L('A is told and sees the Ctrl+Alt+Del button; B does not'), await A.until(`${vs}.perms.secure === true && !document.querySelector("#btn-sas").hidden`) && (await B.ev('document.querySelector("#btn-sas").hidden')) === true);
     check(L('helper manager started once with a state and a frame channel'), await host.until('__H.secArm.length === 1 && __H.secArm[0].on === true && __H.secArm[0].hasFrame'));
@@ -480,6 +481,7 @@ async function returnScenario() {
     const ret = await p1.take((m) => m.t === 'ctrl' && m.op === 'return');
     check(L('host hands the phone a one-time token (64 hex) and a window'), !!ret && /^[0-9a-f]{64}$/.test(ret.token) && ret.minutes === 15, ret);
     check(L('Ctrl+Alt+Del: the secure grant is requested by itself (helper in unattended mode)'), await host.until('__H.armCalls.length === 1'));
+    check(L('that request is NOT interactive: a returning/unattended viewer never raises a UAC prompt'), (await host.ev('__H.armLog[0]?.interactive')) === false);
     check(L('...and the phone is told it has it'), !!(await p1.take((m) => m.t === 'desk' && m.state === 'secure_granted')));
     check(L('the token is written to disk, protected, and not in the audit log'), (await host.until('__H.returnSaves >= 1')) && !(await host.ev('__H.audit.join("\\n")')).includes(ret.token));
     check(L('audit: issue + auto-secure recorded'), (await host.ev('__H.audit.join("\\n")')).includes('return issued') && (await host.ev('__H.audit.join("\\n")')).includes('auto-secure'));
@@ -549,6 +551,25 @@ async function returnScenario() {
 
 
 /* ---------------------------------------------------------------- hiding the PC's screen from the room, asked by the phone */
+/* ---------------------------------------------------------------- no UAC prompt on update / start (static facts about what ships) */
+async function uacScenario() {
+  const L = (x) => `uac: ${x}`;
+  const root = path.resolve(here, '..');
+  const rd = (f) => fs.readFileSync(path.join(root, f), 'utf8');
+  const conf = JSON.parse(rd('src-tauri/tauri.conf.json'));
+  const nsis = conf.bundle?.windows?.nsis ?? {};
+  check(L('the app installs per user (no administrator rights to install or update it)'), !nsis.installMode || nsis.installMode === 'currentUser', nsis);
+  check(L('the in-app updater runs the installer passively'), conf.plugins?.updater?.windows?.installMode === 'passive');
+  const walk = (d) => fs.readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.name === 'target' || e.name === 'node_modules') ? [] : e.isDirectory() ? walk(path.join(d, e.name)) : [path.join(d, e.name)]);
+  const sources = [...walk(path.join(root, 'src-tauri')), ...walk(path.join(root, 'helper'))].filter((f) => /\.(rs|toml|xml|manifest|rc|nsh|nsi|json)$/.test(f));
+  const bad = sources.filter((f) => /requireAdministrator|highestAvailable|RequestExecutionLevel\s+admin/i.test(fs.readFileSync(f, 'utf8')) && !f.endsWith('e2e-app.mjs'));
+  check(L('no executable asks Windows for administrator rights by manifest'), bad.length === 0, bad);
+  check(L('the installer hooks never start anything elevated (runas / ExecShell)'), !/runas|ExecShell/i.test(rd('src-tauri/installer-hooks.nsh')));
+  const rs = rd('src-tauri/src/helper_client.rs');
+  check(L('the arming prompt can only be raised on behalf of a person (request_arm has an `interactive` flag)'), /pub fn request_arm\(minutes: u32, interactive: bool\)/.test(rs));
+  check(L('and the rule is one tested function'), /pub fn may_prompt\(unattended: bool, interactive: bool\) -> bool/.test(rs));
+}
+
 async function blankScenario() {
   const L = (x) => `blackout: ${x}`;
   const host = await openPage(`http://localhost:${PORT}/index.html`, { server: `ws://127.0.0.1:${RELAY}`, pw: 'TESTPW12', direct: false, h264: false, id: 111111111, key: 'h'.repeat(32), name: 'HOSTPC', autostartDecided: true });
@@ -892,6 +913,7 @@ try {
   else if (process.env.ONLY === 'conn') await connScenario();
   else if (process.env.ONLY === 'panel') await panelScenario();
   else if (process.env.ONLY === 'ptr') await ptrScenario();
+  else if (process.env.ONLY === 'uac') await uacScenario();
   else {
     if (process.env.ONLY !== 'jpeg') await scenario('toggles ON', true);
     await scenario('toggles OFF (default)', false);
@@ -907,6 +929,7 @@ try {
     await connScenario();
     await panelScenario();
     await ptrScenario();
+    await uacScenario();
   }
   results.edge = (await (await fetch(`http://127.0.0.1:${CDP}/json/version`)).json()).Browser;
   console.log(JSON.stringify(results, null, 1));
