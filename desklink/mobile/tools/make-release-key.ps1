@@ -60,8 +60,8 @@ foreach ($s in $steps) {
   Set-Clipboard -Value $s[1]
   Read-Host ("Name: {0}   (the value is on the clipboard: paste it in 'Secret', press Add secret, then Enter here)" -f $s[0]) | Out-Null
 }
-if (-not $tauri) { Write-Host "No $tauriFile: add TAURI_SIGNING_PRIVATE_KEY by hand (the content of the Windows updater key file)." -ForegroundColor Yellow }
-if (-not $token) { Write-Host "No $tokenFile: add UPDATE_TOKEN by hand (the same upload token release.ps1 uses)." -ForegroundColor Yellow }
+if (-not $tauri) { Write-Host "No ${tauriFile}: add TAURI_SIGNING_PRIVATE_KEY by hand (the content of the Windows updater key file)." -ForegroundColor Yellow }
+if (-not $token) { Write-Host "No ${tokenFile}: add UPDATE_TOKEN by hand (the same upload token release.ps1 uses)." -ForegroundColor Yellow }
 $url = Read-Host 'Last one. Name: UPDATE_BASE_URL   value: the https address of the relay, e.g. https://link.example.com (no slash at the end). Type it here to copy it, then paste it in GitHub'
 Set-Clipboard -Value $url.Trim().TrimEnd('/')
 Read-Host 'Pasted it in GitHub? Press Enter' | Out-Null

@@ -201,7 +201,7 @@ jobs:
           try { $cur = (Invoke-RestMethod "$env:BASE/update/files/latest.json").version } catch { }
           if ($cur) {
             $a = [version]$env:V; $b = [version]$cur
-            if ($a -le $b) { Write-Host "::warning::$env:V is not higher than the feed's $cur: nothing published for Windows"; exit 0 }
+            if ($a -le $b) { Write-Host "::warning::$env:V is not higher than the feed's ${cur}: nothing published for Windows"; exit 0 }
           }
           $name = "ZakiLink_${env:V}_x64-setup.exe"
           Copy-Item $setup.FullName $name
