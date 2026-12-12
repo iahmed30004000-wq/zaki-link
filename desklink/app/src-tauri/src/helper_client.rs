@@ -319,9 +319,18 @@ pub fn status(bundled: bool) -> SecureStatus {
     st
 }
 
-/// Ask for the arming. Without unattended mode this shows the UAC prompt (the consent); with it the
-/// service is asked directly. Blocks until the answer (up to the UAC timeout): call it off the UI thread.
-pub fn request_arm(minutes: u32) -> ArmOutcome {
+/// May the arming raise a UAC prompt? Only when somebody at the PC asked for the grant (`interactive`) AND the
+/// helper is the consent-mode one. With the unattended helper the service is asked directly and a prompt is
+/// never shown, not even as a fallback; a viewer that came back by itself (after an update / restart) or an
+/// automatic grant is never `interactive`, so nothing pops up on a PC nobody is sitting at.
+pub fn may_prompt(unattended: bool, interactive: bool) -> bool {
+    !unattended && interactive
+}
+
+/// Ask for the arming. Without unattended mode and with a person asking (`interactive`) this shows the UAC
+/// prompt (the consent); with the unattended helper the service is asked directly, never a prompt.
+/// Blocks until the answer (up to the UAC timeout): call it off the UI thread.
+pub fn request_arm(minutes: u32, interactive: bool) -> ArmOutcome {
     if dev_pipe().is_some() {
         return ArmOutcome::Armed;
     }
@@ -344,8 +353,11 @@ pub fn request_arm(minutes: u32) -> ArmOutcome {
             match ctl_request(&format!("{SERVICE_NAME}-usr"), &req, Duration::from_secs(5), Some(&exe)) {
                 Ok(r) if r.ok => return ArmOutcome::Armed,
                 Ok(_) => return ArmOutcome::Refused,
-                Err(_) => {} // not reachable: fall back to the consent prompt
+                Err(_) => return ArmOutcome::Unavailable, // not reachable: no prompt as a fallback, the viewer is told
             }
+        }
+        if !may_prompt(st.unattended, interactive) {
+            return ArmOutcome::Unavailable;
         }
         // `--client-image=<path>` is ONE token (the helper dispatches on its first argument only)
         let Some(q) = elevate::quote_arg(&image) else { return ArmOutcome::Failed };
@@ -773,6 +785,17 @@ mod tests {
 
     fn raw(installed: bool, running: bool, trusted: bool, ver: &str) -> RawStatus {
         RawStatus { ver: ver.into(), installed, running, trusted, ..Default::default() }
+    }
+
+    #[test]
+    fn a_uac_prompt_for_arming_needs_a_person_and_a_helper_that_wants_one() {
+        // unattended helper: the service is asked directly, never a prompt (also not as a fallback)
+        assert!(!may_prompt(true, true));
+        assert!(!may_prompt(true, false));
+        // consent-mode helper: only when somebody at the PC asked for it (ticked the grant / pressed the button) ...
+        assert!(may_prompt(false, true));
+        // ... never for a viewer that came back by itself (after an update or restart) or an automatic grant
+        assert!(!may_prompt(false, false));
     }
 
     #[test]
