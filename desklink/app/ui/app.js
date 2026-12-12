@@ -626,6 +626,7 @@ async function acceptIncoming(from, perms, secureMinutes = 60, { auto = false } 
   // (unattended mode, or a viewer coming back after a restart) it is asked for by itself, but only when the helper is
   // installed in its unattended mode (then arming needs no prompt) and the owner left "Ctrl+Alt+Del from the phone" on.
   let wantSecure = !!(perms.control && perms.secure);
+  const askedByPerson = wantSecure && !auto;   // ticked in the incoming dialog by somebody at this PC: only then may a UAC prompt appear
   if (auto && perms.control && !wantSecure && await autoSecureWanted()) { wantSecure = true; secureMinutes = 240; audit('auto-secure ' + maskId(from)); }
   perms = { control: !!perms.control, files: !!perms.files, secure: false };
   dropHostPending(from, false);
@@ -653,7 +654,7 @@ async function acceptIncoming(from, perms, secureMinutes = 60, { auto = false } 
   }
   broadcastRoster();
   issueReturn(hs);
-  if (wantSecure) grantSecure([hs], secureMinutes);
+  if (wantSecure) grantSecure([hs], secureMinutes, askedByPerson);
 }
 
 /* ---- restart from the phone and coming back (decisions in return-gate.js) ---- */
@@ -1124,14 +1125,14 @@ function syncSecureArm() {
 }
 const SECURE_DENY_TEXT = { declined: 'secure_declined_host', unavailable: 'secure_unavailable_host', refused: 'secure_refused_host', failed: 'secure_failed_host' };
 // ask the PC's user for the consent (UAC), then grant `secure` to these sessions
-async function grantSecure(list, minutes) {
+async function grantSecure(list, minutes, interactive = false) {
   if (S.secureAsking) return;
   S.secureAsking = true; S.secureMinutes = minutes;
   renderSecureBanner();
   toast(t('secure_uac_wait'));
   try { await appWindow.setFocus(); } catch { /* ignore */ }
   let r = 'failed';
-  try { r = await invoke('secure_request_arm', { minutes }); } catch { r = 'failed'; }
+  try { r = await invoke('secure_request_arm', { minutes, interactive: !!interactive }); } catch { r = 'failed'; }
   S.secureAsking = false;
   const live = list.filter((s) => S.sessions.get(s.id) === s && s.perms.control && !s.peerDown);
   if (r !== 'armed') {
@@ -1208,7 +1209,7 @@ function renderSecureBanner() {
 }
 $('#secure-renew').addEventListener('click', () => {
   const list = [...S.sessions.values()].filter((s) => s.role === 'host' && s.secureWanted && s.perms.control && !s.perms.secure && !s.peerDown);
-  if (list.length) grantSecure(list, S.secureMinutes);
+  if (list.length) grantSecure(list, S.secureMinutes, true);
 });
 // viewer: the host's input desktop changed, a grant arrived/ended, or a Ctrl+Alt+Del request finished
 function onDesk(m) {
