@@ -28,6 +28,7 @@ Check (-not (Test-Path 'C:\Program Files\Zaki Link Helper\zakilink-helper.exe'))
 foreach ($f in 'zakilink-helper.exe', 'zakilink-helper.exe.sig', 'zakilink-net.exe', 'zakilink-net.exe.sig') {
   Check ((Get-ChildItem -Path $dir -Recurse -Filter $f -ErrorAction SilentlyContinue | Select-Object -First 1) -ne $null) "the installer ships $f"
 }
+if ($script:failed) { Get-ChildItem -Path $dir -Recurse | ForEach-Object { Write-Host ('  ' + $_.FullName) } }
 Check (-not (Test-Path 'C:\Program Files\Zaki Link Helper\zakilink-net.exe')) 'zakilink-net.exe was NOT installed by the app installer'
 
 # what "start with Windows" stores

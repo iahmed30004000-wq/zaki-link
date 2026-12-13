@@ -76,7 +76,7 @@ fn nothing_prints_the_secret() {
 
 #[test]
 fn the_file_is_for_system_and_administrators_only() {
-    assert!(ps::STORE_SDDL.starts_with("D:P"), "protected: nothing inherited from the folder (which Users may read)");
+    assert!(ps::STORE_SDDL.starts_with("O:BAD:P"), "owned by Administrators, protected: nothing inherited from the folder (which Users may read)");
     let sids: Vec<&str> = ps::STORE_SDDL.split('(').skip(1).map(|a| a.trim_end_matches(')').rsplit(';').next().unwrap()).collect();
     assert_eq!(sids, ["SY", "BA"]);
 }

@@ -14,8 +14,9 @@ use serde_json::Value;
 
 pub const HANDOFF_FILE: &str = "prelogin-handoff.json";
 pub const STORE_FILE: &str = "prelogin.json";
-/// SYSTEM + Administrators only, nothing inherited (the folder lets Users read).
-pub const STORE_SDDL: &str = "D:P(A;;FA;;;SY)(A;;FA;;;BA)";
+/// Owned by the Administrators group (not by whichever admin account created it), SYSTEM + Administrators only, nothing inherited (the folder
+/// lets Users read).
+pub const STORE_SDDL: &str = "O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)";
 pub const MAX_HANDOFF: usize = 2048;
 pub const MAX_STORE: usize = 8192;
 const MAX_SECRET: usize = 4096;
