@@ -1,7 +1,7 @@
 'use strict';
 /* "More than one mouse": the host's decisions for several viewers on one PC (pure logic, tested by server/test/mvgate.js; app.js uses them).
  *
- * - OFF by default. OFF means exactly one viewer and the old idle-based arbitration: nothing here changes what is sent or injected.
+ * - OFF by default. OFF means exactly what it was before this feature (up to 8 viewers, the old idle-based arbitration): nothing here changes what is sent or injected.
  * - ON: up to `max` viewers (2..8). Everybody's pointer is shown to everybody, but Windows has ONE real cursor, so the real mouse and
  *   keyboard belong to one person at a time (the "holder"). The holder changes only by an explicit act:
  *     mode 'ask'  -> a viewer who presses «خُذ التحكم» gets it at once;
@@ -16,7 +16,8 @@
   };
   const normMode = (m) => (m === 'host' ? 'host' : 'ask');
 
-  const maxViewers = ({ enabled, max } = {}) => (enabled === true ? limits.max(max) : 1);
+  const LEGACY_MAX = 8;   // what the host has always served at once: OFF changes nothing
+  const maxViewers = ({ enabled, max } = {}) => (enabled === true ? limits.max(max) : LEGACY_MAX);
   const canAdmit = ({ enabled, max, current } = {}) => (Number(current) || 0) < maxViewers({ enabled, max });
 
   // 'legacy' (OFF: the old arbitration decides) | 'ok' (this viewer drives) | 'drop' (pointer only)

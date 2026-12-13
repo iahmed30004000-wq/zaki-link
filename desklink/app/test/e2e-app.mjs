@@ -885,15 +885,15 @@ async function multiScenario() {
   const state = (x, pred = () => true, ms = 4000) => x.p.take((m) => m.t === 'ctrl' && m.op === 'ctl_state' && pred(m), ms);
   try {
     check(L('host online'), await host.until('S.online'));
-    // OFF by default: one viewer, the second is refused, nothing new on the wire
+    // OFF by default: as before (up to 8 viewers), nothing new on the wire
     check(L('OFF by default: the switch is off, the numbers have their defaults'), (await host.ev('JSON.stringify([S.mvEnabled, S.mvMax, S.mvPointers, S.mvMode, S.mvLabels])')) === JSON.stringify([false, 4, true, 'ask', true]));
     const A = await join(444444441);
     check(L('OFF: the first viewer is accepted'), A.a.t === 'accept', A.a);
-    const r1 = await refused(444444442);
-    check(L('OFF: a second viewer is refused as busy (one viewer, as before)'), r1?.t === 'reject' && r1.reason === 'busy', r1);
+    const A2 = await join(444444442);
+    check(L('OFF: a second viewer is still accepted, exactly as before this feature (the old limit is 8)'), A2.a.t === 'accept', A2.a);
     await sleep(600);
-    check(L('OFF: no ctl_state and no new field is ever sent'), !A.p.inbox.some((m) => m.op === 'ctl_state' || 'lbl' in m || m.caps?.mv));
-    A.p.ws.close(); ps.length = 0;
+    check(L('OFF: no ctl_state and no new field is ever sent'), ![A, A2].some((x) => x.p.inbox.some((m) => m.op === 'ctl_state' || 'lbl' in m || m.caps?.mv)) && !A.a.caps?.mv && !A2.a.caps?.mv);
+    A.p.ws.close(); A2.p.ws.close(); ps.length = 0;
     await host.until('hostSessions().length === 0', 8000);
 
     // Settings: the switches and numbers exist, are saved and read back
