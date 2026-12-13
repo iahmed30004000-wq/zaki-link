@@ -1,9 +1,11 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <!-- The only permissions: the network (the relay), keeping the screen on during a session (wakelock), and asking Android to install
-         the app's own update (the person confirms every install on the system screen; nothing is ever installed silently). -->
+    <!-- The only permissions: the network (the relay), keeping the screen on during a session (wakelock), asking Android to install
+         the app's own update (the person confirms every install on the system screen; nothing is ever installed silently), and the chat
+         notification while the app is away (POST_NOTIFICATIONS: declared, but Android is asked only when the person switches that on). -->
     <uses-permission android:name="android.permission.INTERNET"/>
     <uses-permission android:name="android.permission.WAKE_LOCK"/>
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
 
     <application
         android:label="Zaki Link"

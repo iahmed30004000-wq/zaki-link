@@ -128,7 +128,7 @@ jobs:
           grep -q "package: name='io.zakiai.zakilink' versionCode='$B' versionName='$V'" "$RUNNER_TEMP/badging.txt"
           grep -q "^minSdkVersion:'26'\|^sdkVersion:'26'" "$RUNNER_TEMP/badging.txt"
           perms=$(grep "^uses-permission:" "$RUNNER_TEMP/badging.txt" | sed -E "s/.*name='([^']+)'.*/\1/" | grep -v '\.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION$' | sort | tr '\n' ' ')
-          test "$perms" = "android.permission.INTERNET android.permission.REQUEST_INSTALL_PACKAGES android.permission.WAKE_LOCK "
+          test "$perms" = "android.permission.INTERNET android.permission.POST_NOTIFICATIONS android.permission.REQUEST_INSTALL_PACKAGES android.permission.WAKE_LOCK "
           # never backwards: the feed offers a build now; this one must be higher
           code=$(curl -s -o "$RUNNER_TEMP/cur.json" -w '%{http_code}' "$BASE/update/files/android.json" || true)
           if [ "$code" = 200 ]; then

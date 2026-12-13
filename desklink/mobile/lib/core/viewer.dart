@@ -19,6 +19,7 @@ import 'platform_io.dart';
 import 'protocol.dart';
 import 'relay.dart';
 import 'remote_keys.dart';
+import 'notify.dart';
 import 'return_token.dart';
 import 'trust_token.dart';
 import 'settings.dart';
@@ -124,6 +125,7 @@ class ViewerController extends ChangeNotifier {
     Duration? handshakeTimeout,
     Duration? pasteDelay,
     DeviceBook? devices,
+    this.notify = const ChannelNotifyIO(),
     this.clipboard = const SystemClipboardIO(),
     this.saver = const GalleryScreenshotSaver(),
     FileIO? fileIO,
@@ -190,6 +192,7 @@ class ViewerController extends ChangeNotifier {
   final SharedPreferences prefs;
   final bool allowInsecure;
   final DeviceBook devices;
+  final NotifyIO notify; // the system notification for a chat message while the app is away (Settings, off by default)
   final ClipboardIO clipboard;
   final ScreenshotSaver saver;
   final Duration _clipPoll;
@@ -232,7 +235,7 @@ class ViewerController extends ChangeNotifier {
   }
 
   // ---------------------------------------------------------------- chat (the same as the Windows side's chat panel)
-  static const int kChatMax = 300, kChatTextMax = 2000, kChatWhoMax = 40;
+  static const int kChatMax = 300, kChatTextMax = 2000, kChatWhoMax = 40, kChatNotifyTextMax = 100;
   bool chatOpen = false; // the chat sheet is on screen: what arrives is read at once
   List<ChatMsg> get chat => sess?.chat ?? const [];
   int get chatUnread => sess?.chatUnread ?? 0;
@@ -242,8 +245,23 @@ class ViewerController extends ChangeNotifier {
     chatOpen = on;
     if (on && (sess?.chatUnread ?? 0) > 0) {
       sess!.chatUnread = 0;
+      unawaited(notify.cancel());
       notifyListeners();
     }
+  }
+
+  /// The Settings switch for the system notification. Switching it ON is the one place Android's permission is asked for; a "no"
+  /// leaves it off and says so. False = it is off now.
+  Future<bool> setChatNotify(bool on) async {
+    if (!on) {
+      settings.update((x) => x.chatNotify = false);
+      unawaited(notify.cancel());
+      return false;
+    }
+    final ok = await notify.ensurePermission();
+    settings.update((x) => x.chatNotify = ok);
+    if (!ok) _notice(Notice(t('s_notify_denied'), error: true, seconds: 6));
+    return ok;
   }
 
   void _addChat(Session s, ChatMsg m) {
@@ -274,7 +292,12 @@ class ViewerController extends ChangeNotifier {
     _addChat(s, ChatMsg(text, mine: false, who: who));
     if (!chatOpen) {
       s.chatUnread++;
-      _notice(Notice(t('chat_notice', {'who': who.isEmpty ? (s.info.name.isEmpty ? fmtId(s.id) : s.info.name) : who, 'text': text.length > 80 ? '${text.substring(0, 80)}…' : text}), seconds: 4));
+      final from = who.isEmpty ? (s.info.name.isEmpty ? fmtId(s.id) : s.info.name) : who;
+      _notice(Notice(t('chat_notice', {'who': from, 'text': text.length > 80 ? '${text.substring(0, 80)}…' : text}), seconds: 4));
+      // the app is away and the person asked for it: one system notification (the lock screen shows no text)
+      if (inBackground && settings.chatNotify) {
+        unawaited(notify.show(who: from, text: text.length > kChatNotifyTextMax ? '${text.substring(0, kChatNotifyTextMax)}…' : text, count: s.chatUnread));
+      }
     }
     notifyListeners();
   }
@@ -962,6 +985,7 @@ class ViewerController extends ChangeNotifier {
     _pendingWheel = null;
     _updateClipTimer();
     unawaited(prefs.remove('sess'));
+    unawaited(this.notify.cancel());
     frame?.dispose();
     frame = null;
     if (byMe) {
@@ -1112,6 +1136,7 @@ class ViewerController extends ChangeNotifier {
         s.latest = null;
       }
     } else {
+      unawaited(notify.cancel()); // back in the app: the notification has done its job
       _link?.reconnectNow();
       if (s != null && linkOpen) {
         _sendCfg();

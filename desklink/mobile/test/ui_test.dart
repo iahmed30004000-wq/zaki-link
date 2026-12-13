@@ -1977,6 +1977,7 @@ void main() {
       c.sendChat('رديت');
       await tester.pump();
       expect(notify.shown, hasLength(2));
+      await advance(tester, 6000); // the banners' timers run out
     });
 
     testWidgets('Settings: the switch is OFF, asks Android only when switched on; "no" leaves it off and says so; "yes" keeps it; off again clears the notification', (tester) async {

@@ -424,6 +424,13 @@ class _SettingsPageState extends State<SettingsPage> {
                   onChanged: (v) => s.update((x) => x.autoReturn = v),
                 ),
                 SwitchListTile(
+                  key: const ValueKey('s-chat-notify'),
+                  title: Text(t('s_chat_notify')),
+                  subtitle: Text(t('s_chat_notify_hint')),
+                  value: s.chatNotify,
+                  onChanged: (v) => c.setChatNotify(v),
+                ),
+                SwitchListTile(
                   key: const ValueKey('s-resume'),
                   title: Text(t('s_resume')),
                   value: s.resumeSession,

@@ -15,16 +15,24 @@ import java.io.File
 
 class MainActivity : FlutterActivity() {
     private val files = FileBridge(this)
+    private val notify = NotifyBridge(this)
 
     @Suppress("DEPRECATION")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         if (!files.onActivityResult(requestCode, resultCode, data)) super.onActivityResult(requestCode, resultCode, data)
     }
 
+    @Suppress("DEPRECATION")
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        if (!notify.onRequestPermissionsResult(requestCode, grantResults)) super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+    }
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         // Sending / receiving files (picker + saving into Download/ZakiLink), no storage permission.
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "io.zakiai.zakilink/files").setMethodCallHandler(files::handle)
+        // The chat notification while the app is away (lib/core/notify.dart): asks Android's permission only when the person switches it on.
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "io.zakiai.zakilink/notify").setMethodCallHandler(notify::handle)
         // The app's own update (lib/core/app_update.dart): the folder the downloaded APK is kept in, and the hand-over to Android's installer.
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "io.zakiai.zakilink/update").setMethodCallHandler { call, result ->
             when (call.method) {
