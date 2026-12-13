@@ -25,6 +25,7 @@ import 'package:zaki_link_mobile/ui/keys_panel.dart';
 import 'package:zaki_link_mobile/ui/screen_view.dart';
 
 import 'support/fake_file_io.dart';
+import 'support/fake_notify.dart';
 import 'support/fake_socket.dart';
 import 'support/screens.dart';
 
@@ -41,6 +42,7 @@ void main() {
   late FakeClipboard clip;
   late FakeSaver saver;
   late FakeFileIO fileIO;
+  late FakeNotify notify;
 
   setUpAll(() async {
     font = await loadTestFont();
@@ -66,6 +68,7 @@ void main() {
     clip = FakeClipboard();
     saver = FakeSaver();
     fileIO = FakeFileIO();
+    notify = FakeNotify();
     c = ViewerController(
       settings: settings,
       identities: IdentityStore(secrets),
@@ -76,6 +79,7 @@ void main() {
       clipboard: clip,
       saver: saver,
       fileIO: fileIO,
+      notify: notify,
       clipPoll: const Duration(milliseconds: 100),
       updates: updates?.call(settings),
     );
@@ -1916,6 +1920,97 @@ void main() {
       expect(c.devices.isEmpty, isTrue);
     },
   );
+
+  // ------------------------------------------------------------------------------------------ a system notification for the chat, outside the app
+  group('chat notification outside the app', () {
+    Future<void> chat(WidgetTester tester, String text, {String who = 'سامي'}) async {
+      socket.fromPc({'t': 'chat', 'text': text, 'who': who});
+      await tester.pump();
+      await settle(tester, 50);
+    }
+
+    testWidgets('OFF by default: even with the app in the background and a message, Android is shown nothing and never asked', (tester) async {
+      await boot(tester);
+      expect(settings.chatNotify, isFalse);
+      await enterSession(tester);
+      c.setBackground(true);
+      await chat(tester, 'مرحبا');
+      expect(notify.shown, isEmpty);
+      expect(notify.asked, 0, reason: 'the permission is never asked unless the person switches it on');
+      expect(c.chatUnread, 1, reason: 'the in-app counter works as before');
+    });
+
+    testWidgets('ON but the app is in front: only the in-app banner as before, no system notification', (tester) async {
+      await boot(tester, prefs: {'chat_notify': true});
+      await enterSession(tester);
+      await chat(tester, 'مرحبا');
+      expect(notify.shown, isEmpty);
+      expect(c.chatUnread, 1);
+    });
+
+    testWidgets('ON + the app away: one notification with who and the text, a count that grows, text cut; own messages and the chat being open never notify', (tester) async {
+      await boot(tester, prefs: {'chat_notify': true});
+      await enterSession(tester);
+      c.setBackground(true);
+      await chat(tester, 'مرحبا');
+      expect(notify.shown, hasLength(1));
+      expect(notify.shown.last, (who: 'سامي', text: 'مرحبا', count: 1));
+      await chat(tester, 'x' * 500);
+      expect(notify.shown.last.count, 2);
+      expect(notify.shown.last.text.length, lessThanOrEqualTo(120), reason: 'a long text is cut');
+      await chat(tester, '   ');
+      expect(notify.shown, hasLength(2), reason: 'an empty message is nothing');
+      // coming back to the app takes the notification away
+      final before = notify.cancels;
+      c.setBackground(false);
+      await tester.pump();
+      expect(notify.cancels, greaterThan(before));
+      // the chat being open on screen: a message is read at once, nothing is shown even if the app goes away again
+      c.setChatOpen(true);
+      c.setBackground(true);
+      await chat(tester, 'تاني');
+      expect(notify.shown, hasLength(2));
+      c.setChatOpen(false);
+      c.setBackground(false);
+      // my own message never notifies
+      c.setBackground(true);
+      c.sendChat('رديت');
+      await tester.pump();
+      expect(notify.shown, hasLength(2));
+      await advance(tester, 6000); // the banners' timers run out
+    });
+
+    testWidgets('Settings: the switch is OFF, asks Android only when switched on; "no" leaves it off and says so; "yes" keeps it; off again clears the notification', (tester) async {
+      await boot(tester);
+      await tester.tap(find.byKey(const ValueKey('b-settings')));
+      await tester.pumpAndSettle();
+      await reveal(tester, 's-chat-notify');
+      expect(tester.widget<SwitchListTile>(find.byKey(const ValueKey('s-chat-notify'))).value, isFalse);
+      expect(find.text(t('s_chat_notify_hint')), findsOneWidget, reason: 'it says honestly when it works and when not');
+      expect(notify.asked, 0);
+      notify.allowed = false;
+      await tester.tap(find.byKey(const ValueKey('s-chat-notify')));
+      await tester.pumpAndSettle();
+      expect(notify.asked, 1);
+      expect(settings.chatNotify, isFalse, reason: 'refused by the person at the system question');
+      expect(tester.widget<SwitchListTile>(find.byKey(const ValueKey('s-chat-notify'))).value, isFalse);
+      expect(find.text(t('s_notify_denied')), findsOneWidget);
+      notify.allowed = true;
+      await tester.tap(find.byKey(const ValueKey('s-chat-notify')));
+      await tester.pumpAndSettle();
+      expect(notify.asked, 2);
+      expect(settings.chatNotify, isTrue);
+      final before = notify.cancels;
+      await tester.tap(find.byKey(const ValueKey('s-chat-notify')));
+      await tester.pumpAndSettle();
+      expect(settings.chatNotify, isFalse);
+      expect(notify.cancels, greaterThan(before));
+      expect(notify.asked, 2, reason: 'switching off asks nothing');
+      settings.update((x) => x.chatNotify = true);
+      settings.resetToDefaults();
+      expect(settings.chatNotify, isFalse, reason: 'reset brings the default back');
+    });
+  });
 
   testWidgets(
     '«ثق بهالجهاز»: a PC that trusts the phone shows a shield and one tap connects with NO password; a PC that does not asks as before',

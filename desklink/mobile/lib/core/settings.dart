@@ -60,6 +60,7 @@ class AppSettings extends ChangeNotifier {
   bool lockOnEnd = kDefaultLockOnEnd;
   bool restartButtons = kDefaultRestartButtons;
   bool autoReturn = kDefaultAutoReturn;
+  bool chatNotify = kDefaultChatNotify;
   bool blankButton = kDefaultBlankButton;
   bool fileTransfer = kDefaultFileTransfer;
   int fileMaxMb = kDefaultFileMaxMb;
@@ -100,6 +101,7 @@ class AppSettings extends ChangeNotifier {
     lockEnd: 'lock_on_end',
     restartBtn: 'restart_buttons',
     autoReturn: 'auto_return',
+    chatNotify: 'chat_notify',
     blankBtn: 'blank_button',
     files: 'file_transfer',
     fileMb: 'file_max_mb',
@@ -168,6 +170,7 @@ class AppSettings extends ChangeNotifier {
     lockOnEnd = _prefs.getBool(_k.lockEnd) ?? lockOnEnd;
     restartButtons = _prefs.getBool(_k.restartBtn) ?? restartButtons;
     autoReturn = _prefs.getBool(_k.autoReturn) ?? autoReturn;
+    chatNotify = _prefs.getBool(_k.chatNotify) ?? chatNotify;
     blankButton = _prefs.getBool(_k.blankBtn) ?? blankButton;
     fileTransfer = _prefs.getBool(_k.files) ?? fileTransfer;
     fileMaxMb = (_prefs.getInt(_k.fileMb) ?? fileMaxMb).clamp(
@@ -285,6 +288,7 @@ class AppSettings extends ChangeNotifier {
     await _prefs.setBool(_k.lockEnd, lockOnEnd);
     await _prefs.setBool(_k.restartBtn, restartButtons);
     await _prefs.setBool(_k.autoReturn, autoReturn);
+    await _prefs.setBool(_k.chatNotify, chatNotify);
     await _prefs.setBool(_k.blankBtn, blankButton);
     await _prefs.setBool(_k.files, fileTransfer);
     await _prefs.setInt(_k.fileMb, fileMaxMb);
@@ -325,6 +329,7 @@ class AppSettings extends ChangeNotifier {
     s.lockOnEnd = kDefaultLockOnEnd;
     s.restartButtons = kDefaultRestartButtons;
     s.autoReturn = kDefaultAutoReturn;
+    s.chatNotify = kDefaultChatNotify;
     s.blankButton = kDefaultBlankButton;
     s.fileTransfer = kDefaultFileTransfer;
     s.fileMaxMb = kDefaultFileMaxMb;

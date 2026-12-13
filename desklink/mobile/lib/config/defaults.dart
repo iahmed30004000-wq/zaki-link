@@ -181,6 +181,7 @@ const int kMinFileMaxMb = 16, kMaxFileMaxMb = 4096, kFileMaxStepMb = 16;
 const bool kDefaultRestartButtons = true; // «restart the PC» / «restart the app» in the session menu (the PC's owner has the real say, on his side)
 const bool kDefaultBlankButton = true; // «hide the other screen» in the session menu (the PC's owner has the real say, on his side; it is a visual hiding only)
 const bool kDefaultAutoReturn = true; // come back by itself after a restart or a crash of the other app (with the one-time token)
+const bool kDefaultChatNotify = false; // a system notification for a chat message while the app is away (Android's permission is asked only when it is switched on)
 const bool kDefaultLockOnEnd = false; // ask the other PC to lock when I end the session (it must allow that on its side too)
 const bool kDefaultClipboardSync = true; // text only; only while a session is open; the clipboard as it was at the start is never sent
 const bool kDefaultAutoQuality =
