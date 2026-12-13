@@ -148,7 +148,8 @@ try {
   Check (-not (Get-Service $svc -ErrorAction SilentlyContinue)) 'uninstall: the service is gone'
   Check (-not (Test-Path (Join-Path $dataDir 'prelogin.json'))) 'uninstall: no pre-login credentials left'
   Check (@(Get-Process -Name 'zakilink-net' -ErrorAction SilentlyContinue).Count -eq 0) 'uninstall: no net process left'
-  Check (-not (Test-Path $installDir) -or @(Get-ChildItem $installDir -Force -ErrorAction SilentlyContinue).Count -eq 0) 'uninstall: the install folder is empty or gone'
+  # a running exe cannot be deleted: the helper renames its own running copy to *.removed (by design); nothing else may stay
+  Check (-not (Test-Path $installDir) -or @(Get-ChildItem $installDir -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -notlike '*.removed' }).Count -eq 0) 'uninstall: nothing but a renamed running copy is left in the install folder'
   Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
 }
 if ($script:failed) { exit 1 }
