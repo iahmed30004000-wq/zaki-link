@@ -791,7 +791,8 @@ void main() {
       await connected();
       await until(() => stored() != null);
       await until(() => prefs.getString('sess') != null, what: 'the session to be remembered');
-      v.endSession(notify: false); // the relay will not list it as live any more (the app was away too long)
+      host.send({'t': 'bye', 'to': v.me.id, 'reason': 'closed'}); // the relay no longer lists it as live (the app was away too long)
+      await until(() => v.sess == null);
       await reopen(prefsExtra: {'sess': '{"id":${host.id},"control":true,"files":false,"name":"x","monitor":0,"screens":[]}'});
       await until(() => v.sess != null, what: 'the reopened app to be let in by the key');
       expect(host.trustUses, greaterThan(0));
@@ -843,6 +844,7 @@ void main() {
       expect(secrets.data.keys.where((k) => k.startsWith('trust_') || k.startsWith('pw_') || k == 'return_token'), isEmpty);
       expect(v.isTrusted(host.id), isFalse);
       expect(settings.lastDeviceId, '');
+      expect(v.devices.ids, isEmpty, reason: 'the saved devices go too');
       expect(prefs.getString('sess'), isNull);
       expect(secrets.data['relay_id'], isNotNull, reason: 'the phone number at the relay is not an account: logging out keeps it');
     });

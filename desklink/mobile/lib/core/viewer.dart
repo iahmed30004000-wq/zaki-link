@@ -20,6 +20,7 @@ import 'protocol.dart';
 import 'relay.dart';
 import 'remote_keys.dart';
 import 'return_token.dart';
+import 'trust_token.dart';
 import 'settings.dart';
 
 /// A short message for the person (shown as a snack bar).
@@ -104,6 +105,8 @@ class Pending {
   Timer? retry;
   int bad = 0; // refusals of the token so far
   DateTime? until;
+  // «ثق بهالجهاز»: the long-lived key this PC gave; answers the challenge instead of a password (null = a password was typed)
+  TrustToken? trust;
 }
 
 class ViewerController extends ChangeNotifier {
@@ -219,6 +222,7 @@ class ViewerController extends ChangeNotifier {
       {}; // peers we said bye to: the relay echoes that bye to us too
   Map<String, Object?>? _lastMM;
   String _serverInUse = '';
+  final Map<int, TrustToken> _trust = {}; // «ثق بهالجهاز»: one long-lived key per PC that gave one (secure store); empty = none
   ReturnToken? _ret; // what the PC gave us to come back with (secure store); null = none
 
   final _notices = StreamController<Notice>.broadcast();
@@ -373,6 +377,10 @@ class ViewerController extends ChangeNotifier {
     if (_started) return;
     _started = true;
     me = await identities.load();
+    for (final id in await identities.trustIds()) {
+      final k = TrustToken.parse(await identities.loadTrust(id));
+      if (k != null && k.host == id) _trust[id] = k;
+    }
     _openLink();
     // the app was closed while the other PC was restarting: carry on waiting for it
     final r = ReturnToken.parse(await identities.loadReturn());
@@ -525,6 +533,10 @@ class ViewerController extends ChangeNotifier {
         final p = pending;
         if (p != null && p.returning && m['from'] == p.to) {
           _onReturnRejected(p, m['reason'] as String?);
+        } else if (p != null && p.trust != null && m['from'] == p.to && m['reason'] == 'bad_password') {
+          // the PC's owner revoked it (or switched trust off): the key is useless now, the person types the password
+          _dropTrust(p.to);
+          _failPending(t('err_trust_gone'), notifyPeer: false);
         } else if (p != null &&
             m['from'] == p.to &&
             !_retryUpdating(p, m['reason'] as String?)) {
@@ -637,24 +649,32 @@ class ViewerController extends ChangeNotifier {
       { return _setError(t('err_invalid_id')); }
     final id = int.parse(digits);
     final pw = normPw(pwRaw);
-    if (pw.isEmpty) return _setError(t('err_no_password'));
+    final key = pw.isEmpty ? _trust[id] : null; // a PC that trusts this phone needs no password; a typed password always wins
+    if (pw.isEmpty && key == null) return _setError(t('err_no_password'));
     if (id == me.id) return _setError(t('err_self'));
     if (!online) return _setError(t('err_not_connected'));
     if (pending != null || sess != null) return;
-    final p = Pending(id, pw);
+    final p = Pending(id, pw.isEmpty ? null : pw)..trust = key;
     p.timer = Timer(_handshakeTimeout, () => _failPending(t('err_timeout')));
     pending = p;
     connectingLabel = t('connecting');
     notifyListeners();
     _send({'t': 'connect', 'to': id});
     settings.update((s) => s.lastDeviceId = digits);
-    if (settings.rememberPassword) {
+    if (settings.rememberPassword && pw.isNotEmpty) {
       unawaited(identities.savePassword(digits, pw));
     }
   }
 
+  /// This PC's owner trusts this phone («ثق بهالجهاز»): it opens with no password.
+  bool isTrusted(int host) => _trust.containsKey(host);
+
   /// One tap on a device of the list: connects with its saved password. False when none is saved (the page then asks).
   Future<bool> connectSaved(String id) async {
+    if (_trust.containsKey(int.tryParse(id))) {
+      connect(id, '');
+      return true;
+    }
     final pw = await identities.passwordFor(id);
     if (pw == null) return false;
     connect(id, pw);
@@ -718,9 +738,34 @@ class ViewerController extends ChangeNotifier {
   /// Forget one device: its password and its place in the list.
   Future<void> forgetDevice(String id) async {
     await identities.forgetPassword(id);
+    final host = int.tryParse(id);
+    if (host != null) {
+      _trust.remove(host);
+      await identities.clearTrust(host);
+    }
     devices.remove(id);
     if (settings.lastDeviceId == id)
       { settings.update((s) => s.lastDeviceId = ''); }
+  }
+
+  /// «تسجيل خروج»: ends what is open and forgets everything this phone kept about other PCs: the keys they trusted it with, the
+  /// saved passwords, the list of devices, the last device, the way back after a restart and the memory of the session.
+  /// The phone's own number at the relay is not an account and stays.
+  Future<void> logout() async {
+    if (pending != null) cancelConnect();
+    if (sess != null) endSession();
+    final ids = {...devices.ids, ..._trust.keys.map((e) => '$e'), if (settings.lastDeviceId.isNotEmpty) settings.lastDeviceId};
+    for (final id in ids) {
+      await identities.forgetPassword(id);
+    }
+    _trust.clear();
+    await identities.clearAllTrust();
+    _dropReturn();
+    await identities.clearReturn();
+    devices.clear();
+    settings.update((s) => s.lastDeviceId = '');
+    await prefs.remove('sess');
+    notifyListeners();
   }
 
   @visibleForTesting
@@ -747,7 +792,7 @@ class ViewerController extends ChangeNotifier {
       { return; }
     p.nonce = m['nonce'] as String;
     try {
-      final mac = hmacHex(p.token != null ? 'RT:${p.token}' : p.pw!, p.nonce!);
+      final mac = hmacHex(p.trust?.macKey ?? (p.token != null ? 'RT:${p.token}' : p.pw!), p.nonce!);
       if (pending != p) return;
       p.pw = null; // the password is never kept
       _send({'t': 'auth', 'to': p.to, 'mac': mac});
@@ -876,6 +921,8 @@ class ViewerController extends ChangeNotifier {
     final id = o['id'] is num ? (o['id'] as num).toInt() : -1;
     if (!live.contains(id)) {
       unawaited(prefs.remove('sess'));
+      // the app was away too long for the relay to keep the session: a PC that trusts this phone lets it straight back in
+      if (_trust.containsKey(id) && online && pending == null && sess == null) connect('$id', '');
       return;
     }
     final info = parseAccept({
@@ -1368,6 +1415,8 @@ class ViewerController extends ChangeNotifier {
         }
       case 'return':
         if (s != null && from == s.id) _onReturnOffer(s, m);
+      case 'trust':
+        if (s != null && from == s.id) _onTrustOffer(s, m);
       case 'rec':
         // The PC records this session (its owner switched it on) and says so; it only does so because we announced that we show this.
         // `ago` = how long it has been recording, so the timer is right for a viewer that joined or came back later.
@@ -1427,6 +1476,21 @@ class ViewerController extends ChangeNotifier {
     if (!settings.autoReturn || !ReturnToken.validToken(m['token'])) return;
     final until = _now().add(Duration(minutes: ReturnToken.clampMinutes(m['minutes'])));
     _saveReturn(ReturnToken(host: s.id, token: m['token'] as String, until: until, name: s.info.name, restarting: s.restarting));
+  }
+
+  // the PC's owner trusts this phone and hands it a key (only from the PC we are in a session with)
+  void _onTrustOffer(Session s, Map<String, dynamic> m) {
+    if (!TrustToken.validToken(m['token'])) return;
+    final k = TrustToken(host: s.id, token: m['token'] as String, name: s.info.name);
+    _trust[s.id] = k;
+    unawaited(identities.saveTrust(s.id, k.toJson()));
+    notifyListeners();
+  }
+
+  void _dropTrust(int host) {
+    if (_trust.remove(host) == null) return;
+    unawaited(identities.clearTrust(host));
+    notifyListeners();
   }
 
   void _saveReturn(ReturnToken r) {

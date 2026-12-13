@@ -101,6 +101,7 @@ svg { width: 20px; height: 20px; flex: none; }
 .label { display: block; font-size: 13px; color: var(--muted); margin-block-end: 6px; }
 .check { display: flex; align-items: center; gap: 10px; margin-block: 10px; }
 .hint, .muted { color: var(--muted); font-size: 13px; }
+.trust-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 0; }
 .mono { font-family: Consolas, monospace; }
 .mono-input { font-family: Consolas, monospace; font-size: 20px; letter-spacing: .12em; text-transform: uppercase; }
 

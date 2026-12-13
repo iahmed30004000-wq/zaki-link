@@ -448,6 +448,35 @@ class _SettingsPageState extends State<SettingsPage> {
                     if (mounted) _toast('s_forgot');
                   },
                 ),
+                ListTile(
+                  key: const ValueKey('s-logout'),
+                  leading: const Icon(Icons.logout),
+                  title: Text(t('s_logout')),
+                  subtitle: Text(t('s_logout_hint')),
+                  onTap: () async {
+                    final ok = await showDialog<bool>(
+                      context: context,
+                      builder: (ctx) => AlertDialog(
+                        content: Text(t('s_logout_confirm')),
+                        actions: [
+                          TextButton(
+                            key: const ValueKey('s-logout-no'),
+                            onPressed: () => Navigator.pop(ctx, false),
+                            child: Text(t('no')),
+                          ),
+                          FilledButton(
+                            key: const ValueKey('s-logout-yes'),
+                            onPressed: () => Navigator.pop(ctx, true),
+                            child: Text(t('yes')),
+                          ),
+                        ],
+                      ),
+                    );
+                    if (ok != true) return;
+                    await c.logout();
+                    if (mounted) _toast('s_logged_out');
+                  },
+                ),
                 _Section(t('s_identity')),
                 ListTile(
                   title: Text(

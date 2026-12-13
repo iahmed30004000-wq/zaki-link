@@ -162,7 +162,15 @@ class _ConnectPageState extends State<ConnectPage> {
             icon: const Icon(Icons.edit, size: 18, color: kMutedColor),
             onPressed: () => showDeviceNameDialog(context, c.devices, d.id),
           ),
-          if (_saved.contains(d.id))
+          if (c.isTrusted(int.tryParse(d.id) ?? -1))
+            Icon(
+              Icons.verified_user,
+              key: ValueKey('trusted-${d.id}'),
+              size: 18,
+              color: kBrandLight,
+              semanticLabel: t('dev_trusted'),
+            )
+          else if (_saved.contains(d.id))
             Icon(
               Icons.key,
               size: 18,

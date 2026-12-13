@@ -21,6 +21,7 @@ class FakePc {
   final Uint8List picture;
   final List<Map<String, dynamic>> received = [];
   String? rejectReason;
+  String? trustKey; // «ثق بهالجهاز»: the long-lived key this PC accepts instead of the password ('TT:<key>')
 }
 
 class FakeRelaySocket extends Stream<dynamic> implements WebSocket {
@@ -64,7 +65,8 @@ class FakeRelaySocket extends Stream<dynamic> implements WebSocket {
           _emit({'t': 'challenge', 'from': pc.id, 'nonce': _nonce});
         }
       case 'auth':
-        if (m['mac'] != hmacHex(normPw(pc.password), _nonce ?? '')) {
+        final byKey = pc.trustKey != null && m['mac'] == hmacHex('TT:${pc.trustKey}', _nonce ?? '');
+        if (!byKey && m['mac'] != hmacHex(normPw(pc.password), _nonce ?? '')) {
           _emit({'t': 'reject', 'from': pc.id, 'reason': 'bad_password'});
         } else if (pc.rejectReason != null) {
           _emit({'t': 'reject', 'from': pc.id, 'reason': pc.rejectReason});

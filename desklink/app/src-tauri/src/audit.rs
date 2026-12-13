@@ -1,14 +1,17 @@
-//! Two small per-user files that must survive a restart of the app or of the PC (the page's own memory does not):
+//! Small per-user files that must survive a restart of the app or of the PC (the page's own memory does not):
 //!  * `audit.log`: one line per remote restart / return / kill / restart of the app. Capped (it is cut to its newest half
 //!    when it passes 256 KB), plain text, no secrets (never a token, never a password).
 //!  * `return.json`: the viewers allowed to come back after a restart (the page keeps the tokens in it protected with DPAPI).
 //!    Written and flushed to disk before anything restarts, which the page's own storage cannot promise.
+//!  * `trust.json`: the devices the owner chose to trust («ثق بهالجهاز», off by default), protected the same way. A file of its own:
+//!    revoking trust never touches the return tokens, and the other way round.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
 const LOG_MAX: u64 = 256 * 1024;
 const RETURN_MAX: usize = 16 * 1024;
+const TRUST_MAX: usize = 16 * 1024;
 
 pub fn app_dir() -> Option<PathBuf> {
     let base = std::env::var_os("LOCALAPPDATA").or_else(|| std::env::var_os("TEMP"))?;
@@ -58,6 +61,34 @@ pub fn save_return_in(dir: &Path, text: &str) -> Result<(), String> {
 pub fn load_return_in(dir: &Path) -> Option<String> {
     let s = std::fs::read_to_string(dir.join("return.json")).ok()?;
     (s.len() <= RETURN_MAX).then_some(s)
+}
+
+/// Same guarantees as `save_return_in`, for the trusted devices.
+pub fn save_trust_in(dir: &Path, text: &str) -> Result<(), String> {
+    if text.len() > TRUST_MAX {
+        return Err("too big".into());
+    }
+    serde_json::from_str::<serde_json::Value>(text).map_err(|_| "not json".to_string())?;
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let tmp = dir.join("trust.json.tmp");
+    let mut f = std::fs::File::create(&tmp).map_err(|e| e.to_string())?;
+    f.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
+    f.sync_all().map_err(|e| e.to_string())?;
+    drop(f);
+    std::fs::rename(&tmp, dir.join("trust.json")).map_err(|e| e.to_string())
+}
+
+pub fn load_trust_in(dir: &Path) -> Option<String> {
+    let s = std::fs::read_to_string(dir.join("trust.json")).ok()?;
+    (s.len() <= TRUST_MAX).then_some(s)
+}
+
+pub fn save_trust(text: &str) -> Result<(), String> {
+    save_trust_in(&app_dir().ok_or("no folder")?, text)
+}
+
+pub fn load_trust() -> Option<String> {
+    load_trust_in(&app_dir()?)
 }
 
 pub fn save_return(text: &str) -> Result<(), String> {

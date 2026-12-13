@@ -1918,6 +1918,64 @@ void main() {
   );
 
   testWidgets(
+    '«ثق بهالجهاز»: a PC that trusts the phone shows a shield and one tap connects with NO password; a PC that does not asks as before',
+    (tester) async {
+      await boot(tester);
+      await enterSession(tester);
+      final key = 'e' * 64;
+      socket.fromPc({'t': 'ctrl', 'op': 'trust', 'token': key});
+      await tester.pump();
+      await menuTap(tester, 'end');
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(find.byKey(const ValueKey('trusted-555000111')), findsOneWidget);
+      await shot(tester, boundary, '16-device-trusted');
+      pc.trustKey = key;
+      pc.received.clear();
+      await tester.tap(find.byKey(const ValueKey('dev-555000111')));
+      await tester.pump();
+      await settle(tester, 250);
+      expect(c.sess, isNotNull, reason: 'no password was typed or saved');
+      expect(pc.received.where((m) => m['t'] == 'connect'), hasLength(1));
+      // the other side stops trusting: the key is dropped, the person is told, and the shield is gone
+      await menuTap(tester, 'end');
+      await tester.pump(const Duration(milliseconds: 100));
+      pc.trustKey = null;
+      await tester.tap(find.byKey(const ValueKey('dev-555000111')));
+      await tester.pump();
+      await settle(tester, 250);
+      expect(c.sess, isNull);
+      expect(find.text(t('err_trust_gone')), findsOneWidget);
+      expect(find.byKey(const ValueKey('trusted-555000111')), findsNothing);
+    },
+  );
+
+  testWidgets('Settings: «تسجيل خروج» asks first, then forgets the devices, their keys and passwords', (tester) async {
+    await boot(tester, prefs: {'remember_pw': true});
+    await enterSession(tester);
+    socket.fromPc({'t': 'ctrl', 'op': 'trust', 'token': 'e' * 64});
+    await tester.pump();
+    await menuTap(tester, 'end');
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(c.isTrusted(555000111), isTrue);
+    await tester.tap(find.byKey(const ValueKey('b-settings')));
+    await tester.pumpAndSettle();
+    await reveal(tester, 's-logout');
+    await tester.tap(find.byKey(const ValueKey('s-logout')));
+    await tester.pumpAndSettle();
+    expect(find.text(t('s_logout_confirm')), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('s-logout-no')));
+    await tester.pumpAndSettle();
+    expect(c.isTrusted(555000111), isTrue, reason: 'cancelled: nothing is forgotten');
+    await tester.tap(find.byKey(const ValueKey('s-logout')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('s-logout-yes')));
+    await tester.pumpAndSettle();
+    expect(c.isTrusted(555000111), isFalse);
+    expect(c.devices.isEmpty, isTrue);
+    expect(secrets.data.keys.where((k) => k.startsWith('trust_') || k.startsWith('pw_')), isEmpty);
+  });
+
+  testWidgets(
     'device list: the pencil gives a device your own name; the PC reporting its name later does not overwrite it; empty brings the PC\'s name back',
     (tester) async {
       await boot(tester);
