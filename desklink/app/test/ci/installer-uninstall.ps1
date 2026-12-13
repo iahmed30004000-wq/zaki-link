@@ -24,6 +24,11 @@ Start-Process -FilePath $Installer -ArgumentList '/S' -Wait
 Check (Test-Path $exe) "installed $exe"
 Check (Test-Path (Join-Path $dir 'uninstall.exe')) 'uninstaller exists'
 Check (-not (Test-Path 'C:\Program Files\Zaki Link Helper\zakilink-helper.exe')) 'the SYSTEM helper service was NOT installed by the app installer'
+# the helper and the pre-login host's network process ship (with their signatures) next to the app; nothing of them is installed as a service
+foreach ($f in 'zakilink-helper.exe', 'zakilink-helper.exe.sig', 'zakilink-net.exe', 'zakilink-net.exe.sig') {
+  Check ((Get-ChildItem -Path $dir -Recurse -Filter $f -ErrorAction SilentlyContinue | Select-Object -First 1) -ne $null) "the installer ships $f"
+}
+Check (-not (Test-Path 'C:\Program Files\Zaki Link Helper\zakilink-net.exe')) 'zakilink-net.exe was NOT installed by the app installer'
 
 # what "start with Windows" stores
 $cmd = '"' + $exe + '" --autostart'

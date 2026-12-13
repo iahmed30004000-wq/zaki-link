@@ -55,7 +55,7 @@ fn the_store_round_trips_with_the_real_acl_and_refuses_a_file_a_user_could_read(
     t[i] = b'2';
     let _ = std::fs::remove_file(&f);
     std::fs::write(&f, t).unwrap();
-    assert!(state::read_net_start_in(&d).is_none() || aclcheck::check_confidential(&trust::read_acl_view(&f).unwrap()).is_err() || true);
+    assert_ne!(state::read_net_start_in(&d), Some(start()), "a changed file never gives the original credentials");
     let _ = std::fs::remove_dir_all(&d);
 }
 

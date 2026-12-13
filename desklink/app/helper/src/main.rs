@@ -124,11 +124,34 @@ fn real_main() -> i32 {
             unattended: has("--unattended"),
             dry_run: has("--dry-run"),
             expect_sha256: kv("--expect-sha256="),
+            with_net: has("--with-net"),
         };
         return match install::install(&opts) {
             Ok(()) => 0,
             Err(e) => {
                 eprintln!("install failed: {e}");
+                1
+            }
+        };
+    }
+    if mode == "--prelogin-set" {
+        let Some(h) = kv("--handoff=") else {
+            eprintln!("usage: --prelogin-set \"--handoff=<path>\" [--name N]");
+            return 2;
+        };
+        return match install::prelogin_set(&name, &h) {
+            Ok(()) => 0,
+            Err(e) => {
+                eprintln!("prelogin-set failed: {e}");
+                1
+            }
+        };
+    }
+    if mode == "--prelogin-clear" {
+        return match install::prelogin_clear(&name) {
+            Ok(()) => 0,
+            Err(e) => {
+                eprintln!("prelogin-clear failed: {e}");
                 1
             }
         };

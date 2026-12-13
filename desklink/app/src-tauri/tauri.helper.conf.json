@@ -3,7 +3,9 @@
   "bundle": {
     "resources": {
       "resources/zakilink-helper.exe": "zakilink-helper.exe",
-      "resources/zakilink-helper.exe.sig": "zakilink-helper.exe.sig"
+      "resources/zakilink-helper.exe.sig": "zakilink-helper.exe.sig",
+      "resources/zakilink-net.exe": "zakilink-net.exe",
+      "resources/zakilink-net.exe.sig": "zakilink-net.exe.sig"
     },
     "windows": {
       "nsis": {

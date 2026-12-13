@@ -465,6 +465,11 @@ pub fn install(source: Option<PathBuf>, unattended: bool, sas_policy: bool, expe
     if sas_policy {
         args.push_str(" --enable-sas-policy");
     }
+    // the pre-login host's relay process rides along when it ships next to the helper; the elevated installer only takes it if it is signed
+    // with the service key (otherwise it skips it and the install is exactly what it was)
+    if src.with_file_name("zakilink-net.exe").exists() {
+        args.push_str(" --with-net");
+    }
     match elevate::run_elevated(&src, &args, 180_000) {
         Elevated::Exited(0) => InstallOutcome::Done,
         Elevated::Declined => InstallOutcome::Declined,

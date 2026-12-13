@@ -193,8 +193,10 @@ jobs:
         run: |
           $sig = Get-Item desklink/app/src-tauri/resources/zakilink-helper.exe.sig -ErrorAction SilentlyContinue
           $pub = (Get-Content desklink/app/helper/service-pubkey.txt | Where-Object { $_.Trim() -and -not $_.StartsWith('#') } | Select-Object -First 1)
+          $netsig = Get-Item desklink/app/src-tauri/resources/zakilink-net.exe.sig -ErrorAction SilentlyContinue
           if ($env:SERVICE_SIGNING_PRIVATE_KEY) {
             if (-not $sig -or $sig.Length -lt 100) { throw 'SERVICE_SIGNING_PRIVATE_KEY is set but the helper has no signature' }
+            if (-not $netsig -or $netsig.Length -lt 100) { throw 'SERVICE_SIGNING_PRIVATE_KEY is set but zakilink-net.exe has no signature' }
             if (-not $pub) { Write-Host '::warning::the helper is signed, but desklink/app/helper/service-pubkey.txt is empty: no service will accept it until the public key is added' }
           } else {
             Write-Host '::notice::no SERVICE_SIGNING_PRIVATE_KEY: the service will not upgrade itself from this release (the button with UAC still works)'

@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 use windows::Win32::System::Com::CoTaskMemFree;
-use windows::Win32::UI::Shell::{FOLDERID_ProgramData, FOLDERID_ProgramFiles, SHGetKnownFolderPath, KNOWN_FOLDER_FLAG};
+use windows::Win32::UI::Shell::{FOLDERID_LocalAppData, FOLDERID_ProgramData, FOLDERID_ProgramFiles, SHGetKnownFolderPath, KNOWN_FOLDER_FLAG};
 use windows::core::GUID;
 
 /// Directory name under Program Files.
@@ -23,6 +23,11 @@ fn known_folder(id: &GUID) -> Option<PathBuf> {
 
 pub fn program_files() -> Option<PathBuf> {
     known_folder(&FOLDERID_ProgramFiles)
+}
+
+/// The LocalAppData of the account this process runs as (the hand-over file of 8-3c lives under it).
+pub fn local_app_data() -> Option<PathBuf> {
+    known_folder(&FOLDERID_LocalAppData)
 }
 
 pub fn program_data() -> Option<PathBuf> {
