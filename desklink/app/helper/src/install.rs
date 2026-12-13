@@ -442,6 +442,14 @@ pub struct StatusReport {
     pub pkg_ts: u64,
     /// raw SoftwareSASGeneration value, if set
     pub sas_policy: Option<u32>,
+    /// this helper has the pre-login bridge (8-3d): older ones do not report it
+    pub bridge: bool,
+    /// zakilink-net.exe sits beside the installed helper in the admin-only folder (it only gets there signed with the service key)
+    pub net_exe: bool,
+    /// the separate «allow before sign-in» switch is on (the credentials themselves are admin-only and never reported)
+    pub prelogin: bool,
+    /// the net process: off | connecting | online | refused | offline | yielded
+    pub net: String,
 }
 
 /// Is the service installed / running? (SCM, no elevation needed for these two rights.)
@@ -474,6 +482,10 @@ pub fn status(name: &str) -> StatusReport {
         sas_ready: sas::sas_ready(),
         pkg_ts: state::read_pkg_ts(),
         sas_policy: sas::read_policy(),
+        bridge: true,
+        net_exe: exe.parent().map(|d| d.join(NET_EXE)).map(|p| p.exists() && trust::verify_trusted_location(&p).is_ok()).unwrap_or(false),
+        prelogin: running && state::read_config_trusted().prelogin,
+        net: st.as_ref().map(|s| s.net.clone()).unwrap_or_default(),
     }
 }
 

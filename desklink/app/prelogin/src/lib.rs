@@ -8,7 +8,12 @@
 //! five wrong passwords lock the door for a minute for everybody; a MAC counts only for a challenge this core issued, once; pending
 //! requests are few and expire; junk never panics; the Debug text never shows the key or the password.
 
+pub mod bridge;
 pub mod net;
+/// The closed input events: one definition, the helper crate's own file (the closed language with the service carries them).
+#[path = "../../helper/src/shared/input_event.rs"]
+#[allow(dead_code)]
+pub mod input_event;
 /// The closed language with the service: one definition, the helper crate's own file.
 #[path = "../../helper/src/shared/netproto.rs"]
 #[allow(dead_code)]
@@ -162,6 +167,20 @@ impl HostCore {
         cfg.validate()?;
         let pw = norm_pw(&cfg.password);
         Ok(HostCore { cfg, pw, fails: 0, lock_until: 0, pending: BTreeMap::new(), sessions: BTreeSet::new(), screens: Vec::new() })
+    }
+
+    pub fn is_session(&self, from: u32) -> bool {
+        self.sessions.contains(&from)
+    }
+
+    /// Everybody accepted right now, in id order.
+    pub fn sessions(&self) -> Vec<u32> {
+        self.sessions.iter().copied().collect()
+    }
+
+    /// An accepted viewer that the permissions let drive the keyboard and mouse.
+    pub fn may_control(&self, from: u32) -> bool {
+        self.cfg.perms.control && self.is_session(from)
     }
 
     /// What the viewer is told about the screens in `accept` (the driver knows them; empty until it says).

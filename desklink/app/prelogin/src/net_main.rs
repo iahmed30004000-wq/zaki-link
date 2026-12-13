@@ -17,6 +17,8 @@ mod pipe {
     pub struct PipeCtl {
         f: File,
         buf: Vec<u8>,
+        /// bytes of `buf` already known to hold no newline (a picture is hundreds of KB: scan each byte once)
+        scanned: usize,
     }
 
     impl PipeCtl {
@@ -31,7 +33,7 @@ mod pipe {
             if pid != service_pid {
                 return Err(io::Error::new(io::ErrorKind::PermissionDenied, "the pipe is not served by the service"));
             }
-            Ok(PipeCtl { f, buf: Vec::new() })
+            Ok(PipeCtl { f, buf: Vec::new(), scanned: 0 })
         }
     }
 
@@ -39,11 +41,13 @@ mod pipe {
         /// Never blocks: bytes are read only when `PeekNamedPipe` says they are there (a blocking read would also block our writes on the same handle).
         fn poll_line(&mut self) -> io::Result<Option<Vec<u8>>> {
             loop {
-                if let Some(i) = self.buf.iter().position(|&b| b == b'\n') {
+                if let Some(i) = self.buf[self.scanned..].iter().position(|&b| b == b'\n').map(|i| i + self.scanned) {
                     let line: Vec<u8> = self.buf.drain(..=i).take(i).collect();
+                    self.scanned = 0;
                     return Ok(Some(line));
                 }
-                if self.buf.len() > netproto::MAX_LINE {
+                self.scanned = self.buf.len();
+                if self.buf.len() > netproto::MAX_FRAME_LINE {
                     return Err(io::ErrorKind::InvalidData.into());
                 }
                 let mut avail = 0u32;
@@ -51,8 +55,8 @@ mod pipe {
                 if avail == 0 {
                     return Ok(None);
                 }
-                let mut tmp = [0u8; 256];
-                let n = self.f.read(&mut tmp[..(avail as usize).min(256)])?;
+                let mut tmp = [0u8; 16 * 1024];
+                let n = self.f.read(&mut tmp[..(avail as usize).min(16 * 1024)])?;
                 if n == 0 {
                     return Err(io::ErrorKind::UnexpectedEof.into());
                 }

@@ -3,6 +3,7 @@
 //! side of the relay protocol (`HostCore`) to the relay: it can accept a password-checked viewer for control, nothing more. No screen, no
 //! input, no files yet (those need the agent bridge, a later step); it never writes a file and never starts a program.
 
+use crate::bridge::{frame_binary, viewer_act, ViewerAct};
 use crate::netproto::{self, NetMsg, NetState, NetStart, SvcMsg};
 use crate::{Config, Event, HostCore, Perms, Step};
 use std::io::{self, BufRead, Write};
@@ -14,7 +15,10 @@ use tungstenite::{Message, WebSocket};
 
 /// A text `ping` to the relay when nothing was sent for this long (the relay drops silent sockets).
 pub const PING_MS: u64 = 25_000;
-const READ_TICK: Duration = Duration::from_millis(500);
+/// How long one read waits: short, because the service's pictures and its stop are picked up between reads.
+const READ_TICK: Duration = Duration::from_millis(25);
+/// A write that cannot finish in this time means the relay link is dead: reconnect.
+const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// 1 s, doubling, at most 30 s.
 pub fn reconnect_delay_ms(failures: u32) -> u64 {
@@ -93,11 +97,13 @@ fn set_read_timeout(ws: &mut Ws) {
     match ws.get_mut() {
         MaybeTlsStream::Plain(s) => {
             let _ = s.set_read_timeout(Some(READ_TICK));
+            let _ = s.set_write_timeout(Some(WRITE_TIMEOUT));
             let _ = s.set_nodelay(true);
         }
         #[cfg(windows)]
         MaybeTlsStream::NativeTls(s) => {
             let _ = s.get_mut().set_read_timeout(Some(READ_TICK));
+            let _ = s.get_mut().set_write_timeout(Some(WRITE_TIMEOUT));
             let _ = s.get_mut().set_nodelay(true);
         }
         _ => {}
@@ -122,6 +128,39 @@ fn stop_requested(ctl: &mut dyn Ctl) -> bool {
         Ok(Some(l)) => matches!(netproto::parse_svc(&l), Ok(SvcMsg::Stop)),
         Err(_) => true, // the service is gone
     }
+}
+
+/// What the service said since the last look.
+enum FromService {
+    Nothing,
+    Stop,
+    /// pictures for the accepted viewers (only the newest one is worth sending: older ones are dropped)
+    Frame(Vec<u8>),
+}
+
+/// Take every line the service has sent. A line that is not in the closed language is ignored (the service sent it, it is not an attack
+/// surface; a `start` after the start is not obeyed either).
+fn from_service(ctl: &mut dyn Ctl) -> FromService {
+    let mut out = FromService::Nothing;
+    loop {
+        match ctl.poll_line() {
+            Ok(None) => return out,
+            Ok(Some(l)) => match netproto::parse_svc(&l) {
+                Ok(SvcMsg::Stop) => return FromService::Stop,
+                Ok(SvcMsg::Frame { jpeg }) => {
+                    if let Some(b) = netproto::decode_jpeg(&jpeg) {
+                        out = FromService::Frame(b);
+                    }
+                }
+                _ => {}
+            },
+            Err(_) => return FromService::Stop, // the service is gone
+        }
+    }
+}
+
+fn replaced(frame: &Option<tungstenite::protocol::CloseFrame<'_>>) -> bool {
+    frame.as_ref().map(|f| u16::from(f.code) == 4000 && f.reason == netproto::REPLACED).unwrap_or(false)
 }
 
 /// Wait (bounded) for the one `start` line.
@@ -170,10 +209,25 @@ pub fn run(ctl: &mut dyn Ctl) -> i32 {
                 let _ = ws.send(Message::Text(core.register_msg(false).to_string()));
                 let mut last_sent = now_ms(t0);
                 loop {
-                    if stop_requested(ctl) {
-                        let _ = ws.close(None);
-                        let _ = status(ctl, NetState::Offline, None);
-                        return 0;
+                    match from_service(ctl) {
+                        FromService::Stop => {
+                            let _ = ws.close(None);
+                            let _ = status(ctl, NetState::Offline, None);
+                            return 0;
+                        }
+                        FromService::Frame(jpeg) => {
+                            let mut dead = false;
+                            for v in core.sessions() {
+                                if core.is_session(v) && ws.send(Message::Binary(frame_binary(v, &jpeg))).is_err() {
+                                    dead = true;
+                                    break;
+                                }
+                            }
+                            if dead {
+                                break;
+                            }
+                        }
+                        FromService::Nothing => {}
                     }
                     let now = now_ms(t0);
                     let tick = core.tick(now);
@@ -190,6 +244,16 @@ pub fn run(ctl: &mut dyn Ctl) -> i32 {
                         Ok(Message::Text(t)) => {
                             let Ok(v) = serde_json::from_str::<serde_json::Value>(&t) else { continue };
                             let step = core.on_message(now_ms(t0), nonce(), &v);
+                            // a viewer that was accepted may type, click and ask for a picture: the service decides what that is worth
+                            if let Some(from) = v.get("from").and_then(serde_json::Value::as_u64).and_then(|f| u32::try_from(f).ok()) {
+                                if core.may_control(from) {
+                                    let _ = match viewer_act(&v) {
+                                        Some(ViewerAct::Input(ev)) => ctl.send(&NetMsg::Input { from, ev }),
+                                        Some(ViewerAct::Refresh) => ctl.send(&NetMsg::Refresh { from }),
+                                        None => Ok(()),
+                                    };
+                                }
+                            }
                             if !send_all(&mut ws, &step) {
                                 break;
                             }
@@ -214,7 +278,14 @@ pub fn run(ctl: &mut dyn Ctl) -> i32 {
                                 }
                             }
                         }
-                        Ok(Message::Close(_)) => break,
+                        Ok(Message::Close(f)) => {
+                            if replaced(&f) {
+                                // the person's own app took the id (same id + key): step aside for good, the service decides when to come back
+                                let _ = status(ctl, NetState::Offline, Some(netproto::REPLACED));
+                                return 0;
+                            }
+                            break;
+                        }
                         Ok(_) => {}
                         Err(tungstenite::Error::Io(e)) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {}
                         Err(_) => break,

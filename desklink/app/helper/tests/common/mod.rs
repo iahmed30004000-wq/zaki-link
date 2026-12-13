@@ -52,6 +52,7 @@ impl TestServer {
             server_exe: None,
             one_shot: false,
             verify_client: false,
+            client_pid: None,
             client_image: None,
             expires: None,
             nonce: None,

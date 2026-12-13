@@ -61,6 +61,8 @@ pub struct ServerCfg {
     pub verify_client: bool,
     /// best-effort: the client's image must be this path (the app that asked for the arming)
     pub client_image: Option<String>,
+    /// the bridge agent (8-3d): the only client is this process (the service that started us)
+    pub client_pid: Option<u32>,
     /// the arming window: the agent stops serving when it runs out
     pub expires: Option<Duration>,
     /// the secret every Hello must carry (given by the app that asked for the arming); None = not required
@@ -100,11 +102,14 @@ pub fn serve(cfg: &ServerCfg, stop: &StopSignal) -> io::Result<()> {
 }
 
 fn client_ok(pipe: &ServerPipe, cfg: &ServerCfg) -> bool {
-    if !cfg.verify_client && cfg.client_image.is_none() {
+    if !cfg.verify_client && cfg.client_image.is_none() && cfg.client_pid.is_none() {
         return true;
     }
     let mut pid = 0u32;
     if unsafe { GetNamedPipeClientProcessId(pipe.raw(), &mut pid) }.is_err() || pid == 0 {
+        return false;
+    }
+    if !crate::shared::bridge::bridge_client_ok(cfg.client_pid, pid) {
         return false;
     }
     if cfg.verify_client && (process_session(pid).is_none() || process_session(pid) != own_session()) {

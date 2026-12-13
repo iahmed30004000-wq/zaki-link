@@ -170,6 +170,12 @@ fn real_main() -> i32 {
     if agent_mode {
         gdi::set_dpi_aware();
         let dev = mode == "--dev-agent";
+        let bridge = !dev && has("--bridge");
+        let service_pid = arg_value(rest, "--service-pid").and_then(|v| v.parse::<u32>().ok()).filter(|p| *p != 0);
+        if bridge && service_pid.is_none() {
+            eprintln!("--bridge needs --service-pid");
+            return 1;
+        }
         let (sddl, inject, force, log) = if dev {
             let sid = match winutil::current_user_sid() {
                 Ok(s) => s,
@@ -185,6 +191,9 @@ fn real_main() -> i32 {
                     return 1;
                 }
             }
+        } else if bridge {
+            // the bridge agent (8-3d): no user (nobody may be signed in), served on a SYSTEM-only pipe to the service process alone
+            (zakilink_helper::shared::proto::SERVICE_PIPE_SDDL.to_string(), true, false, false)
         } else {
             let Some(sid) = arg_value(rest, "--user-sid") else {
                 eprintln!("--session-helper needs --user-sid");
@@ -242,6 +251,7 @@ fn real_main() -> i32 {
             one_shot: !dev,
             verify_client: !dev,
             client_image,
+            client_pid: if bridge { service_pid } else { None },
             nonce,
             first_client_within: if dev { None } else { Some(Duration::from_secs(20)) },
             expires,

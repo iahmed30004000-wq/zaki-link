@@ -131,6 +131,31 @@ fn a_client_with_the_right_image_is_served() {
     assert_eq!(p, PROTO);
 }
 
+/// 8-3d: the bridge agent's only client is the process whose pid it was given (the service), checked on the real pipe.
+#[test]
+fn the_bridge_agent_serves_only_the_pid_it_was_given() {
+    let wrong = std::process::id().wrapping_add(1);
+    let srv = TestServer::start_cfg(|c| c.client_pid = Some(wrong));
+    let mut c = srv.connect();
+    c.hello().ok();
+    let mut got = None;
+    let end = Instant::now() + Duration::from_secs(4);
+    while Instant::now() < end && got.is_none() {
+        match c.recv(Duration::from_millis(100)) {
+            Ok(Some(Incoming::Ctrl(HelperMsg::Err { code }))) => got = Some(code),
+            Ok(_) => {}
+            Err(_) => break,
+        }
+    }
+    assert_eq!(got.as_deref(), Some("client_rejected"), "another pid is not the service");
+    drop(c);
+
+    let srv = TestServer::start_cfg(|c| c.client_pid = Some(std::process::id()));
+    let mut c = srv.connect();
+    let (p, _, _) = hello_ack(&mut c);
+    assert_eq!(p, PROTO, "the right pid is served");
+}
+
 /* ------------------------------------------------------------- SAS truthfulness (fake service) */
 
 /// A fake service pipe that answers every request with `reply` (K = sent, P = policy off ...).
