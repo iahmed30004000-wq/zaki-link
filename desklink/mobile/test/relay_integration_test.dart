@@ -108,7 +108,7 @@ void main() {
     expect(v.sess!.info.screens.length, 2);
     expect(v.sess!.info.monitor, 0, reason: 'the primary screen');
     final hello = await host.next((m) => m['t'] == 'hello', fromStart: true);
-    expect(hello['caps'], {'fa': true, 'aq': true, 'rec': true}, reason: 'JPEG with flow control only (no h264 / voice / files in phase 1); rec = this app shows the permanent «recording» banner, which is what lets a PC record at all');
+    expect(hello['caps'], {'fa': true, 'aq': true, 'rec': true, 'mv': 1}, reason: 'JPEG with flow control only (no h264 / voice / files in phase 1); rec = this app shows the permanent «recording» banner, which is what lets a PC record at all; mv = it knows the control state / take-control messages of «more than one mouse»');
     expect(hello['name'], t('device_name'));
     final cfg = await host.next((m) => m['t'] == 'ctrl' && m['op'] == 'cfg', fromStart: true);
     expect(cfg['fps'], 15);

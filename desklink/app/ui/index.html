@@ -13,6 +13,7 @@
   <script src="secure-gate.js" defer></script>
   <script src="lock-gate.js" defer></script>
   <script src="link-gate.js" defer></script>
+  <script src="mv-gate.js" defer></script>
   <script src="return-gate.js" defer></script>
   <script src="blank-gate.js" defer></script>
   <script src="rec-gate.js" defer></script>
@@ -130,6 +131,7 @@
             <option value="quality" data-i18n="q_quality"></option>
           </select></label>
         <label class="inline" id="viewonly-wrap"><input type="checkbox" id="viewonly"><span data-i18n="view_only"></span></label>
+        <button type="button" class="btn small" id="btn-take" hidden></button>
         <button type="button" class="icon-btn" id="btn-side" data-i18n-label="chat" data-i18n-title="chat" aria-pressed="false"><svg><use href="#i-chat"/></svg><span id="unread" class="unread" hidden></span></button>
         <button type="button" class="icon-btn" id="btn-sound" aria-pressed="false" data-i18n-label="audio_toggle" data-i18n-title="audio_toggle" hidden><svg><use href="#i-sound"/></svg></button>
         <button type="button" class="icon-btn" id="btn-voice" aria-pressed="false" data-i18n-label="voice_toggle" data-i18n-title="voice_toggle" hidden><svg><use href="#i-mic"/></svg></button>
@@ -285,6 +287,16 @@
         <label class="inline"><span data-i18n="set_rec_cap"></span>
           <input type="number" id="set-rec-cap" min="100" max="102400" step="100" inputmode="numeric"></label>
         <button type="button" class="btn small" id="set-rec-open" data-i18n="set_rec_open"></button>
+      </div>
+      <label class="check"><input type="checkbox" id="set-mv"><span data-i18n="set_mv"></span></label>
+      <p class="hint" data-i18n="set_mv_hint"></p>
+      <div class="rec-opts">
+        <label class="inline"><span data-i18n="set_mvmax"></span>
+          <input type="number" id="set-mvmax" min="2" max="8" step="1" inputmode="numeric"></label>
+        <label class="inline"><span data-i18n="set_mvmode"></span>
+          <select id="set-mvmode"><option value="ask" data-i18n="set_mvmode_ask"></option><option value="host" data-i18n="set_mvmode_host"></option></select></label>
+        <label class="check"><input type="checkbox" id="set-mvptr"><span data-i18n="set_mvptr"></span></label>
+        <label class="check"><input type="checkbox" id="set-mvlbl"><span data-i18n="set_mvlbl"></span></label>
       </div>
       <label class="inline"><span data-i18n="set_ptrsize"></span>
         <input type="range" id="set-ptrsize" min="20" max="200" step="5"> <output id="set-ptrsize-out"></output></label>

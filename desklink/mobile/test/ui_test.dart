@@ -1164,6 +1164,7 @@ void main() {
         'fa': true,
         'aq': true,
         'rec': true,
+        'mv': 1,
       });
       expect(
         pc.received
@@ -1644,6 +1645,92 @@ void main() {
     expect(c.chatUnread, 0);
   });
 
+  testWidgets('more than one mouse: the phone says it knows it (caps.mv), draws the other viewers\' pointers with their names, and a host that never sends the new messages changes nothing', (tester) async {
+    await boot(tester);
+    await enterSession(tester);
+    final hello = pc.received.where((m) => m['t'] == 'hello').toList();
+    expect(hello, isNotEmpty);
+    expect((hello.first['caps'] as Map)['mv'], 1);
+    expect(find.byKey(const ValueKey('ghost-777')), findsNothing);
+    await openMenu(tester);
+    expect(find.byKey(const ValueKey('menu-take')), findsNothing, reason: 'no ctl_state from the host: no take entry');
+    await closeMenuByTapOutside(tester);
+    socket.fromPc({'t': 'roster', 'list': [{'id': c.me.id, 'name': 'أنا', 'color': '#ff0000'}, {'id': 777, 'name': 'سامي', 'color': '#00aa00'}]});
+    socket.fromPc({'t': 'cursors', 'ctl': 777, 'list': [{'id': 777, 'x': 0.5, 'y': 0.5}]});
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(find.byKey(const ValueKey('ghost-777')), findsOneWidget);
+    expect(find.descendant(of: find.byKey(const ValueKey('ghost-777')), matching: find.text('سامي')), findsOneWidget, reason: 'named');
+    await shot(tester, boundary, '20-other-pointer');
+    // the pointer follows
+    final before = tester.getTopLeft(find.byKey(const ValueKey('ghost-777')));
+    socket.fromPc({'t': 'cursors', 'ctl': 777, 'list': [{'id': 777, 'x': 0.8, 'y': 0.7}]});
+    await tester.pump();
+    expect(tester.getTopLeft(find.byKey(const ValueKey('ghost-777'))).dx, greaterThan(before.dx));
+    // names off at the host (lbl:false): the pointer stays, the name goes
+    socket.fromPc({'t': 'cursors', 'ctl': 777, 'lbl': false, 'list': [{'id': 777, 'x': 0.8, 'y': 0.7}]});
+    await tester.pump();
+    expect(find.descendant(of: find.byKey(const ValueKey('ghost-777')), matching: find.text('سامي')), findsNothing);
+    expect(find.byKey(const ValueKey('ghost-777')), findsOneWidget);
+    // a pointer that is no longer in the list disappears; my own is never drawn
+    socket.fromPc({'t': 'cursors', 'ctl': null, 'list': [{'id': c.me.id, 'x': 0.1, 'y': 0.1}]});
+    await tester.pump();
+    expect(find.byKey(const ValueKey('ghost-777')), findsNothing);
+    expect(find.byKey(ValueKey('ghost-${c.me.id}')), findsNothing, reason: 'my own pointer is the one I am moving');
+  });
+
+  testWidgets('more than one mouse: «خُذ التحكم» / «رجّع التحكم» / waiting for the host / denied, all from the host\'s control state', (tester) async {
+    await boot(tester);
+    await enterSession(tester);
+    socket.fromPc({'t': 'ctrl', 'op': 'ctl_state', 'holder': 777, 'host': false, 'mode': 'ask', 'control': true});
+    await tester.pump();
+    await openMenu(tester);
+    expect(find.byKey(const ValueKey('menu-take')), findsOneWidget);
+    expect(find.text(t('mv_take')), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('menu-take')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(pc.received.where((m) => m['t'] == 'ctrl' && m['op'] == 'ctl_take').length, 1);
+    // the host says it is mine now
+    socket.fromPc({'t': 'ctrl', 'op': 'ctl_state', 'holder': c.me.id, 'host': false, 'mode': 'ask', 'control': true});
+    await tester.pump();
+    await openMenu(tester);
+    expect(find.text(t('mv_release')), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('menu-take')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(pc.received.where((m) => m['t'] == 'ctrl' && m['op'] == 'ctl_release').length, 1);
+    // mode «host»: asking waits for the host, and a second tap sends nothing more
+    socket.fromPc({'t': 'ctrl', 'op': 'ctl_state', 'holder': 777, 'host': false, 'mode': 'host', 'control': true});
+    await tester.pump();
+    await menuTap(tester, 'take');
+    expect(pc.received.where((m) => m['t'] == 'ctrl' && m['op'] == 'ctl_take').length, 2);
+    await openMenu(tester);
+    expect(find.text(t('mv_waiting')), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('menu-take')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(pc.received.where((m) => m['t'] == 'ctrl' && m['op'] == 'ctl_take').length, 2, reason: 'already asked: nothing more is sent');
+    // denied is explained
+    socket.fromPc({'t': 'ctrl', 'op': 'ctl_denied', 'reason': 'view_only'});
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(find.text(t('mv_denied_view_only')), findsOneWidget);
+    await tester.pump(const Duration(seconds: 5));
+    // a watch-only viewer has no entry; and «off» removes it
+    socket.fromPc({'t': 'ctrl', 'op': 'ctl_state', 'holder': 777, 'host': false, 'mode': 'ask', 'control': false});
+    await tester.pump();
+    await openMenu(tester);
+    expect(find.byKey(const ValueKey('menu-take')), findsNothing);
+    await closeMenuByTapOutside(tester);
+    socket.fromPc({'t': 'ctrl', 'op': 'ctl_state', 'holder': 777, 'host': false, 'mode': 'ask', 'control': true});
+    await tester.pump();
+    socket.fromPc({'t': 'ctrl', 'op': 'ctl_state', 'off': true});
+    await tester.pump();
+    await openMenu(tester);
+    expect(find.byKey(const ValueKey('menu-take')), findsNothing, reason: 'the host switched it off');
+  });
+
   testWidgets('files: the entry is always in the menu, says in plain words why it cannot be used, and the sheet explains how a file goes each way', (tester) async {
     await boot(tester, files: false);   // phone switch off AND the PC did not allow files
     await enterSession(tester);
@@ -1723,6 +1810,7 @@ void main() {
       'fa': true,
       'aq': false,
       'rec': true,
+      'mv': 1,
     });
   });
 
