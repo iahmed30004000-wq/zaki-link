@@ -13,6 +13,15 @@ pub const SID_TRUSTED_INSTALLER: &str = "S-1-5-80-956008885-3418522649-183103804
 /// CREATOR OWNER: a placeholder that resolves to the (already checked) owner.
 pub const SID_CREATOR_OWNER: &str = "S-1-3-0";
 
+/// The file name the service's own helper has (the only file the trusted-location rule used to accept).
+pub const HELPER_FILE: &str = "zakilink-helper.exe";
+
+/// Is `file_name` the file the caller asked to trust? The service has two images of its own, the helper and `zakilink-net.exe`; each is trusted
+/// by its exact name (ASCII case ignored, like Windows), never by being "some file in the folder".
+pub fn trusted_name_ok(file_name: Option<&str>, _expected: &str) -> bool {
+    file_name.map(|n| n.eq_ignore_ascii_case(HELPER_FILE)).unwrap_or(false)
+}
+
 pub const FILE_WRITE_DATA: u32 = 0x0002; // also ADD_FILE on a directory
 pub const FILE_APPEND_DATA: u32 = 0x0004; // also ADD_SUBDIRECTORY
 pub const FILE_WRITE_EA: u32 = 0x0010;

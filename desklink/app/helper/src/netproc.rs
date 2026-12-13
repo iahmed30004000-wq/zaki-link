@@ -52,7 +52,7 @@ pub fn session_ended() {
 
 fn set_state(i: u8) {
     // the supervisor sleeps until something happens: a change here must wake it so the status file shows it
-    if NET_STATE.swap(i, Ordering::SeqCst) != i {
+    if netproto::net_change_wakes(NET_STATE.swap(i, Ordering::SeqCst), i) {
         crate::service::wake();
     }
 }
