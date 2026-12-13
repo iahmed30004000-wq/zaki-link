@@ -1,0 +1,2 @@
+# The PUBLIC half of the key that signs zakilink-helper.exe for the service's self-upgrade (not the app updater's key).
+# Empty = no self-upgrade is accepted by anyone (the upgrade button with UAC keeps working). See docs/STATE.md, "بيستنى أحمد".

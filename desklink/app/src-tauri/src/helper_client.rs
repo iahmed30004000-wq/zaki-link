@@ -404,6 +404,10 @@ pub fn offer_upgrade(bundled: Option<PathBuf>) -> UpgradeOutcome {
         return UpgradeOutcome::NotNeeded;
     }
     let Some(src) = bundled.filter(|p| p.exists()) else { return UpgradeOutcome::NotNeeded };
+    // this build carries no service key (the owner has not added one): the service would refuse anyway, so do not even ask
+    if upgrade::service_pubkey().is_none() {
+        return UpgradeOutcome::NotNeeded;
+    }
     let st = status(true);
     if !st.ok || !st.unattended || st.armed || parse_ver(&st.ver) < SELF_UPGRADE_FROM {
         return UpgradeOutcome::NotNeeded;

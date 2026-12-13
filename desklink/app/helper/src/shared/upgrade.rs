@@ -14,8 +14,10 @@ use minisign_verify::{PublicKey, Signature};
 use std::io;
 use std::path::Path;
 
-/// `plugins.updater.pubkey` of src-tauri/tauri.conf.json (a test keeps the two equal).
-pub const UPDATER_PUBKEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEJDQzk1ODAxOUE1ODYwMzYKUldRMllGaWFBVmpKdkNaV29SV1NXNDBIT3FlYmxxT1ZLU0Y1VEg2RVdiejYzR3YycjhMRVV1LzkK";
+/// The service's OWN public key (a different key from the app updater's, so a leaked app-release key is not code execution as SYSTEM).
+/// Lives in `helper/service-pubkey.txt` (public, one line, `#` comments allowed); EMPTY until the owner adds it, and then no self-upgrade
+/// is ever accepted (the upgrade button with UAC keeps working as before).
+const SERVICE_PUBKEY_FILE: &str = include_str!("../../service-pubkey.txt");
 /// Largest helper file accepted (the real one is about 1 MB) and largest signature file.
 pub const MAX_EXE: usize = 16 * 1024 * 1024;
 pub const MAX_SIG: usize = 4 * 1024;
@@ -33,6 +35,8 @@ pub enum UpgradeError {
     Bad,
     /// genuine, but signed for another file name
     WrongFile,
+    /// this build has no service key (the owner has not added one): nothing can be accepted
+    NoKey,
 }
 
 impl UpgradeError {
@@ -42,6 +46,7 @@ impl UpgradeError {
             UpgradeError::NoSignature => "no_signature",
             UpgradeError::BadSignature | UpgradeError::BadKey | UpgradeError::Bad => "bad_signature",
             UpgradeError::WrongFile => "wrong_file",
+            UpgradeError::NoKey => "no_key",
         }
     }
 }
@@ -85,6 +90,27 @@ pub fn verify(bytes: &[u8], sig_b64: &str, pubkey_b64: &str, expected_name: &str
         return Err(UpgradeError::WrongFile);
     }
     Ok(Verified { timestamp: ts.ok_or(UpgradeError::BadSignature)? })
+}
+
+/// The first line of the key file that is neither empty nor a `#` comment, if it looks like a key (no spaces inside).
+pub fn parse_pubkey_file(text: &str) -> Option<String> {
+    let line = text.lines().map(str::trim).find(|l| !l.is_empty() && !l.starts_with('#'))?;
+    if line.chars().any(char::is_whitespace) {
+        return None;
+    }
+    Some(line.to_string())
+}
+
+/// The service's public key of this build, if the owner added one.
+pub fn service_pubkey() -> Option<&'static str> {
+    static KEY: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    KEY.get_or_init(|| parse_pubkey_file(SERVICE_PUBKEY_FILE)).as_deref()
+}
+
+/// `verify` with the service's own key and the helper's file name (the only thing the service and the installer ever accept).
+pub fn verify_for_service(bytes: &[u8], sig_b64: &str) -> Result<Verified, UpgradeError> {
+    let key = service_pubkey().ok_or(UpgradeError::NoKey)?;
+    verify(bytes, sig_b64, key, HELPER_EXE_NAME)
 }
 
 /// The signing time written in a signature file, WITHOUT checking the signature (the app uses it only to decide whether to ask; the

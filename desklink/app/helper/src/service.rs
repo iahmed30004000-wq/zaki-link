@@ -516,7 +516,7 @@ fn handle_line_client(pipe: &crate::pipe::ServerPipe, kind: PipeKind) -> ctl::Ct
 /// Order matters: who asks / not while armed -> path shape -> read both files with the CALLER's rights, once, into memory ->
 /// signature + name -> strictly newer than the installed one -> write exactly those bytes -> record the signing time -> restart.
 fn handle_upgrade(pipe: &crate::pipe::ServerPipe, kind: PipeKind, elevated_admin: bool, exe_path: &str) -> ctl::CtlResp {
-    use crate::shared::upgrade::{self, HELPER_EXE_NAME, MAX_EXE, MAX_SIG, UPDATER_PUBKEY};
+    use crate::shared::upgrade::{self, MAX_EXE, MAX_SIG};
     // the arming lock is held for the whole job: nobody can arm while the files are being replaced
     let Ok(arm) = ARM.lock() else { return ctl::CtlResp::error("internal") };
     if let Err(c) = upgrade::gate(kind, elevated_admin, UNATTENDED.load(Ordering::SeqCst), arm.armed(now_ms()).is_some()) {
@@ -536,7 +536,7 @@ fn handle_upgrade(pipe: &crate::pipe::ServerPipe, kind: PipeKind, elevated_admin
         return ctl::CtlResp::error(upgrade::UpgradeError::NoSignature.code());
     };
     let Ok(sig) = String::from_utf8(sig) else { return ctl::CtlResp::error(upgrade::UpgradeError::Bad.code()) };
-    let ts = match upgrade::verify(&bytes, &sig, UPDATER_PUBKEY, HELPER_EXE_NAME) {
+    let ts = match upgrade::verify_for_service(&bytes, &sig) {
         Ok(v) => v.timestamp,
         Err(e) => return ctl::CtlResp::error(e.code()),
     };

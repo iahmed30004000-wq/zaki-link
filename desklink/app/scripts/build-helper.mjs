@@ -26,5 +26,5 @@ const out = join(root, 'src-tauri', 'resources');
 mkdirSync(out, { recursive: true });
 copyFileSync(built, join(out, 'zakilink-helper.exe'));
 const { signed } = signFile(join(out, 'zakilink-helper.exe'), { cwd: root });
-console.log(signed ? 'signed the helper for the updater key (the service checks this before it upgrades itself)' : 'no signing key here: staged an empty signature (the service will not upgrade itself from this build)');
+console.log(signed ? 'signed the helper with the service key (the service checks this before it upgrades itself)' : 'no service signing key here: staged an empty signature (the service will not upgrade itself from this build)');
 console.log(`staged ${join(out, 'zakilink-helper.exe')} (${(size / 1024).toFixed(0)} KB)`);

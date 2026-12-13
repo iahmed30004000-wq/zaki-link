@@ -115,11 +115,11 @@ pub fn is_elevated() -> bool {
 /// The signing time of `bytes` according to the `<exe>.sig` that ships beside the file, only if that signature really verifies
 /// (anything else: unknown, 0).
 fn signed_ts(exe: &Path, bytes: &[u8]) -> Option<u64> {
-    use crate::shared::upgrade::{self, HELPER_EXE_NAME, MAX_SIG, UPDATER_PUBKEY};
+    use crate::shared::upgrade::{self, MAX_SIG};
     let mut sig = exe.as_os_str().to_owned();
     sig.push(".sig");
     let sig = std::fs::read(Path::new(&sig)).ok().filter(|b| b.len() <= MAX_SIG)?;
-    upgrade::verify(bytes, std::str::from_utf8(&sig).ok()?, UPDATER_PUBKEY, HELPER_EXE_NAME).ok().map(|v| v.timestamp)
+    upgrade::verify_for_service(bytes, std::str::from_utf8(&sig).ok()?).ok().map(|v| v.timestamp)
 }
 
 pub fn install(o: &InstallOpts) -> io::Result<()> {

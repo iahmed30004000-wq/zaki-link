@@ -10,6 +10,9 @@
 # ANDROID_KEY_PASSWORD, TAURI_SIGNING_PRIVATE_KEY (the content of the updater key file; TAURI_SIGNING_PRIVATE_KEY_PASSWORD only if it has one),
 # UPDATE_TOKEN (the relay's upload token), UPDATE_BASE_URL (the relay's https address, no trailing slash). A missing one fails the
 # run on purpose: a merge that cannot be released must be seen, not skipped.
+# OPTIONAL: SERVICE_SIGNING_PRIVATE_KEY (+ SERVICE_SIGNING_PRIVATE_KEY_PASSWORD only if it has one): the key that signs zakilink-helper.exe
+# for the service's self-upgrade (its public half is desklink/app/helper/service-pubkey.txt). Without it the release goes out as usual and the
+# service just does not upgrade itself (the upgrade button with UAC stays the way).
 name: release
 
 on:
@@ -161,6 +164,8 @@ jobs:
       NOTES: ${{ needs.version.outputs.notes }}
       TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
       TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+      SERVICE_SIGNING_PRIVATE_KEY: ${{ secrets.SERVICE_SIGNING_PRIVATE_KEY }}
+      SERVICE_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.SERVICE_SIGNING_PRIVATE_KEY_PASSWORD }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -183,11 +188,17 @@ jobs:
       - name: build the installer (helper + NSIS bundle, signed for the updater)
         working-directory: desklink/app
         run: npm run build
-      - name: the helper shipped in this release is signed (the service checks it before it upgrades itself)
+      - name: the helper's signature (service self-upgrade)
         shell: pwsh
         run: |
           $sig = Get-Item desklink/app/src-tauri/resources/zakilink-helper.exe.sig -ErrorAction SilentlyContinue
-          if (-not $sig -or $sig.Length -lt 100) { throw 'the helper has no signature: the installed service could not upgrade itself from this release' }
+          $pub = (Get-Content desklink/app/helper/service-pubkey.txt | Where-Object { $_.Trim() -and -not $_.StartsWith('#') } | Select-Object -First 1)
+          if ($env:SERVICE_SIGNING_PRIVATE_KEY) {
+            if (-not $sig -or $sig.Length -lt 100) { throw 'SERVICE_SIGNING_PRIVATE_KEY is set but the helper has no signature' }
+            if (-not $pub) { Write-Host '::warning::the helper is signed, but desklink/app/helper/service-pubkey.txt is empty: no service will accept it until the public key is added' }
+          } else {
+            Write-Host '::notice::no SERVICE_SIGNING_PRIVATE_KEY: the service will not upgrade itself from this release (the button with UAC still works)'
+          }
       - name: install, upgrade, uninstall
         shell: pwsh
         run: |
