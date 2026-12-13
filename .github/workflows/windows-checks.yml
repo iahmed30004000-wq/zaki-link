@@ -231,3 +231,53 @@ jobs:
           npm ci --prefix desklink/server
           $dir = Join-Path $env:RUNNER_TEMP 'Zaki Link'
           node desklink/app/test/ci/restart-flow.mjs "$dir/zakilink.exe" "$PWD/desklink/server/server.js"
+
+  service-e2e:
+    name: service mode (real service, pre-login host)
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            C:/dlt
+          key: service-e2e-${{ runner.os }}-${{ hashFiles('desklink/app/helper/Cargo.lock', 'desklink/app/prelogin/Cargo.lock') }}
+          restore-keys: service-e2e-${{ runner.os }}-
+
+      - name: tools
+        shell: pwsh
+        run: |
+          npm ci --prefix desklink/app
+          npm ci --prefix desklink/server
+
+      # a key made on this runner for this run only: it signs the helper and zakilink-net.exe, and its public half goes into the checkout's
+      # service-pubkey.txt (the build bakes it in). Never the project's key, never committed, gone when the runner is.
+      - name: throw-away SERVICE signing key (never the project's key)
+        working-directory: desklink/app
+        shell: pwsh
+        run: |
+          $key = Join-Path $env:RUNNER_TEMP 'ci-service.key'
+          npx tauri signer generate --ci -w $key -p ""
+          if (-not (Test-Path "$key.pub")) { throw 'no public key was made' }
+          Copy-Item "$key.pub" helper/service-pubkey.txt -Force
+          "SERVICE_SIGNING_PRIVATE_KEY=$key" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "SERVICE_SIGNING_PRIVATE_KEY_PASSWORD=" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: build the helper + zakilink-net.exe, signed with it
+        working-directory: desklink/app
+        shell: pwsh
+        run: |
+          npm run build:helper
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: install the service, store pre-login, connect, let a viewer in, switch off, uninstall
+        shell: pwsh
+        run: ./desklink/app/test/ci/service-e2e.ps1 -Staged "$PWD/desklink/app/src-tauri/resources" -Server "$PWD/desklink/server"
