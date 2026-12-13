@@ -157,6 +157,9 @@ void main() {
   Future<void> menuTap(WidgetTester tester, String id) async {
     if (find.byKey(const ValueKey('menu-panel')).evaluate().isEmpty)
       { await openMenu(tester); }
+    // the list scrolls when it is longer than the screen
+    await tester.ensureVisible(find.byKey(ValueKey('menu-$id')));
+    await tester.pump();
     await tester.tap(find.byKey(ValueKey('menu-$id')));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
@@ -1472,7 +1475,7 @@ void main() {
     expect((settings.restartButtons, settings.autoReturn), (true, true));
   });
 
-  testWidgets('Settings: file transfer is off by default (with its size limit), and while it is off the menu has no Files entry', (tester) async {
+  testWidgets('Settings: file transfer is off by default (with its size limit), and while it is off the menu keeps the Files entry (its sheet says why)', (tester) async {
     await boot(tester, files: true);
     await tester.tap(find.byKey(const ValueKey('b-settings')));
     await tester.pumpAndSettle();
@@ -1486,8 +1489,9 @@ void main() {
     await tester.pumpAndSettle();
     await enterSession(tester);
     await openMenu(tester);
-    expect(find.byKey(const ValueKey('menu-files')), findsNothing, reason: 'off: no entry even though the PC allows files');
+    expect(find.byKey(const ValueKey('menu-files')), findsOneWidget, reason: 'off: the entry stays, and its sheet says why');
     expect(c.filesAvailable, isFalse);
+    expect(c.filesBlockedReason, 'file_off');
   });
 
   testWidgets('Settings: switching file transfer on shows the Files entry only when the PC allowed files (and control); reset turns it off again', (tester) async {
@@ -1510,18 +1514,20 @@ void main() {
 
   });
 
-  testWidgets('no Files entry when the PC did not allow files, nor in a view-only session, even with the setting on', (tester) async {
+  testWidgets('the Files entry stays when the PC did not allow files, and its sheet names the reason', (tester) async {
     await boot(tester, prefs: {'file_transfer': true}, files: false);
     await enterSession(tester);
     await openMenu(tester);
-    expect(find.byKey(const ValueKey('menu-files')), findsNothing);
+    expect(find.byKey(const ValueKey('menu-files')), findsOneWidget, reason: 'the entry stays; its sheet names the reason');
+    expect(c.filesBlockedReason, 'file_noperm');
   });
 
-  testWidgets('no Files entry in a view-only session even if files are allowed', (tester) async {
+  testWidgets('in a view-only session the Files entry stays and names the missing control permission', (tester) async {
     await boot(tester, prefs: {'file_transfer': true}, files: true, control: false);
     await enterSession(tester);
     await openMenu(tester);
-    expect(find.byKey(const ValueKey('menu-files')), findsNothing);
+    expect(find.byKey(const ValueKey('menu-files')), findsOneWidget, reason: 'the entry stays; its sheet names the reason');
+    expect(c.filesBlockedReason, 'file_nocontrol');
     expect(c.filesAvailable, isFalse);
   });
 
@@ -1672,7 +1678,7 @@ void main() {
     await settle(tester, 80);
     await menuTap(tester, 'files');
     expect(find.byKey(const ValueKey('ft-pct-77')), findsOneWidget);
-    expect(find.descendant(of: find.byKey(const ValueKey('ft-pct-77')), matching: find.text('25%')), findsOneWidget);
+    expect(tester.widget<Text>(find.byKey(const ValueKey('ft-pct-77'))).data, '25%');
     expect(find.text(t('files_dir_in')), findsWidgets, reason: 'PC -> phone is named on the tile');
   });
 

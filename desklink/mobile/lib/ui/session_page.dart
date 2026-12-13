@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../core/gestures.dart';
 import '../core/viewer.dart';
 import '../l10n/ar.dart';
+import 'chat_sheet.dart';
 import 'device_name_dialog.dart';
 import 'edge_menu.dart';
 import 'files_sheet.dart';
@@ -158,14 +159,24 @@ class _SessionPageState extends State<SessionPage> {
           label: t('k_cad'),
           onTap: act(() => c.sendCtrlAltDel()),
         ),
-      if (c.filesAvailable)
-        MenuEntry(
-          id: 'files',
-          icon: Icons.folder_open,
-          label: t('m_files'),
-          detail: c.files.offers.isEmpty ? null : '${c.files.offers.length}',
-          onTap: act(() => showFilesSheet(context, c)),
-        ),
+      MenuEntry(
+        id: 'chat',
+        icon: Icons.chat_bubble_outline,
+        label: t('m_chat'),
+        badge: c.chatUnread,
+        onTap: act(() => showChatSheet(context, c)),
+      ),
+      // always there: when files cannot move right now the sheet says why (and what to do) instead of the entry vanishing
+      MenuEntry(
+        id: 'files',
+        icon: Icons.folder_open,
+        label: t('m_files'),
+        detail: c.filesAvailable
+            ? (c.files.offers.isEmpty ? null : '${c.files.offers.length}')
+            : t('files_unavailable_short'),
+        badge: c.files.offers.length,
+        onTap: act(() => showFilesSheet(context, c)),
+      ),
       MenuEntry(
         id: 'screens',
         icon: Icons.desktop_windows,
@@ -258,6 +269,7 @@ class _SessionPageState extends State<SessionPage> {
         icon: Icons.power_settings_new,
         label: t('m_end'),
         danger: true,
+        pinned: true,
         onTap: c.endSession,
       ),
     ];
@@ -327,6 +339,7 @@ class _SessionPageState extends State<SessionPage> {
                           haptics: c.settings.haptics,
                           style: c.settings.menuStyle,
                           buttonY: c.settings.menuButtonY,
+                          badge: c.chatUnread + c.files.offers.length,
                           onButtonMoved: (right, y) => c.settings.update((x) {
                             x.menuSide = right ? 'right' : 'left';
                             x.menuButtonY = y;
