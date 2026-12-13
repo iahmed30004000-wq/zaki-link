@@ -890,9 +890,9 @@ async function multiScenario() {
     check(L('host online'), await host.until('S.online'));
     // OFF by default: as before (up to 8 viewers), nothing new on the wire
     check(L('OFF by default: the switch is off, the numbers have their defaults'), (await host.ev('JSON.stringify([S.mvEnabled, S.mvMax, S.mvPointers, S.mvMode, S.mvLabels])')) === JSON.stringify([false, 4, true, 'ask', true]));
-    const A = await join(444444441);
+    const A = await join(454545441);
     check(L('OFF: the first viewer is accepted'), A.a.t === 'accept', A.a);
-    const A2 = await join(444444442);
+    const A2 = await join(454545442);
     check(L('OFF: a second viewer is still accepted, exactly as before this feature (the old limit is 8)'), A2.a.t === 'accept', A2.a);
     await sleep(600);
     check(L('OFF: no ctl_state and no new field is ever sent'), ![A, A2].some((x) => x.p.inbox.some((m) => m.op === 'ctl_state' || 'lbl' in m || m.caps?.mv)) && !A.a.caps?.mv && !A2.a.caps?.mv);
@@ -910,22 +910,22 @@ async function multiScenario() {
     check(L('saved: on, at most 3 viewers'), (await host.ev('[S.mvEnabled, S.mvMax].join("/")')) === 'true/3');
 
     // ON: three viewers, the fourth refused
-    const a = await join(444444441), b = await join(444444442), c = await join(444444443);
+    const a = await join(454545441), b = await join(454545442), c = await join(454545443);
     check(L('ON: three viewers are accepted'), [a, b, c].every((x) => x.a.t === 'accept'), [a.a, b.a, c.a]);
     check(L('the accept says the host knows this (caps.mv)'), a.a.caps?.mv === 1, a.a.caps);
-    const r4 = await refused(444444444);
+    const r4 = await refused(454545444);
     check(L('ON: the fourth is refused (the limit is the number in Settings)'), r4?.t === 'reject' && r4.reason === 'busy', r4);
 
     // the first viewer holds the control; the others' pointers are visible to everybody
     const st0 = await state(a);
-    check(L('the first viewer got the control'), st0?.holder === 444444441 && st0.mode === 'ask' && st0.control === true, st0);
+    check(L('the first viewer got the control'), st0?.holder === 454545441 && st0.mode === 'ask' && st0.control === true, st0);
     const in0 = await injected();
     send(a, { k: 'mm', x: 0.25, y: 0.5 });
     send(b, { k: 'mm', x: 0.75, y: 0.5 });
     const cur = await c.p.take((m) => m.t === 'cursors' && m.list.length === 2, 4000);
     const byId = Object.fromEntries((cur?.list ?? []).map((e) => [e.id, e]));
-    check(L('the third viewer sees BOTH other pointers, each at its place'), byId[444444441]?.x === 0.25 && byId[444444442]?.x === 0.75, cur);
-    check(L('...and not its own'), !byId[444444443], cur);
+    check(L('the third viewer sees BOTH other pointers, each at its place'), byId[454545441]?.x === 0.25 && byId[454545442]?.x === 0.75, cur);
+    check(L('...and not its own'), !byId[454545443], cur);
     check(L('only the holder moved the real mouse'), (await injected()) === in0 + 1, await host.ev('__H.inputs'));
     send(b, { k: 'kd', code: 'KeyA' }); send(b, { k: 'ku', code: 'KeyA' });
     await sleep(500);
@@ -933,8 +933,8 @@ async function multiScenario() {
 
     // «take control» (mode ask): immediate, everybody is told
     b.p.send({ t: 'ctrl', to: HOSTID, op: 'ctl_take' });
-    const sb = await state(b, (m) => m.holder === 444444442);
-    const sa = await state(a, (m) => m.holder === 444444442);
+    const sb = await state(b, (m) => m.holder === 454545442);
+    const sa = await state(a, (m) => m.holder === 454545442);
     check(L('ask mode: the second viewer takes the control, all are told'), !!sb && !!sa, [sb, sa]);
     const in1 = await injected();
     send(a, { k: 'md', b: 0 }); send(a, { k: 'mu', b: 0 });
@@ -957,23 +957,23 @@ async function multiScenario() {
     c.p.send({ t: 'ctrl', to: HOSTID, op: 'ctl_take' });
     await sleep(500);
     check(L('host mode: a request does not take the control'), (await host.ev('S.controller')) === null);
-    check(L('host mode: the host sees who asked'), (await host.ev('mvAsked().includes(444444443)')) === true);
-    await host.ev('mvGive(444444443); 1');
-    const sg = await state(c, (m) => m.holder === 444444443);
+    check(L('host mode: the host sees who asked'), (await host.ev('mvAsked().includes(454545443)')) === true);
+    await host.ev('mvGive(454545443); 1');
+    const sg = await state(c, (m) => m.holder === 454545443);
     check(L('host mode: the host gives it'), !!sg, sg);
     await host.ev('mvHostTake(); 1');
     const sh = await state(c, (m) => m.holder === null);
     check(L('the host takes the control for itself: viewers are pointers only'), !!sh, sh);
 
     // per person: watch only
-    await host.ev('mvSetControl(444444442, false); 1');
+    await host.ev('mvSetControl(454545442, false); 1');
     const sw = await state(b, (m) => m.control === false);
     check(L('the host makes one person watch-only: that person is told'), !!sw, sw);
     await settings('document.querySelector("#set-mvmode").value = "ask"');
     b.p.send({ t: 'ctrl', to: HOSTID, op: 'ctl_take' });
     const den = await b.p.take((m) => m.t === 'ctrl' && m.op === 'ctl_denied', 3000);
     check(L('a watch-only person cannot take it'), den?.reason === 'view_only', den);
-    await host.ev('mvSetControl(444444442, true); 1');
+    await host.ev('mvSetControl(454545442, true); 1');
 
     // labels / pointers off
     await settings('document.querySelector("#set-mvlbl").checked = false');
