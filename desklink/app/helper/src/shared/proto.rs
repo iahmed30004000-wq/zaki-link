@@ -444,3 +444,7 @@ pub const ADMIN_CTL_SDDL: &str = "D:P(A;;GA;;;SY)(A;;GRGW;;;BA)";
 /// DACL of the optional unattended-arming pipe (only created when an administrator chose
 /// unattended mode at install time): SYSTEM + interactively logged-on users.
 pub const USER_ARM_SDDL: &str = "D:P(A;;GA;;;SY)(A;;GRGW;;;IU)";
+
+/// DACL of the pipe between the service and the net process (8-3b): SYSTEM + LocalService ONLY (the account the net process runs as).
+/// Nobody else, not even an administrator, can open it; and the service also checks the connecting process id.
+pub const NET_PIPE_SDDL: &str = "D:P(A;;GA;;;SY)(A;;GRGW;;;LS)";

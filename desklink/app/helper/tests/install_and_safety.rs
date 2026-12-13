@@ -52,7 +52,8 @@ fn safety_statics() {
         // nothing launches a program except the service spawning ITS agent
         assert!(!c.contains("std::process::Command") && !c.contains("Command::new"), "{name}: spawns a process");
         assert!(!c.contains("ShellExecute") && !c.contains("WinExec") && !c.contains("CreateProcessW"), "{name}");
-        if name != "service.rs" {
+        // (netproc.rs is the service's own supervisor of the separate net process, 8-3b: LocalService token, job object)
+        if name != "service.rs" && name != "netproc.rs" {
             assert!(!c.contains("CreateProcessAsUserW") && !c.contains("TerminateProcess"), "{name}: only the service handles processes");
         }
         // nothing in the helper may launch the app, a shell, or elevate by itself

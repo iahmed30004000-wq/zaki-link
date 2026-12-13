@@ -20,6 +20,8 @@ pub mod inject;
 #[cfg(windows)]
 pub mod install;
 #[cfg(windows)]
+pub mod netproc;
+#[cfg(windows)]
 pub mod pipe;
 #[cfg(windows)]
 pub mod sas;

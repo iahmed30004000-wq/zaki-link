@@ -22,6 +22,7 @@
 
 use crate::shared::arm::ArmState;
 use crate::shared::ctl::{self, Caller, Ctx, PipeKind};
+use crate::shared::netproto;
 use crate::shared::proto::{validate_sid, ADMIN_CTL_SDDL, SAS_MIN_GAP_MS, SERVICE_PIPE_SDDL, USER_ARM_SDDL};
 use crate::winutil::{console_session, new_named_event, now_ms, pipe_client_identity, token_user_sid, wide, Handle};
 use crate::{sas, state, trust, EXIT_CLIENT_LEFT};
@@ -171,6 +172,12 @@ unsafe extern "system" fn service_main(_argc: u32, _argv: *mut PWSTR) {
             .ok();
     }
 
+    // the pre-login host's net process: only if service mode AND the separate switch AND stored credentials; decided once, here
+    // (the installer is the only writer of those, and it restarts the service), so a PC that did not opt in has nothing extra running
+    if netproto::should_run(unattended, state::read_config_trusted().prelogin, state::read_net_start().is_some()) {
+        crate::netproc::start(&name, &exe, stop.0);
+    }
+
     supervise(&name, &exe, stop.0, wk.0);
 
     if let Ok(mut a) = ARM.lock() {
@@ -200,6 +207,7 @@ fn publish_status() {
         unattended,
         sas_ready: sas::sas_ready(),
         updated_unix: state::now_unix(),
+        net: crate::netproc::state_name().to_string(),
     });
 }
 

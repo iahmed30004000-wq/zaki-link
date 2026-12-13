@@ -12,11 +12,22 @@ path = "src/lib.rs"
 name = "prelogin-core"
 path = "src/main.rs"
 
+[[bin]]
+name = "zakilink-net"
+path = "src/net_main.rs"
+
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 hmac = "0.12"
 sha2 = "0.10"
+getrandom = "0.2"
+# plain ws:// only here (the tests); wss:// through the system's TLS (SChannel) on Windows, below
+tungstenite = { version = "0.24", default-features = false, features = ["handshake"] }
+
+[target.'cfg(windows)'.dependencies]
+tungstenite = { version = "0.24", default-features = false, features = ["handshake", "native-tls"] }
+windows = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Pipes"] }
 
 [profile.release]
 opt-level = 3

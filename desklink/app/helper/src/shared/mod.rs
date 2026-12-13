@@ -12,6 +12,7 @@ pub mod ctl;
 #[cfg(windows)]
 pub mod hash;
 pub mod input_event;
+pub mod netproto;
 #[cfg(windows)]
 pub mod paths;
 pub mod proto;

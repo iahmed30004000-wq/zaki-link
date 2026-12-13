@@ -118,3 +118,11 @@ fn the_helper_itself_has_no_network_code() {
         }
     }
 }
+
+#[test]
+fn the_pipe_to_the_net_process_is_for_the_service_and_localservice_only() {
+    use zakilink_helper::shared::proto::NET_PIPE_SDDL;
+    assert!(NET_PIPE_SDDL.starts_with("D:P"), "protected: nothing inherited");
+    let sids: Vec<&str> = NET_PIPE_SDDL.split('(').skip(1).map(|a| a.trim_end_matches(')').rsplit(';').next().unwrap()).collect();
+    assert_eq!(sids, ["SY", "LS"], "nobody else, not even Administrators or Everyone");
+}

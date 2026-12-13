@@ -173,7 +173,7 @@ pub fn install(o: &InstallOpts) -> io::Result<()> {
         let _ = std::fs::remove_file(&exe);
         return Err(io::Error::new(io::ErrorKind::PermissionDenied, format!("refusing to install: {e}")));
     }
-    state::write_config(&state::Config { unattended: o.unattended })?;
+    state::write_config(&state::Config { unattended: o.unattended, ..Default::default() })?;
     // remember when the installed file was signed (the signature shipped beside it), so the service never goes back to an older one
     if let Some(ts) = pkg_ts {
         let _ = state::write_pkg_ts(ts);
