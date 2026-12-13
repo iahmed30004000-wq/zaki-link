@@ -94,6 +94,12 @@ class FakeRelaySocket extends Stream<dynamic> implements WebSocket {
 
   /// the other PC sends something to the viewer
   void fromPc(Map<String, Object?> m) => _emit({...m, 'from': pc.id});
+  /// somebody else (not this session's PC) sends something to the viewer
+  void fromOther(int id, Map<String, Object?> m) => _emit({...m, 'from': id});
+  /// the other PC sends a binary frame (file piece...)
+  void fromPcBinary(Uint8List bytes) {
+    if (!closed) _out.add(bytes);
+  }
   void sendPicture() => _picture();
 
   @override

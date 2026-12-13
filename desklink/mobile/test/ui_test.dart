@@ -1548,6 +1548,134 @@ void main() {
     await shot(tester, boundary, '17-files-sheet');
   });
 
+  testWidgets('chat: the menu has «المحادثة»; a message sent from the phone reaches the PC, and the history stays when the sheet is closed and opened again', (tester) async {
+    await boot(tester);
+    await enterSession(tester);
+    await openMenu(tester);
+    expect(find.byKey(const ValueKey('menu-chat')), findsOneWidget, reason: 'always there in a session, with or without control');
+    expect(find.text(t('m_chat')), findsOneWidget);
+    expect(t('m_chat'), 'المحادثة');
+    await menuTap(tester, 'chat');
+    expect(find.byKey(const ValueKey('chat-sheet')), findsOneWidget);
+    expect(find.text(t('chat_empty')), findsOneWidget);
+    await tester.enterText(find.byKey(const ValueKey('chat-input')), 'مرحبا من الجوال');
+    await tester.tap(find.byKey(const ValueKey('chat-send')));
+    await tester.pump();
+    final sent = pc.received.where((m) => m['t'] == 'chat').toList();
+    expect(sent.length, 1);
+    expect(sent.single['to'], pc.id);
+    expect(sent.single['text'], 'مرحبا من الجوال');
+    expect(find.text('مرحبا من الجوال'), findsOneWidget, reason: 'shown in the log at once');
+    expect(tester.widget<TextField>(find.byKey(const ValueKey('chat-input'))).controller!.text, isEmpty, reason: 'the box is cleared');
+    // an empty / blank message is never sent
+    await tester.enterText(find.byKey(const ValueKey('chat-input')), '   ');
+    await tester.tap(find.byKey(const ValueKey('chat-send')));
+    await tester.pump();
+    expect(pc.received.where((m) => m['t'] == 'chat').length, 1);
+    await shot(tester, boundary, '18-chat');
+    // close and open again: the history of the session is still there
+    await tester.tapAt(const Offset(10, 10));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('chat-sheet')), findsNothing);
+    await menuTap(tester, 'chat');
+    expect(find.text('مرحبا من الجوال'), findsOneWidget);
+  });
+
+  testWidgets('chat: a message from the PC while the menu is closed shows a notice at the top and an unread badge on the menu button and on the chat entry; opening the chat clears it and shows who wrote', (tester) async {
+    await boot(tester);
+    await enterSession(tester);
+    expect(find.byKey(const ValueKey('menu-fab-badge')), findsNothing, reason: 'nothing unread yet');
+    socket.fromPc({'t': 'chat', 'text': 'هل تسمعني؟', 'who': 'مكتب أحمد'});
+    socket.fromPc({'t': 'chat', 'text': 'رسالة ثانية', 'who': 'مكتب أحمد'});
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(find.textContaining('هل تسمعني؟'), findsWidgets, reason: 'the notice at the top of the screen carries the text');
+    expect(find.byKey(const ValueKey('menu-fab-badge')), findsOneWidget);
+    expect(find.descendant(of: find.byKey(const ValueKey('menu-fab-badge')), matching: find.text('2')), findsOneWidget);
+    await tester.pump(const Duration(seconds: 5));
+    await openMenu(tester);
+    expect(find.descendant(of: find.byKey(const ValueKey('menu-chat-badge')), matching: find.text('2')), findsOneWidget);
+    await shot(tester, boundary, '19-chat-unread');
+    await tester.tap(find.byKey(const ValueKey('menu-chat')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('هل تسمعني؟'), findsOneWidget);
+    expect(find.text('رسالة ثانية'), findsOneWidget);
+    expect(find.text('مكتب أحمد'), findsWidgets, reason: 'who wrote it');
+    expect(c.chatUnread, 0);
+    // a message that arrives while the chat is open is read at once: no badge, no notice
+    socket.fromPc({'t': 'chat', 'text': 'وأنا هنا', 'who': 'مكتب أحمد'});
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(c.chatUnread, 0);
+    expect(find.text('وأنا هنا'), findsOneWidget);
+    await tester.tapAt(const Offset(10, 10));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('menu-fab-badge')), findsNothing);
+  });
+
+  testWidgets('chat: a message from somebody who is not this session\'s PC is ignored, and a new session starts with an empty chat', (tester) async {
+    await boot(tester);
+    await enterSession(tester);
+    socket.fromOther(999000999, {'t': 'chat', 'text': 'stranger', 'who': 'X'});
+    await tester.pump();
+    expect(c.chat, isEmpty);
+    expect(c.chatUnread, 0);
+    socket.fromPc({'t': 'chat', 'text': 'x' * 5000, 'who': 'W' * 200});
+    await tester.pump();
+    expect(c.chatUnread, 1);
+    expect(c.chat.single.text.length, 2000, reason: 'bounded like the Windows side');
+    expect(c.chat.single.who.length, 40);
+    for (var i = 0; i < 320; i++) {
+      socket.fromPc({'t': 'chat', 'text': 'm$i'});
+    }
+    await tester.pump();
+    expect(c.chat.length, 300, reason: 'bounded history');
+    expect(c.chat.last.text, 'm319');
+    c.endSession();
+    await tester.pumpAndSettle();
+    expect(c.chat, isEmpty, reason: 'the history is the session\'s');
+    expect(c.chatUnread, 0);
+  });
+
+  testWidgets('files: the entry is always in the menu, says in plain words why it cannot be used, and the sheet explains how a file goes each way', (tester) async {
+    await boot(tester, files: false);   // phone switch off AND the PC did not allow files
+    await enterSession(tester);
+    await openMenu(tester);
+    expect(find.byKey(const ValueKey('menu-files')), findsOneWidget, reason: 'never hidden: the person must be able to see why');
+    await menuTap(tester, 'files');
+    expect(find.byKey(const ValueKey('files-blocked')), findsOneWidget);
+    expect(find.text(t('file_off')), findsOneWidget, reason: 'the first reason is named');
+  });
+
+  testWidgets('files: when usable, both directions are named with how each is done', (tester) async {
+    await boot(tester, prefs: {'file_transfer': true}, files: true);
+    await enterSession(tester);
+    await menuTap(tester, 'files');
+    expect(find.byKey(const ValueKey('files-blocked')), findsNothing);
+    expect(find.text(t('files_to_pc')), findsOneWidget, reason: 'phone -> PC: the button says where the file goes');
+    expect(find.byKey(const ValueKey('files-send')), findsOneWidget);
+    expect(find.text(t('files_from_pc_hint')), findsOneWidget, reason: 'PC -> phone: says how it is done and that «قبول» is pressed here');
+  });
+
+  testWidgets('files: a transfer shows its direction and a percentage while it runs', (tester) async {
+    await boot(tester, prefs: {'file_transfer': true}, files: true);
+    await enterSession(tester);
+    socket.fromPc({'t': 'file', 'op': 'offer', 'tid': 77, 'name': 'big.zip', 'size': 4000});
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+    await tester.tap(find.byKey(const ValueKey('banner-accept')));
+    await settle(tester, 80);
+    final piece = Uint8List(9 + 1000);
+    ByteData.sublistView(piece)..setUint32(0, pc.id)..setUint8(4, 2)..setUint32(5, 77);
+    socket.fromPcBinary(piece);
+    await settle(tester, 80);
+    await menuTap(tester, 'files');
+    expect(find.byKey(const ValueKey('ft-pct-77')), findsOneWidget);
+    expect(find.descendant(of: find.byKey(const ValueKey('ft-pct-77')), matching: find.text('25%')), findsOneWidget);
+    expect(find.text(t('files_dir_in')), findsWidgets, reason: 'PC -> phone is named on the tile');
+  });
+
   testWidgets('declining from the banner tells the PC; a risky file shows its warning', (tester) async {
     await boot(tester, prefs: {'file_transfer': true}, files: true);
     await enterSession(tester);
