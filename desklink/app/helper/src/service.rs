@@ -251,6 +251,9 @@ fn supervise(name: &str, exe: &std::path::Path, stop: HANDLE, wake_ev: HANDLE) {
     let mut child: Option<Child> = None;
     let mut failures = 0u32;
     let mut not_before = Instant::now();
+    // the status file also tells the app how the pre-login net process is doing: publish when that changes (it used to be written only when
+    // the arming changed, so "net" stayed at its first value for ever)
+    let mut last_net = "";
     loop {
         let wall_left_ms: Option<u64>;
         let now = now_ms();
@@ -262,7 +265,9 @@ fn supervise(name: &str, exe: &std::path::Path, stop: HANDLE, wake_ev: HANDLE) {
             let d = a.armed(now).map(|x| (x.session, x.until_ms, x.image.clone(), x.nonce.clone()));
             wall_left_ms = a.remaining_wall_s(state::now_unix()).filter(|_| d.is_some()).map(|s| s.saturating_mul(1000));
             drop(a);
-            if changed {
+            let net = crate::netproc::state_name();
+            if changed || net != last_net {
+                last_net = net;
                 publish_status();
             }
             d

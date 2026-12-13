@@ -106,7 +106,7 @@ try {
 
   # ---- 4. the real net process (LocalService) comes online by itself, before anybody signs in ----
   $online = WaitFor { (Status).net -eq 'online' } 90
-  Check $online 'the net process connected to the relay and the service reports it online'
+  Check $online "the net process connected to the relay and the service reports it online (status net = '$((Status).net)')"
   $np = @(Get-Process -Name 'zakilink-net' -ErrorAction SilentlyContinue)
   Check ($np.Count -eq 1) 'exactly one zakilink-net process runs'
   if ($np.Count -eq 1) {
