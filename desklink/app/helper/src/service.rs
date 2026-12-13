@@ -120,6 +120,7 @@ unsafe extern "system" fn ctrl_handler(ctrl: u32, event_type: u32, data: *mut c_
                 if let Ok(mut a) = ARM.lock() {
                     a.on_session_end(sess);
                 }
+                crate::netproc::session_ended(); // the person's own app (which may have taken the id from the net process) is gone
             }
             SESSION_EVENT.store(true, Ordering::SeqCst);
             wake(); // the supervisor recomputes which session (if any) should have an agent
@@ -213,7 +214,7 @@ fn publish_status() {
 
 /* ------------------------------------------------------------------ supervisor */
 
-struct Child {
+pub(crate) struct Child {
     h: Handle,
     session: u32,
     started: Instant,
@@ -222,9 +223,21 @@ struct Child {
     stop_ev: Handle,
 }
 
+impl Child {
+    /// The process has ended.
+    pub(crate) fn exited(&self) -> bool {
+        unsafe { WaitForSingleObject(self.h.0, 0) == WAIT_OBJECT_0 }
+    }
+}
+
 /// Ask the agent to leave (it releases held input and closes its pipe), then force it.
 fn stop_child(c: Child) {
     CHILD_PID.store(0, Ordering::SeqCst);
+    stop_proc(c);
+}
+
+/// The same for the bridge agent, which has nothing to do with the SAS pipe's trusted pid.
+pub(crate) fn stop_proc(c: Child) {
     unsafe {
         let _ = SetEvent(c.stop_ev.0);
         if WaitForSingleObject(c.h.0, GRACE_MS) != WAIT_OBJECT_0 {
@@ -348,6 +361,54 @@ fn backoff(failures: &mut u32) -> Duration {
     }
 }
 
+/// A copy of OUR (SYSTEM) token, moved into the given session.
+unsafe fn system_token_in_session(session: u32) -> io::Result<Handle> {
+    let mut own = HANDLE::default();
+    OpenProcessToken(
+        GetCurrentProcess(),
+        TOKEN_ACCESS_MASK(TOKEN_DUPLICATE.0 | TOKEN_QUERY.0 | TOKEN_ASSIGN_PRIMARY.0 | TOKEN_ADJUST_SESSIONID.0 | TOKEN_ADJUST_DEFAULT.0),
+        &mut own,
+    )
+    .map_err(|e| io::Error::other(e.to_string()))?;
+    let own = Handle(own);
+    let mut dup = HANDLE::default();
+    DuplicateTokenEx(own.0, TOKEN_ACCESS_MASK(0xF01FF), None::<*const SECURITY_ATTRIBUTES>, SecurityImpersonation, TokenPrimary, &mut dup)
+        .map_err(|e| io::Error::other(e.to_string()))?;
+    let dup = Handle(dup);
+    SetTokenInformation(dup.0, TokenSessionId, &session as *const u32 as *const c_void, 4).map_err(|e| io::Error::other(e.to_string()))?;
+    Ok(dup)
+}
+
+/// The bridge agent (8-3d): the same exe as an agent in the console session, but for nobody in particular (no user token is needed: the
+/// sign-in screen has none), serving a SYSTEM-only pipe to this very process. Not the arming path: the SAS pipe never trusts it.
+pub(crate) fn spawn_bridge_agent(session: u32, service_name: &str, exe: &std::path::Path, expires_secs: u64, nonce: &str) -> io::Result<Child> {
+    let exe = trust::verify_trusted_location(exe).map_err(io::Error::other)?;
+    if !crate::arm::nonce_ok(nonce) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "bad nonce"));
+    }
+    unsafe {
+        let dup = system_token_in_session(session)?;
+        let mut env: *mut c_void = std::ptr::null_mut();
+        CreateEnvironmentBlock(&mut env, Some(dup.0), false).map_err(|e| io::Error::other(e.to_string()))?;
+        let stop_name = format!("Global\\ZakiLinkHelper-brgstop-{}-{}-{:016x}", std::process::id(), STOP_SEQ.fetch_add(1, Ordering::SeqCst), crate::winutil::random_u64());
+        let stop_ev = new_named_event(&stop_name, SERVICE_PIPE_SDDL)?; // SYSTEM only
+        let args = crate::shared::bridge::agent_args(&bridge_pipe_name(service_name), std::process::id(), &stop_name, expires_secs.max(1), nonce, &format!("{service_name}-svc"));
+        let mut cmd = wide(&format!("\"{}\" {args}", exe.display()));
+        let mut desktop = wide("winsta0\\default");
+        let si = STARTUPINFOW { cb: std::mem::size_of::<STARTUPINFOW>() as u32, lpDesktop: PWSTR(desktop.as_mut_ptr()), ..Default::default() };
+        let mut pi = PROCESS_INFORMATION::default();
+        let r = CreateProcessAsUserW(Some(dup.0), PCWSTR::null(), Some(PWSTR(cmd.as_mut_ptr())), None, None, false, CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT, Some(env), PCWSTR::null(), &si, &mut pi);
+        let _ = DestroyEnvironmentBlock(env);
+        r.map_err(|e| io::Error::other(e.to_string()))?;
+        let _ = CloseHandle(pi.hThread);
+        Ok(Child { h: Handle(pi.hProcess), session, started: Instant::now(), until_ms: 0, stop_ev })
+    }
+}
+
+pub(crate) fn bridge_pipe_name(service_name: &str) -> String {
+    format!("{service_name}-brg")
+}
+
 fn spawn_agent(session: u32, service_name: &str, exe: &std::path::Path, remaining_ms: u64, image: Option<&str>, nonce: Option<&str>, until_ms: u64) -> io::Result<Child> {
     // the image is re-verified at every start, not only when the service started
     let exe = trust::verify_trusted_location(exe).map_err(io::Error::other)?;
@@ -360,20 +421,7 @@ fn spawn_agent(session: u32, service_name: &str, exe: &std::path::Path, remainin
             return Err(io::Error::new(io::ErrorKind::InvalidData, "unexpected SID"));
         }
 
-        // a copy of OUR (SYSTEM) token, moved into the user's session
-        let mut own = HANDLE::default();
-        OpenProcessToken(
-            GetCurrentProcess(),
-            TOKEN_ACCESS_MASK(TOKEN_DUPLICATE.0 | TOKEN_QUERY.0 | TOKEN_ASSIGN_PRIMARY.0 | TOKEN_ADJUST_SESSIONID.0 | TOKEN_ADJUST_DEFAULT.0),
-            &mut own,
-        )
-        .map_err(|e| io::Error::other(e.to_string()))?;
-        let own = Handle(own);
-        let mut dup = HANDLE::default();
-        DuplicateTokenEx(own.0, TOKEN_ACCESS_MASK(0xF01FF), None::<*const SECURITY_ATTRIBUTES>, SecurityImpersonation, TokenPrimary, &mut dup)
-            .map_err(|e| io::Error::other(e.to_string()))?;
-        let dup = Handle(dup);
-        SetTokenInformation(dup.0, TokenSessionId, &session as *const u32 as *const c_void, 4).map_err(|e| io::Error::other(e.to_string()))?;
+        let dup = system_token_in_session(session)?;
 
         let mut env: *mut c_void = std::ptr::null_mut();
         CreateEnvironmentBlock(&mut env, Some(dup.0), false).map_err(|e| io::Error::other(e.to_string()))?;

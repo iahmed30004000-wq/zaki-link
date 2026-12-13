@@ -74,6 +74,12 @@ pub struct SecureStatus {
     pub bundled: bool,
     /// when the installed helper was signed (unix seconds, 0 = unknown)
     pub pkg_ts: u64,
+    /// the installed helper has the pre-login bridge and zakilink-net.exe is installed beside it (the settings switch needs both)
+    pub bridge_ready: bool,
+    /// the separate «allow before sign-in» switch is on
+    pub prelogin: bool,
+    /// the pre-login net process: off | connecting | online | refused | offline | yielded
+    pub net: String,
 }
 
 #[derive(Deserialize, Default)]
@@ -97,6 +103,14 @@ struct RawStatus {
     /// signing time of the installed helper (0 = unknown / an older helper that does not report it)
     #[serde(default)]
     pkg_ts: u64,
+    #[serde(default)]
+    bridge: bool,
+    #[serde(default)]
+    net_exe: bool,
+    #[serde(default)]
+    prelogin: bool,
+    #[serde(default)]
+    net: String,
 }
 
 #[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -279,6 +293,9 @@ fn status_from_raw(r: RawStatus) -> SecureStatus {
         sas_ready: r.sas_ready,
         update_needed: r.installed && too_old,
         pkg_ts: r.pkg_ts,
+        bridge_ready: r.installed && r.unattended && r.bridge && r.net_exe && !too_old,
+        prelogin: r.prelogin,
+        net: r.net,
         ver: r.ver,
         bundled: false,
     }
@@ -485,6 +502,56 @@ pub fn uninstall() -> InstallOutcome {
         return InstallOutcome::Untrusted;
     }
     match elevate::run_elevated(&exe, "--uninstall-service", 180_000) {
+        Elevated::Exited(0) => InstallOutcome::Done,
+        Elevated::Declined => InstallOutcome::Declined,
+        _ => InstallOutcome::Failed,
+    }
+}
+
+/// «Allow before sign-in» ON (8-3d): hand the PC's id, key and a pre-login password to the installed, admin-only helper through ONE UAC prompt.
+/// The secrets travel in a file in this user's own LocalAppData (a UAC-elevated process cannot be fed through a pipe), which exists only for
+/// the length of the call and is overwritten and removed afterwards; the elevated helper reads exactly that path, keeps the secret under
+/// machine-scope DPAPI in a SYSTEM + Administrators only file, and restarts the service. Never printed, never put on a command line.
+pub fn prelogin_set(relay: &str, id: u32, key: &str, password: &str, name: &str) -> InstallOutcome {
+    use crate::helper_shared::netproto::{start_ok, NetStart};
+    use crate::helper_shared::prelogin_store::HANDOFF_FILE;
+    let st = status(false);
+    if !st.ok || !st.unattended || !st.bridge_ready {
+        return InstallOutcome::Missing;
+    }
+    let start = NetStart { relay: relay.into(), id, key: key.into(), password: password.into(), name: name.chars().take(64).collect(), max_sessions: 1 };
+    if !start_ok(&start) {
+        return InstallOutcome::Failed;
+    }
+    let (Some(exe), Some(base)) = (paths::installed_exe(), paths::local_app_data()) else { return InstallOutcome::Failed };
+    if trust::verify_trusted_location(&exe).is_err() {
+        return InstallOutcome::Untrusted;
+    }
+    let dir = base.join("ZakiLink");
+    let file = dir.join(HANDOFF_FILE);
+    let Ok(body) = serde_json::to_vec(&start) else { return InstallOutcome::Failed };
+    if std::fs::create_dir_all(&dir).is_err() || std::fs::write(&file, &body).is_err() {
+        return InstallOutcome::Failed;
+    }
+    let args = format!("--prelogin-set \"--handoff={}\"", file.display());
+    let out = match elevate::run_elevated(&exe, &args, 180_000) {
+        Elevated::Exited(0) => InstallOutcome::Done,
+        Elevated::Declined => InstallOutcome::Declined,
+        _ => InstallOutcome::Failed,
+    };
+    // the secret leaves the disk whatever happened: overwrite, then remove
+    let _ = std::fs::write(&file, vec![0u8; body.len()]);
+    let _ = std::fs::remove_file(&file);
+    out
+}
+
+/// «Allow before sign-in» OFF: the stored credentials are deleted and the net process stops (one UAC prompt, the installed copy).
+pub fn prelogin_clear() -> InstallOutcome {
+    let Some(exe) = paths::installed_exe().filter(|p| p.exists()) else { return InstallOutcome::Missing };
+    if trust::verify_trusted_location(&exe).is_err() {
+        return InstallOutcome::Untrusted;
+    }
+    match elevate::run_elevated(&exe, "--prelogin-clear", 180_000) {
         Elevated::Exited(0) => InstallOutcome::Done,
         Elevated::Declined => InstallOutcome::Declined,
         _ => InstallOutcome::Failed,
@@ -845,6 +912,22 @@ mod tests {
 
     fn raw(installed: bool, running: bool, trusted: bool, ver: &str) -> RawStatus {
         RawStatus { ver: ver.into(), installed, running, trusted, ..Default::default() }
+    }
+
+    #[test]
+    fn the_prelogin_switch_needs_service_mode_the_bridge_and_the_net_process() {
+        let mk = |unattended: bool, bridge: bool, net_exe: bool, ver: &str| {
+            let mut r = raw(true, true, true, ver);
+            r.unattended = unattended;
+            r.bridge = bridge;
+            r.net_exe = net_exe;
+            status_from_raw(r).bridge_ready
+        };
+        assert!(mk(true, true, true, "0.6.0"));
+        assert!(!mk(false, true, true, "0.6.0"), "not in service mode");
+        assert!(!mk(true, false, true, "0.6.0"), "an older helper without the bridge");
+        assert!(!mk(true, true, false, "0.6.0"), "zakilink-net.exe not installed (it needs the service signing key)");
+        assert!(!mk(true, true, true, "0.3.0"), "a helper too old for this app");
     }
 
     #[test]

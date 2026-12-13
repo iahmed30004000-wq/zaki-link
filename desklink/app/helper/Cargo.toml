@@ -1,6 +1,6 @@
 [package]
 name = "zakilink-helper"
-version = "0.5.0"
+version = "0.6.0"
 description = "Zaki Link secure-desktop helper (opt-in Windows service + session agent)"
 edition = "2021"
 

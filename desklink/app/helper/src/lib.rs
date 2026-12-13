@@ -14,6 +14,8 @@ pub use shared::trust;
 #[cfg(windows)]
 pub mod agent;
 #[cfg(windows)]
+pub mod bridgerun;
+#[cfg(windows)]
 pub mod dpapi;
 #[cfg(windows)]
 pub mod gdi;

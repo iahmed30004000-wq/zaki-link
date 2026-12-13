@@ -55,7 +55,7 @@ const shim = (cfg) => `(() => {
   });
   const H = { ch: null, cfg: null, timer: null, idx: 0, seq: 0, needKey: true, inputs: [], cfgLog: [], sent: { 1: 0, 5: 0 }, released: 0,
     injects: [], autostart: false, autostartCalls: [], secArm: [], armCalls: [], armLog: [], sasCalls: 0, secState: null, secFrame: null, secureOn: false, arm: null,
-    audit: [], calls: [], returnSaves: 0, trustSaves: 0, installCalls: [], uninstallCalls: 0, installResult: null, unattendedNow: null, alive: 0, black: false, localOff: false, blackFail: null,
+    audit: [], calls: [], returnSaves: 0, trustSaves: 0, installCalls: [], uninstallCalls: 0, preloginSets: [], preloginClears: 0, preloginOn: false, bridgeReady: false, installResult: null, unattendedNow: null, alive: 0, black: false, localOff: false, blackFail: null,
     rec: false, recStarts: 0, recPics: [], recFail: null, recErr: '' };
   window.__H = H;
   let jpegN = 0;
@@ -97,7 +97,9 @@ const shim = (cfg) => `(() => {
       case 'secure_helper_info': return { path: 'C:/app/zakilink-helper.exe', sha256: 'ab'.repeat(32) };
       case 'secure_install': H.installCalls.push({ unattended: args.unattended, sasPolicy: args.sasPolicy, expectSha256: args.expectSha256 }); if ((H.installResult || 'done') === 'done') { H.notInstalled = false; H.unattendedNow = !!args.unattended; } return H.installResult || 'done';
       case 'secure_uninstall': H.uninstallCalls++; if ((H.installResult || 'done') === 'done') { H.notInstalled = true; H.unattendedNow = null; } return H.installResult || 'done';
-      case 'secure_status': return { ok: true, installed: !H.notInstalled, running: true, trusted: true, armed: false, unattended: H.unattendedNow ?? !!CFG.helperUnattended, sas_ready: true, ver: '0.4.0', bundled: !H.notBundled };
+      case 'secure_status': return { ok: true, installed: !H.notInstalled, running: true, trusted: true, armed: false, unattended: H.unattendedNow ?? !!CFG.helperUnattended, sas_ready: true, ver: '0.4.0', bundled: !H.notBundled, bridge_ready: !!H.bridgeReady, prelogin: !!H.preloginOn, net: H.preloginOn ? 'online' : 'off' };
+      case 'secure_prelogin_set': H.preloginSets.push({ ...args }); if ((H.installResult || 'done') === 'done') H.preloginOn = true; return H.installResult || 'done';
+      case 'secure_prelogin_clear': H.preloginClears++; if ((H.installResult || 'done') === 'done') H.preloginOn = false; return H.installResult || 'done';
       case 'secure_request_arm': H.armCalls.push(args.minutes); H.armLog.push({ minutes: args.minutes, interactive: args.interactive }); return H.arm || 'armed';
       case 'secure_arm': H.secArm.push({ on: args.on, hasFrame: !!args.onFrame }); if (args.on) { H.secState = args.onState; H.secFrame = args.onFrame; } return null;
       case 'secure_sas': H.sasCalls++; return null;
@@ -735,6 +737,71 @@ async function svcScenario() {
   } finally { await host.close(); }
 }
 
+/* ---------------------------------------------------------------- «allow before sign-in» (8-3d): hidden until the bridge works, OFF by default, asked first */
+async function preloginScenario() {
+  const L = (x) => `prelogin switch: ${x}`;
+  const common = { server: `ws://127.0.0.1:${RELAY}`, pw: 'TESTPW12', direct: false, h264: false };
+  const host = await openPage(`http://localhost:${PORT}/index.html`, { ...common, id: 111111112, key: 'h'.repeat(32), name: 'HOSTPC' });
+  const open = async () => {
+    await host.ev('document.querySelector("#btn-settings").click(); 1');
+    await host.until('document.querySelector("#dlg-settings").open');
+    await host.until('document.querySelector("#sec-status").textContent !== "" && document.querySelector("#sec-status").textContent !== I18N.ar.sec_checking');
+  };
+  const refresh = async () => { await host.ev('document.querySelector("#sec-refresh").click(); 1'); await sleep(450); };
+  const on = () => host.ev('document.querySelector("#sec-prelogin").checked');
+  const shown = () => host.ev('(() => { const r = document.querySelector("#sec-prelogin-row"); return !!r && !r.hidden && r.offsetParent !== null; })()');
+  const confirmAs = (v) => host.ev(`window.__confirms = []; window.confirm = (m) => { window.__confirms.push(m); return ${v}; }; 1`);
+  try {
+    check(L('host online'), await host.until('S.online'));
+    await host.ev('__H.notInstalled = false; __H.unattendedNow = true; __H.bridgeReady = false; 1');
+    await open();
+    check(L('hidden while the bridge is not ready (no net process / no bridge / not service mode)'), (await shown()) === false);
+    check(L('and nothing was asked of the helper'), (await host.ev('__H.preloginSets.length + __H.preloginClears')) === 0);
+
+    await host.ev('__H.bridgeReady = true; 1'); await refresh();
+    check(L('shown when the helper reports the bridge ready, OFF by default'), (await shown()) === true && (await on()) === false);
+
+    // asked first; cancelled: nothing happens
+    await confirmAs(false);
+    await host.ev('document.querySelector("#sec-prelogin").click(); 1'); await sleep(400);
+    check(L('cancelled at the question: nothing sent, the switch goes back to OFF'), (await host.ev('__H.preloginSets.length')) === 0 && (await on()) === false);
+    const q = await host.ev('window.__confirms[0] || ""');
+    const pw = (q.match(/‏?\b([A-HJ-NP-Z2-9]{4}) ([A-HJ-NP-Z2-9]{4}) ([A-HJ-NP-Z2-9]{4})\b/) || []).slice(1).join('');
+    check(L('the question shows the new password (12 characters, no look-alikes) and says what it allows'), pw.length === 12 && q.includes(await host.ev('I18N.ar.prelogin_risk_marker')));
+
+    // accepted: ONE call with this PC's relay, id, key and the very password that was shown
+    await confirmAs(true);
+    await host.ev('document.querySelector("#sec-prelogin").click(); 1');
+    check(L('ON: exactly one set call'), await host.until('__H.preloginSets.length === 1'));
+    const a = await host.ev('JSON.stringify(__H.preloginSets[0])');
+    const shownPw = (await host.ev('window.__confirms[0]')).match(/([A-HJ-NP-Z2-9]{4}) ([A-HJ-NP-Z2-9]{4}) ([A-HJ-NP-Z2-9]{4})/).slice(1).join('');
+    const sent = JSON.parse(a);
+    check(L('...with this PC\'s relay, id and key and the password the person saw'), sent.relay === `ws://127.0.0.1:${RELAY}` && sent.id === 111111112 && sent.key === 'h'.repeat(32) && sent.password === shownPw && sent.name === 'HOSTPC', a.replace(/"(key|password)":"[^"]*"/g, '"$1":"…"'));
+    check(L('...and the switch shows ON with the status of the net process'), await host.until('document.querySelector("#sec-prelogin").checked === true') && await host.until('document.querySelector("#sec-prelogin-status").textContent === I18N.ar.prelogin_net_online'));
+    check(L('the password is not kept anywhere in the page\'s storage'), (await host.ev(`(() => { let t = ''; for (let i = 0; i < localStorage.length; i++) t += localStorage.key(i) + '=' + localStorage.getItem(localStorage.key(i)) + ';'; return t.includes(${JSON.stringify(shownPw)}); })()`)) === false);
+    await sleep(300);
+    check(L('one question and one call for one click'), (await host.ev('window.__confirms.length')) === 1 && (await host.ev('__H.preloginSets.length')) === 1);
+
+    // off: one clear call, no question
+    await host.ev('document.querySelector("#sec-prelogin").click(); 1');
+    check(L('OFF: exactly one clear call and the switch shows OFF'), await host.until('__H.preloginClears === 1') && await host.until('document.querySelector("#sec-prelogin").checked === false'));
+
+    // UAC declined: stays OFF, the person is told
+    await host.ev('__H.installResult = "declined"; 1');
+    await host.ev('document.querySelector("#sec-prelogin").click(); 1');
+    check(L('UAC declined: the switch stays OFF and the person is told'), await host.until('__H.preloginSets.length === 2') && await host.until('document.querySelector("#sec-prelogin").checked === false') && await host.until(`[...document.querySelectorAll("#toasts .toast")].some((e) => e.textContent === I18N.ar.sec_declined)`));
+    await host.ev('__H.installResult = null; 1');
+
+    // an existing ON state is shown truthfully, and turning service mode off hides the switch again
+    await host.ev('__H.preloginOn = true; 1'); await refresh();
+    check(L('an already-ON PC shows ON'), (await on()) === true);
+    await host.ev('__H.bridgeReady = false; 1'); await refresh();
+    check(L('hidden again when the bridge is not ready any more'), (await shown()) === false);
+    await host.ev('document.querySelector("#dlg-settings").close("cancel"); 1');
+    check(L('no page errors'), host.logs.length === 0, host.logs);
+  } finally { await host.close(); }
+}
+
 /* ---------------------------------------------------------------- hiding the PC's screen from the room, asked by the phone */
 /* ---------------------------------------------------------------- no UAC prompt on update / start (static facts about what ships) */
 async function uacScenario() {
@@ -1292,6 +1359,7 @@ try {
   else if (process.env.ONLY === 'uac') await uacScenario();
   else if (process.env.ONLY === 'trust') await trustScenario();
   else if (process.env.ONLY === 'svc') await svcScenario();
+  else if (process.env.ONLY === 'prelogin') await preloginScenario();
   else {
     if (process.env.ONLY !== 'jpeg') await scenario('toggles ON', true);
     await scenario('toggles OFF (default)', false);
@@ -1312,6 +1380,7 @@ try {
     await uacScenario();
     await trustScenario();
     await svcScenario();
+    await preloginScenario();
   }
   results.edge = (await (await fetch(`http://127.0.0.1:${CDP}/json/version`)).json()).Browser;
   console.log(JSON.stringify(results, null, 1));

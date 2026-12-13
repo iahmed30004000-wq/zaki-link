@@ -11,6 +11,7 @@
 //! Started only if the administrator chose service mode AND the separate pre-login switch AND the credentials are stored
 //! (`netproto::should_run`, decided when the service starts). Nothing writes those yet (8-3c), so today this never runs.
 
+use crate::shared::bridge::{Act, Bridge};
 use crate::shared::netproto::{self, NetMsg, NetState, SvcMsg};
 use crate::shared::proto::NET_PIPE_SDDL;
 use crate::winutil::{wide, Handle};
@@ -18,7 +19,9 @@ use crate::{state, trust};
 use std::ffi::c_void;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::mpsc::channel;
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use windows::core::{PCWSTR, PWSTR};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
@@ -37,7 +40,15 @@ use windows::Win32::System::Threading::{
 pub const NET_EXE: &str = "zakilink-net.exe";
 
 static NET_STATE: AtomicU8 = AtomicU8::new(0);
-const NAMES: [&str; 5] = ["off", "connecting", "online", "refused", "offline"];
+const NAMES: [&str; 6] = ["off", "connecting", "online", "refused", "offline", "yielded"];
+const YIELDED: u8 = 5;
+/// The relay told the net process that the person's own app took the id over: it stepped aside and stays away until a session ends.
+static YIELD: AtomicBool = AtomicBool::new(false);
+
+/// A user session ended (sign-out): the app that held the id is gone, the net process may come back.
+pub fn session_ended() {
+    YIELD.store(false, Ordering::SeqCst);
+}
 
 fn set_state(i: u8) {
     NET_STATE.store(i, Ordering::SeqCst);
@@ -76,11 +87,19 @@ fn wait(stop: HANDLE, ms: u64) -> bool {
 fn supervise(name: &str, dir: &Path, stop: HANDLE) {
     let mut failures = 0u32;
     while !stopped(stop) {
+        // the person's own app has the id: stay away until somebody signs out (polling one flag once a second, only on a PC that opted in)
+        if YIELD.load(Ordering::SeqCst) {
+            set_state(YIELDED);
+            if wait(stop, 1000) {
+                break;
+            }
+            continue;
+        }
         // the credentials are read fresh at every start: they are never kept in memory longer than a run
         let Some(start) = state::read_net_start() else { break };
         let t0 = Instant::now();
         let ok = run_once(name, dir, &start, stop).is_ok();
-        set_state(0);
+        set_state(if YIELD.load(Ordering::SeqCst) { YIELDED } else { 0 });
         // a run that lasted a while was a healthy one: the delay starts small again
         if ok && t0.elapsed() > Duration::from_secs(60) {
             failures = 0;
@@ -100,7 +119,7 @@ fn run_once(name: &str, dir: &Path, start: &netproto::NetStart, stop: HANDLE) ->
     let pipe_name = format!("{name}-net");
     let pipe = crate::pipe::ServerPipe::create(&pipe_name, NET_PIPE_SDDL)?;
     let child = spawn_local_service(&exe, &pipe_name)?;
-    let result = talk(&pipe, &child, start, stop);
+    let result = talk(name, &pipe, &child, start, stop);
     unsafe {
         let _ = TerminateProcess(child.process.0, 1); // our own child (a no-op when it already left); the job also ends with it
     }
@@ -114,7 +133,7 @@ struct NetChild {
     _job: Handle,
 }
 
-fn talk(pipe: &crate::pipe::ServerPipe, child: &NetChild, start: &netproto::NetStart, stop: HANDLE) -> io::Result<()> {
+fn talk(service_name: &str, pipe: &crate::pipe::ServerPipe, child: &NetChild, start: &netproto::NetStart, stop: HANDLE) -> io::Result<()> {
     // wait for the net process to connect, but not for ever and not past a stop
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {
@@ -135,7 +154,26 @@ fn talk(pipe: &crate::pipe::ServerPipe, child: &NetChild, start: &netproto::NetS
     }
     pipe.write_all(&netproto::encode_line(&SvcMsg::Start(start.clone())), 2000)?;
 
+    // the bridge: what the viewers the net process accepted may see and do on the sign-in / lock / UAC desktop (shared::bridge decides,
+    // bridgerun carries it out in a worker that lives exactly as long as this link)
+    let exe = std::env::current_exe().ok();
+    let policy = Mutex::new(Bridge::new());
+    let (tx, rx) = channel();
+    std::thread::scope(|sc| {
+        if let Some(exe) = exe.as_deref() {
+            let (policy, pipe) = (&policy, pipe);
+            sc.spawn(move || crate::bridgerun::worker(service_name, exe, pipe, policy, rx));
+        }
+        let r = relay_loop(pipe, child, stop, &policy, &tx);
+        drop(tx); // the worker stops its agent and leaves
+        r
+    })
+}
+
+fn relay_loop(pipe: &crate::pipe::ServerPipe, child: &NetChild, stop: HANDLE, policy: &Mutex<Bridge>, tx: &std::sync::mpsc::Sender<crate::bridgerun::Cmd>) -> io::Result<()> {
+    use crate::bridgerun::Cmd;
     let mut buf: Vec<u8> = Vec::new();
+    let mut scanned = 0usize;
     loop {
         if stopped(stop) {
             let _ = pipe.write_all(&netproto::encode_line(&SvcMsg::Stop), 500);
@@ -145,7 +183,7 @@ fn talk(pipe: &crate::pipe::ServerPipe, child: &NetChild, start: &netproto::NetS
             return Ok(());
         }
         if unsafe { WaitForSingleObject(child.process.0, 0) } == WAIT_OBJECT_0 {
-            return Ok(()); // it left by itself (refused, or a crash): the supervisor decides when to start it again
+            return Ok(()); // it left by itself (refused, replaced, or a crash): the supervisor decides when to start it again
         }
         let mut tmp = [0u8; 256];
         match pipe.read_some_timeout(&mut tmp, 1000) {
@@ -153,15 +191,33 @@ fn talk(pipe: &crate::pipe::ServerPipe, child: &NetChild, start: &netproto::NetS
             Err(e) if e.kind() == io::ErrorKind::TimedOut => continue,
             Err(e) => return Err(e),
         }
-        while let Some(i) = buf.iter().position(|&b| b == b'\n') {
+        while let Some(i) = buf[scanned..].iter().position(|&b| b == b'\n').map(|i| i + scanned) {
             let line: Vec<u8> = buf.drain(..=i).take(i).collect();
+            scanned = 0;
             // only the closed list of messages; anything else and the process is ended
-            match netproto::parse_net(&line) {
-                Ok(NetMsg::Status { state, .. }) => set_state(state_index(state)),
-                Ok(NetMsg::Accepted { .. }) | Ok(NetMsg::Ended { .. }) => {}
-                Err(_) => return Err(io::Error::new(io::ErrorKind::InvalidData, "the net process spoke out of turn")),
+            let m = netproto::parse_net(&line).map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "the net process spoke out of turn"))?;
+            if let NetMsg::Status { state, code } = &m {
+                set_state(state_index(*state));
+                if netproto::yields_to_app(code.as_deref()) {
+                    // the person's own app took the id over: stay away until somebody signs out (it would be taken back and forth otherwise)
+                    YIELD.store(true, Ordering::SeqCst);
+                    return Ok(());
+                }
+                continue;
+            }
+            let acts = match policy.lock() {
+                Ok(mut p) => p.on_net(crate::winutil::now_ms(), &m),
+                Err(_) => return Err(io::Error::other("policy")),
+            };
+            for a in acts {
+                let _ = tx.send(match a {
+                    Act::AgentWanted(w) => Cmd::Want(w),
+                    Act::Inject(ev) => Cmd::Inject(ev),
+                    Act::Refresh => Cmd::Refresh,
+                });
             }
         }
+        scanned = buf.len();
         if buf.len() > netproto::MAX_LINE {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "line too long"));
         }

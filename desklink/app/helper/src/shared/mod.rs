@@ -6,6 +6,7 @@
 
 pub mod aclcheck;
 pub mod arm;
+pub mod bridge;
 #[cfg(windows)]
 pub mod client;
 pub mod ctl;

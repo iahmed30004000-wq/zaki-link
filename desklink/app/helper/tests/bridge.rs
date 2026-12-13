@@ -123,7 +123,8 @@ fn pictures_flow_only_with_a_viewer_and_not_faster_than_the_viewer_can_use() {
     assert!(b.frame_for_net(1_000 + bridge::MIN_FRAME_GAP_MS - 1, &jpeg(1000)).is_none(), "too soon: dropped, never queued");
     assert!(b.frame_for_net(1_000 + bridge::MIN_FRAME_GAP_MS, &jpeg(1000)).is_some());
     assert!(b.frame_for_net(5_000, &jpeg(netproto::MAX_JPEG + 1)).is_none(), "too big for the pipe");
-    assert!(b.frame_for_net(6_000, b"not a jpeg").is_none());
+    assert!(b.frame_for_net(5_500, b"not a jpeg").is_none());
+    assert!(b.frame_for_net(6_000, &jpeg(1000)).is_some());
     // a refresh lets the very next picture through
     assert!(b.frame_for_net(6_010, &jpeg(1000)).is_none());
     b.on_net(6_010, &NetMsg::Refresh { from: 1 });

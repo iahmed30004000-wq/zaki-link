@@ -88,6 +88,19 @@ async fn secure_install(unattended: bool, sas_policy: bool, expect_sha256: Strin
     tauri::async_runtime::spawn_blocking(move || helper_client::install(src, unattended, sas_policy, &expect_sha256)).await.map_err(|e| e.to_string())
 }
 
+/// «Allow before sign-in» ON (8-3d): one UAC prompt. The page passes this PC's relay address, id and key and a pre-login password it made;
+/// all of it is checked again in Rust and by the elevated helper, and none of it is logged.
+#[tauri::command]
+async fn secure_prelogin_set(relay: String, id: u32, key: String, password: String, name: String) -> Result<helper_client::InstallOutcome, String> {
+    tauri::async_runtime::spawn_blocking(move || helper_client::prelogin_set(&relay, id, &key, &password, &name)).await.map_err(|e| e.to_string())
+}
+
+/// «Allow before sign-in» OFF: delete the stored credentials (one UAC prompt).
+#[tauri::command]
+async fn secure_prelogin_clear() -> Result<helper_client::InstallOutcome, String> {
+    tauri::async_runtime::spawn_blocking(helper_client::prelogin_clear).await.map_err(|e| e.to_string())
+}
+
 /// Remove the helper service through a UAC prompt (runs the installed, admin-only copy).
 #[tauri::command]
 async fn secure_uninstall() -> Result<helper_client::InstallOutcome, String> {
@@ -724,6 +737,8 @@ fn main() {
             secure_helper_info,
             secure_install,
             secure_uninstall,
+            secure_prelogin_set,
+            secure_prelogin_clear,
             secure_arm,
             secure_sas,
             lock_workstation,
