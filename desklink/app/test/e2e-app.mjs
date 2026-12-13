@@ -73,6 +73,7 @@ const shim = (cfg) => `(() => {
       g.fillStyle = '#' + ((jpegN * 40) & 255).toString(16).padStart(2, '0') + '8844'; g.fillRect(0, 0, 320, 180); g.fillStyle = '#fff'; g.fillText(String(jpegN++), 20, 90);
       const jpg = new Uint8Array(await (await cv.convertToBlob({ type: 'image/jpeg', quality: 0.6 })).arrayBuffer());
       const out = new Uint8Array(5 + jpg.length); out[4] = 1; out.set(jpg, 5);
+      if (!H.ch) return;   // the capture was stopped while the picture was being made (a race of this shim, not of the app)
       H.sent[1]++;
       H.ch.onmessage(out.buffer);
     }
