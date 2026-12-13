@@ -114,4 +114,18 @@ mod tests {
         assert!(save_return_in(&d, &format!("\"{}\"", "a".repeat(RETURN_MAX))).is_err(), "size cap");
         assert_eq!(load_return_in(&d).unwrap(), r#"{"recs":[{"viewer":1}]}"#, "a refused save leaves the old file");
     }
+
+    #[test]
+    fn trust_file_round_trips_refuses_junk_and_is_not_the_return_file() {
+        let d = tmp("trust");
+        assert_eq!(load_trust_in(&d), None);
+        save_trust_in(&d, r#"{"v":1,"d":"x"}"#).unwrap();
+        assert_eq!(load_trust_in(&d).unwrap(), r#"{"v":1,"d":"x"}"#);
+        assert_eq!(load_return_in(&d), None, "a separate file: revoking trust never touches the return tokens and the other way round");
+        assert!(save_trust_in(&d, "not json").is_err());
+        assert!(save_trust_in(&d, &format!("\"{}\"", "a".repeat(TRUST_MAX))).is_err(), "size cap");
+        assert_eq!(load_trust_in(&d).unwrap(), r#"{"v":1,"d":"x"}"#, "a refused save leaves the old file");
+        save_trust_in(&d, r#"{"v":1,"d":""}"#).unwrap();
+        assert_eq!(load_trust_in(&d).unwrap(), r#"{"v":1,"d":""}"#, "revoking everything is a save of an empty list");
+    }
 }
