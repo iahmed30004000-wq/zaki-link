@@ -187,7 +187,12 @@ jobs:
         run: npm ci
       - name: build the installer (helper + NSIS bundle, signed for the updater)
         working-directory: desklink/app
-        run: npm run build
+        shell: pwsh
+        run: |
+          # the cached target dir keeps the installers of earlier runs (other versions): only the one built now may be checked and published
+          Remove-Item -Recurse -Force "$env:CARGO_TARGET_DIR/release/bundle" -ErrorAction SilentlyContinue
+          npm run build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: the helper's signature (service self-upgrade)
         shell: pwsh
         run: |
@@ -204,14 +209,14 @@ jobs:
       - name: install, upgrade, uninstall
         shell: pwsh
         run: |
-          $setup = Get-ChildItem "$env:CARGO_TARGET_DIR/release/bundle/nsis" -Filter '*-setup.exe' | Select-Object -First 1
+          $setup = Get-ChildItem "$env:CARGO_TARGET_DIR/release/bundle/nsis" -Filter '*-setup.exe' | Sort-Object LastWriteTime -Descending | Select-Object -First 1
           if (-not $setup) { throw 'no installer was built' }
           ./desklink/app/test/ci/installer-uninstall.ps1 -Installer $setup.FullName
       - name: publish (installer first, feed last)
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $setup = Get-ChildItem "$env:CARGO_TARGET_DIR/release/bundle/nsis" -Filter '*-setup.exe' | Select-Object -First 1
+          $setup = Get-ChildItem "$env:CARGO_TARGET_DIR/release/bundle/nsis" -Filter '*-setup.exe' | Sort-Object LastWriteTime -Descending | Select-Object -First 1
           if (-not (Test-Path "$($setup.FullName).sig")) { throw 'the installer has no signature: TAURI_SIGNING_PRIVATE_KEY did not sign it' }
           if ($setup.Length -ge 60MB) { throw "the relay accepts uploads up to 64 MB; the installer is $($setup.Length) bytes" }
           # never backwards: an older run that finishes late must not replace a newer release
