@@ -184,3 +184,22 @@ pub fn swap_in(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
     }
     Ok(())
 }
+
+/// Files a previous upgrade left beside the exe (the old exe was renamed away because it was running; a half-written new one).
+pub fn clean_leftovers(exe: &Path) {
+    let Some(dir) = exe.parent() else { return };
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    for e in rd.flatten() {
+        let n = e.file_name().to_string_lossy().to_lowercase();
+        if n.ends_with(".removed") || n.ends_with(".new") {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+}
+
+/// Undo a `swap_in` whose result was refused afterwards: the old file comes back.
+pub fn undo_swap(dir: &Path, name: &str) {
+    let cur = dir.join(name);
+    let _ = std::fs::remove_file(&cur);
+    let _ = std::fs::rename(dir.join(format!("{name}.removed")), &cur);
+}

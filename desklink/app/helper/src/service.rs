@@ -150,7 +150,7 @@ unsafe extern "system" fn service_main(_argc: u32, _argv: *mut PWSTR) {
     STOP_EV.store(stop.0 .0, Ordering::SeqCst);
     WAKE_EV.store(wk.0 .0, Ordering::SeqCst);
 
-    clean_leftovers(&exe);
+    crate::shared::upgrade::clean_leftovers(&exe);
     let unattended = state::read_config_trusted().unattended;
     UNATTENDED.store(unattended, Ordering::SeqCst);
     publish_status();
@@ -512,18 +512,6 @@ fn handle_line_client(pipe: &crate::pipe::ServerPipe, kind: PipeKind) -> ctl::Ct
 
 /* ------------------------------------------------------------------ self-upgrade (no UAC) */
 
-/// Files a previous upgrade left beside the exe (the old exe was renamed away because it was running; a half-written new one).
-fn clean_leftovers(exe: &std::path::Path) {
-    let Some(dir) = exe.parent() else { return };
-    let Ok(rd) = std::fs::read_dir(dir) else { return };
-    for e in rd.flatten() {
-        let n = e.file_name().to_string_lossy().to_lowercase();
-        if n.ends_with(".removed") || n.ends_with(".new") {
-            let _ = std::fs::remove_file(e.path());
-        }
-    }
-}
-
 /// `{"op":"upgrade","exe":"<path>"}`: replace the installed helper by a newer, release-signed one, without a UAC prompt.
 /// Order matters: who asks / not while armed -> path shape -> read both files with the CALLER's rights, once, into memory ->
 /// signature + name -> strictly newer than the installed one -> write exactly those bytes -> record the signing time -> restart.
@@ -561,8 +549,7 @@ fn handle_upgrade(pipe: &crate::pipe::ServerPipe, kind: PipeKind, elevated_admin
     }
     // the file that now sits there must still be admin-only; if not, put the old one back
     if trust::verify_trusted_location(&me).is_err() {
-        let _ = std::fs::remove_file(&me);
-        let _ = std::fs::rename(dir.join(format!("{name}.removed")), &me);
+        upgrade::undo_swap(dir, name);
         return ctl::CtlResp::error("untrusted_install");
     }
     if state::write_pkg_ts(ts).is_err() {
