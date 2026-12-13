@@ -148,6 +148,11 @@ jobs:
           grep -E "allowBackup|usesCleartextTraffic" "$RUNNER_TEMP/manifest.txt"
           grep -E "allowBackup.*=false|allowBackup.*=\(type 0x12\)0x0" "$RUNNER_TEMP/manifest.txt"
           grep -E "usesCleartextTraffic.*=false|usesCleartextTraffic.*=\(type 0x12\)0x0" "$RUNNER_TEMP/manifest.txt"
+          # the launcher icon is the adaptive one (white background + the two rings + a monochrome layer for themed icons)
+          "$bt/aapt2" dump resources "$apk" > "$RUNNER_TEMP/resources.txt"
+          grep -q "ic_launcher_foreground" "$RUNNER_TEMP/resources.txt"
+          grep -q "ic_launcher_monochrome" "$RUNNER_TEMP/resources.txt"
+          grep -q "ic_launcher_background" "$RUNNER_TEMP/resources.txt"
           # the FileProvider that hands the update to Android's installer: only the app's own update folder
           grep -q "FileProvider" "$RUNNER_TEMP/manifest.txt"
           # who signed it
