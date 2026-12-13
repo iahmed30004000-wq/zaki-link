@@ -1,4 +1,4 @@
-//! 8-2: the service upgrades ITSELF without a UAC window, but only to a file signed with the project's updater key, never to an older
+//! 8-2: the service upgrades ITSELF without a UAC window, but only to a file signed with the SERVICE's own key (not the app updater's), never to an older
 //! release, only when the caller may ask (an elevated admin, or the interactive user in the unattended mode), never while a viewer is
 //! driving the secure desktop, and never from a path that is not the helper itself. All pure logic: the Windows glue only reads the
 //! file as the caller and swaps it in.
@@ -21,8 +21,8 @@ fn a_changed_byte_a_wrong_key_a_wrong_name_or_no_signature_is_refused() {
     bad[1234] ^= 1;
     assert_eq!(upgrade::verify(&bad, SIG, PUB, "zakilink-helper.exe"), Err(UpgradeError::Bad));
     assert_eq!(upgrade::verify(&EXE[..EXE.len() - 1], SIG, PUB, "zakilink-helper.exe"), Err(UpgradeError::Bad));
-    // the project's real updater key did not sign this
-    assert_eq!(upgrade::verify(EXE, SIG, upgrade::UPDATER_PUBKEY, "zakilink-helper.exe"), Err(UpgradeError::Bad));
+    // the app updater's key did not sign this
+    assert_eq!(upgrade::verify(EXE, SIG, &updater_pubkey(), "zakilink-helper.exe"), Err(UpgradeError::Bad));
     // signed for a different file name: a signature for the app installer is not a signature for the helper
     assert_eq!(upgrade::verify(EXE, SIG, PUB, "zakilink_0.10.1_x64-setup.exe"), Err(UpgradeError::WrongFile));
     assert_eq!(upgrade::verify(EXE, "", PUB, "zakilink-helper.exe"), Err(UpgradeError::NoSignature));
@@ -32,11 +32,45 @@ fn a_changed_byte_a_wrong_key_a_wrong_name_or_no_signature_is_refused() {
     assert_eq!(upgrade::verify(&[], SIG, PUB, "zakilink-helper.exe"), Err(UpgradeError::Bad));
 }
 
-#[test]
-fn the_key_in_the_service_is_the_updater_key_the_installed_apps_already_trust() {
+fn updater_pubkey() -> String {
     let conf = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../src-tauri/tauri.conf.json")).unwrap();
     let v: serde_json::Value = serde_json::from_str(&conf).unwrap();
-    assert_eq!(v["plugins"]["updater"]["pubkey"].as_str().unwrap(), upgrade::UPDATER_PUBKEY);
+    v["plugins"]["updater"]["pubkey"].as_str().unwrap().to_string()
+}
+
+#[test]
+fn the_service_has_its_own_key_never_the_app_updaters() {
+    // the key that signs the app (and every installed app trusts) is NOT the key that lets SYSTEM replace itself
+    if let Some(k) = upgrade::service_pubkey() {
+        assert_ne!(k, updater_pubkey(), "the service key must be a different key from the app updater's");
+        // and it is a real key
+        assert!(upgrade::verify(EXE, SIG, k, "zakilink-helper.exe").is_err(), "the throw-away test key is never the service key");
+    }
+    let src = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/shared/upgrade.rs")).unwrap();
+    assert!(!src.contains("UPDATER_PUBKEY"), "the updater key must not be used by the service");
+}
+
+#[test]
+fn without_a_service_key_in_the_repo_nothing_is_ever_accepted() {
+    // as shipped before the owner adds the key: no key = no self-upgrade (the button with UAC stays the way), whatever the file says
+    if upgrade::service_pubkey().is_none() {
+        assert_eq!(upgrade::verify_for_service(EXE, SIG), Err(UpgradeError::NoKey));
+        assert_eq!(upgrade::UpgradeError::NoKey.code(), "no_key");
+    } else {
+        assert_eq!(upgrade::verify_for_service(EXE, SIG), Err(UpgradeError::Bad));
+    }
+    assert_eq!(upgrade::verify_for_service(EXE, ""), if upgrade::service_pubkey().is_none() { Err(UpgradeError::NoKey) } else { Err(UpgradeError::NoSignature) });
+}
+
+#[test]
+fn the_key_file_is_read_strictly() {
+    assert_eq!(upgrade::parse_pubkey_file(""), None);
+    assert_eq!(upgrade::parse_pubkey_file("# not set yet\n\n   \n"), None);
+    assert_eq!(upgrade::parse_pubkey_file("# the service's public key\r\nAAAA\r\n").as_deref(), Some("AAAA"));
+    assert_eq!(upgrade::parse_pubkey_file("  BBBB  ").as_deref(), Some("BBBB"));
+    // only the first line that is not a comment counts; anything with spaces inside is not a key
+    assert_eq!(upgrade::parse_pubkey_file("CCCC\nDDDD").as_deref(), Some("CCCC"));
+    assert_eq!(upgrade::parse_pubkey_file("not a key"), None);
 }
 
 #[test]
