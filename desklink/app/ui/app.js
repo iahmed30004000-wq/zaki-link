@@ -2901,11 +2901,18 @@ async function refreshSecureSettings() {
   $('#sec-uninstall').hidden = !r || !r.installed;
   $('#sec-install').disabled = secBusy;
   $('#sec-uninstall').disabled = secBusy;
+  $('#sec-mode').checked = !!(r && r.installed && r.unattended);   // service mode = the service is there in its unattended mode
+  $('#sec-mode').disabled = secBusy || !r || (!r.bundled && !r.installed);
+  $('#sec-mode-row').hidden = !r || (!r.bundled && !r.installed);
   $('#sec-nobundle').hidden = !r || r.bundled;
 }
 async function secRun(kind) {
   if (secBusy) return;
-  const unattended = $('#sec-unattended').checked;
+  const mode = kind === 'mode-on';   // the «service mode» switch: install with the two options a service mode needs, one question, one UAC
+  if (kind === 'mode-off') kind = 'uninstall';
+  if (mode) kind = 'install';
+  const unattended = mode ? true : $('#sec-unattended').checked;
+  const sasPolicy = mode ? true : $('#sec-sas').checked;
   let info = null;
   if (kind === 'install') {
     // the bundled helper sits in a user-writable folder: show WHAT will be run as administrator (path +
@@ -2913,20 +2920,20 @@ async function secRun(kind) {
     try { info = await invoke('secure_helper_info'); } catch { info = null; }
     if (!info) return toast(t('sec_no_bundle'), true);
     let ok = false;
-    try { ok = window.confirm(t('sec_install_confirm', { path: info.path, sha: info.sha256 })); } catch { ok = false; }
+    try { ok = window.confirm(mode ? t('sec_mode_confirm', { path: info.path, sha: info.sha256, risk: t('sec_mode_tradeoff_marker') }) : t('sec_install_confirm', { path: info.path, sha: info.sha256 })); } catch { ok = false; }
     if (!ok) return;
-    if (unattended) {
+    if (unattended && !mode) {
       ok = false;
       try { ok = window.confirm(t('sec_unattended_confirm')); } catch { ok = false; }
       if (!ok) return;
     }
   }
-  secBusy = true; $('#sec-install').disabled = true; $('#sec-uninstall').disabled = true;
+  secBusy = true; $('#sec-install').disabled = true; $('#sec-uninstall').disabled = true; $('#sec-mode').disabled = true;
   toast(t('sec_uac_wait'));
   let r = 'failed';
   try {
     r = kind === 'install'
-      ? await invoke('secure_install', { unattended, sasPolicy: $('#sec-sas').checked, expectSha256: info.sha256 })
+      ? await invoke('secure_install', { unattended, sasPolicy, expectSha256: info.sha256 })
       : await invoke('secure_uninstall');
   } catch { r = 'failed'; }
   secBusy = false;
@@ -2936,6 +2943,13 @@ async function secRun(kind) {
   refreshSecureSettings();
 }
 $('#sec-install').addEventListener('click', () => secRun('install'));
+// «service mode» (OFF by default): ON = install with unattended + the Ctrl+Alt+Del policy, OFF = remove. The switch always ends up showing
+// what is really installed (a declined UAC window or a cancelled question puts it back).
+$('#sec-mode').addEventListener('change', async () => {
+  const on = $('#sec-mode').checked;
+  await secRun(on ? 'mode-on' : 'mode-off');
+  refreshSecureSettings();
+});
 $('#sec-uninstall').addEventListener('click', () => secRun('uninstall'));
 $('#sec-refresh').addEventListener('click', () => refreshSecureSettings());
 
