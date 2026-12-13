@@ -137,7 +137,7 @@ fn install_net_exe(me: &Path, dir: &Path) -> Result<(), String> {
     let target = dir.join(NET_EXE);
     let _ = std::fs::remove_file(&target);
     std::fs::write(&target, &bytes).map_err(|e| e.to_string())?;
-    if let Err(e) = trust::verify_trusted_location(&target) {
+    if let Err(e) = trust::verify_trusted_file(&target, NET_EXE) {
         let _ = std::fs::remove_file(&target);
         return Err(e);
     }
@@ -483,7 +483,7 @@ pub fn status(name: &str) -> StatusReport {
         pkg_ts: state::read_pkg_ts(),
         sas_policy: sas::read_policy(),
         bridge: true,
-        net_exe: exe.parent().map(|d| d.join(NET_EXE)).map(|p| p.exists() && trust::verify_trusted_location(&p).is_ok()).unwrap_or(false),
+        net_exe: exe.parent().map(|d| d.join(NET_EXE)).map(|p| p.exists() && trust::verify_trusted_file(&p, NET_EXE).is_ok()).unwrap_or(false),
         prelogin: running && state::read_config_trusted().prelogin,
         net: st.as_ref().map(|s| s.net.clone()).unwrap_or_default(),
     }

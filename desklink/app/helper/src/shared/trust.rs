@@ -98,6 +98,12 @@ pub fn check_path(path: &Path) -> Result<(), String> {
 ///  * its directory is exactly `<known Program Files>\Zaki Link Helper`, and
 ///  * the exe, that directory and Program Files itself are all admin-only (owner + every ACE).
 pub fn verify_trusted_location(exe: &Path) -> Result<PathBuf, String> {
+    verify_trusted_file(exe, paths::HELPER_EXE)
+}
+
+/// The same rule for another file of the service's own, by its exact name (the pre-login net process `zakilink-net.exe`, which lives beside
+/// the helper): the name was fixed to the helper's, so the net process could never be installed, listed as installed or started.
+pub fn verify_trusted_file(exe: &Path, expected_name: &str) -> Result<PathBuf, String> {
     let want_dir = paths::install_dir().ok_or("cannot resolve the Program Files folder")?;
     let exe = exe.canonicalize().map_err(|e| format!("cannot resolve the helper path ({e})"))?;
     let dir = exe.parent().ok_or("helper has no directory")?.to_path_buf();
@@ -105,9 +111,9 @@ pub fn verify_trusted_location(exe: &Path) -> Result<PathBuf, String> {
     if !paths::same_path(&dir.to_string_lossy(), &want.to_string_lossy()) {
         return Err(format!("the helper must run from {} (it runs from {})", want_dir.display(), dir.display()));
     }
-    let name_ok = exe.file_name().map(|n| n.to_string_lossy().eq_ignore_ascii_case(paths::HELPER_EXE)).unwrap_or(false);
+    let name_ok = exe.file_name().map(|n| n.to_string_lossy().eq_ignore_ascii_case(expected_name)).unwrap_or(false);
     if !name_ok {
-        return Err("unexpected helper file name".into());
+        return Err("unexpected file name".into());
     }
     check_path(&exe)?;
     check_path(&dir)?;

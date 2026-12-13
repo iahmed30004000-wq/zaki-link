@@ -51,7 +51,10 @@ pub fn session_ended() {
 }
 
 fn set_state(i: u8) {
-    NET_STATE.store(i, Ordering::SeqCst);
+    // the supervisor sleeps until something happens: a change here must wake it so the status file shows it
+    if NET_STATE.swap(i, Ordering::SeqCst) != i {
+        crate::service::wake();
+    }
 }
 
 pub fn state_name() -> &'static str {
@@ -115,7 +118,7 @@ fn supervise(name: &str, dir: &Path, stop: HANDLE) {
 
 fn run_once(name: &str, dir: &Path, start: &netproto::NetStart, stop: HANDLE) -> io::Result<()> {
     // the image is re-verified at every start (admin-only location, real DACL), like the agent's
-    let exe = trust::verify_trusted_location(&dir.join(NET_EXE)).map_err(io::Error::other)?;
+    let exe = trust::verify_trusted_file(&dir.join(NET_EXE), NET_EXE).map_err(io::Error::other)?;
     let pipe_name = format!("{name}-net");
     let pipe = crate::pipe::ServerPipe::create(&pipe_name, NET_PIPE_SDDL)?;
     let child = spawn_local_service(&exe, &pipe_name)?;
