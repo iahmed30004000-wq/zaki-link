@@ -31,7 +31,7 @@ const shim = (cfg) => `(() => {
   try {
     const set = (k, v) => localStorage.setItem('dl.' + k, JSON.stringify(v));
     set('id', CFG.id); set('key', CFG.key); set('pw', CFG.pw); set('server', CFG.server);
-    if (!sessionStorage.getItem('zl.init')) { sessionStorage.setItem('zl.init', '1'); localStorage.removeItem('dl.autostart_decided'); localStorage.removeItem('zl.return'); for (const k of ['rec', 'recfps', 'recseg', 'reccap']) localStorage.removeItem('dl.' + k); }   // a clean install; a reload keeps what the app saved
+    if (!sessionStorage.getItem('zl.init')) { sessionStorage.setItem('zl.init', '1'); localStorage.removeItem('dl.autostart_decided'); localStorage.removeItem('zl.return'); for (const k of ['rec', 'recfps', 'recseg', 'reccap', 'mv', 'mvmax', 'mvptr', 'mvmode', 'mvlbl']) localStorage.removeItem('dl.' + k); }   // a clean install; a reload keeps what the app saved
     if (CFG.autostartDecided) set('autostart_decided', true);   // this scenario is about the Settings switch itself, not the first-start default (see the return scenario)
     set('direct', CFG.direct); set('h264', CFG.h264); set('unattended', true); set('rotate', false);
   } catch { /* about:blank */ }
@@ -649,7 +649,10 @@ async function blankScenario() {
     p2.send({ t: 'bye', to: 111111111, reason: 'closed' });
     check(L('session ended by the viewer -> the screen comes back'), await host.until('__H.black === false', 5000));
     check(L('no page errors'), host.logs.length === 0, host.logs);
-  } finally { await host.close(); for (const p of ps) { try { p.ws.close(); } catch { /* gone */ } } }
+  } finally {
+    try { await host.ev('for (const k of ["mv", "mvmax", "mvptr", "mvmode", "mvlbl"]) localStorage.removeItem("dl." + k); 1'); } catch { /* page gone */ }
+    await host.close(); for (const p of ps) { try { p.ws.close(); } catch { /* gone */ } }
+  }
 }
 
 
@@ -893,8 +896,10 @@ async function multiScenario() {
     check(L('OFF: a second viewer is still accepted, exactly as before this feature (the old limit is 8)'), A2.a.t === 'accept', A2.a);
     await sleep(600);
     check(L('OFF: no ctl_state and no new field is ever sent'), ![A, A2].some((x) => x.p.inbox.some((m) => m.op === 'ctl_state' || 'lbl' in m || m.caps?.mv)) && !A.a.caps?.mv && !A2.a.caps?.mv);
-    A.p.ws.close(); A2.p.ws.close(); ps.length = 0;
-    await host.until('hostSessions().length === 0', 8000);
+    for (const x of [A, A2]) x.p.send({ t: 'bye', to: HOSTID, reason: 'closed' });
+    check(L('OFF: both leave, the host has no sessions left'), await host.until('hostSessions().length === 0', 8000));
+    for (const x of [A, A2]) x.p.ws.close();
+    ps.length = 0;
 
     // Settings: the switches and numbers exist, are saved and read back
     await host.ev('document.querySelector("#btn-settings").click(); 1');
@@ -1041,7 +1046,10 @@ async function mvViewerScenario() {
     await A.ev('sendTo(' + hs + ', { t: "ctrl", op: "ctl_take" }); 1');
     check(L('a take request while it is off is answered and explained'), await A.until(toastHas('mv_denied_off')));
     check(L('no page errors'), host.logs.length === 0 && A.logs.length === 0 && B.logs.length === 0, [host.logs, A.logs, B.logs]);
-  } finally { await host.close(); await A.close(); await B.close(); }
+  } finally {
+    try { await host.ev('for (const k of ["mv", "mvmax", "mvptr", "mvmode", "mvlbl"]) localStorage.removeItem("dl." + k); 1'); } catch { /* page gone */ }
+    await host.close(); await A.close(); await B.close();
+  }
 }
 
 /* ---------------------------------------------------------------- the size of the other viewers' pointers (a setting, smaller by default) */
@@ -1094,6 +1102,7 @@ try {
   else if (process.env.ONLY === 'panel') await panelScenario();
   else if (process.env.ONLY === 'multi') await multiScenario();
   else if (process.env.ONLY === 'mvview') await mvViewerScenario();
+  else if (process.env.ONLY === 'multi+mvview') { await multiScenario(); await mvViewerScenario(); }
   else if (process.env.ONLY === 'ptr') await ptrScenario();
   else if (process.env.ONLY === 'uac') await uacScenario();
   else {
