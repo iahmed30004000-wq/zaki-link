@@ -944,6 +944,8 @@ function renderRec() {
 }
 // the viewer's side: the host said it records this session. Persistent; only the host's "off" (or the end of the session) removes it.
 function onHostCtrl(m, s) {
+  if (m.op === 'ctl_state') return onCtlState(m, s);
+  if (m.op === 'ctl_denied') { s.mvWaiting = false; renderTakeButton(); return toast(t(m.reason === 'view_only' ? 'mv_denied_view_only' : 'mv_denied_off'), true); }
   if (m.op !== 'rec') return;
   if (m.on === true) { s.recSince = Date.now() - ZLRec.agoMs(0, Math.max(0, Number(m.ago) || 0)); if (!s.recording) logEvent('rec', 'host records this session ' + maskId(s.id)); s.recording = true; }
   else { s.recording = false; s.recSince = 0; }
@@ -1375,6 +1377,7 @@ function broadcastRoster() {
 function onRoster(m) {
   const s = S.sessions.get(m.from);
   if (!s || s.role !== 'viewer' || !Array.isArray(m.list)) return;
+  s.noLabels = m.lbl === false;
   s.roster = new Map(m.list.slice(0, 16).map((r) => [Number(r.id), { name: String(r.name ?? '').slice(0, 40), color: /^#[0-9a-f]{6}$/i.test(r.color) ? r.color : '#888888' }]));
   renderCtlNote(s);
 }
@@ -1404,6 +1407,7 @@ function onCursors(m) {
   const s = S.sessions.get(m.from);
   if (!s || s.role !== 'viewer' || !Array.isArray(m.list)) return;
   s.ctl = m.ctl ?? null;
+  s.noLabels = m.lbl === false;
   s.lastCursors = m.list.slice(0, 16);
   if (s.id === S.active && S.view === 'session') renderGhosts(s);
   renderCtlNote(s);
@@ -1411,7 +1415,37 @@ function onCursors(m) {
 function renderCtlNote(s) {
   if (s.id !== S.active) return;
   renderSessionBar();
+  renderTakeButton();
 }
+/* «take the control» (more than one mouse, viewer side): the host sends ctl_state while its switch is on; a host without it sends nothing,
+ * so nothing changes for it. The button is shown only while the host says the switch is on and this viewer may control. */
+function onCtlState(m, s) {
+  if (m.off === true) { s.mv = undefined; s.mvWaiting = false; if (s.ctl !== undefined) s.ctl = null; }
+  else { s.mv = { holder: m.holder ?? null, host: m.host === true, mode: m.mode === 'host' ? 'host' : 'ask', control: m.control !== false }; s.ctl = s.mv.holder; s.mvWaiting = m.asked === true; }
+  if (s.id === S.active) { renderSessionBar(); renderTakeButton(); }
+}
+function takeMode(s) {
+  const v = s?.mv;
+  if (!v || !v.control) return null;
+  if (v.holder === S.id) return 'release';
+  return s.mvWaiting ? 'waiting' : 'take';
+}
+function renderTakeButton() {
+  const b = $('#btn-take');
+  const a = activeViewer();
+  const mode = S.role === 'viewer' && a ? takeMode(a) : null;
+  b.hidden = !mode;
+  if (!mode) return;
+  b.dataset.mode = mode; b.disabled = mode === 'waiting';
+  b.textContent = t(mode === 'release' ? 'mv_release' : mode === 'waiting' ? 'mv_waiting' : 'mv_take');
+}
+$('#btn-take').addEventListener('click', () => {
+  const a = activeViewer();
+  const mode = a ? takeMode(a) : null;
+  if (mode === 'take') { a.mvWaiting = a.mv.mode === 'host'; sendTo(a, { t: 'ctrl', op: 'ctl_take' }); }
+  else if (mode === 'release') sendTo(a, { t: 'ctrl', op: 'ctl_release' });
+  renderTakeButton();
+});
 // the pointers of the other viewers: a multiple of the old size, 0.2 .. 2, default 0.6 (it was 1 and was too big)
 function clampPtr(v) { v = Number(v); return Number.isFinite(v) ? Math.min(2, Math.max(0.2, Math.round(v * 20) / 20)) : 0.6; }
 function sizeGhost(el) {   // attributes, not CSS: the size must not depend on a stylesheet
@@ -1446,7 +1480,7 @@ function renderGhosts(s) {
     if (!el) { el = makeGhost(); s.layer.append(el); s.ghosts.set(id, el); }
     const info = s.roster.get(id) ?? { name: fmtId(id), color: '#888888' };
     el.style.setProperty('--c', info.color);
-    el.lastChild.textContent = info.name || fmtId(id);
+    el.lastChild.textContent = s.noLabels ? '' : info.name || fmtId(id);
     el.style.left = `${r.left - st.left + num(c.x, 0, 1) * r.width}px`;
     el.style.top = `${r.top - st.top + num(c.y, 0, 1) * r.height}px`;
   }
@@ -1851,6 +1885,7 @@ function renderSessionBar() {
   $('#perm-note').textContent = viewer && a ? (!a.perms.control ? t('view_only_note') : renderCtl(a)) : '';
   $('#host-msg').textContent = t('host_msg_multi');
   $('#host-title').textContent = t('viewers_now');
+  renderTakeButton();
 }
 // «give the control» / «take it back» / «watch only ⇄ control» per person (only while several viewers is on)
 function mvButtons(s, chip) {
