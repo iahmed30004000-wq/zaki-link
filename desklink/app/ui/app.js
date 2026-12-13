@@ -2905,7 +2905,45 @@ async function refreshSecureSettings() {
   $('#sec-mode').disabled = secBusy || !r || (!r.bundled && !r.installed);
   $('#sec-mode-row').hidden = !r || (!r.bundled && !r.installed);
   $('#sec-nobundle').hidden = !r || r.bundled;
+  // «allow before sign-in»: only where it can work (service mode + a helper with the bridge + the net process installed beside it)
+  const pl = !!(r && r.bridge_ready);
+  if (!(pl && r.prelogin)) preloginPw = '';
+  for (const id of ['sec-prelogin-row', 'sec-prelogin-hint']) $('#' + id).hidden = !pl;
+  $('#sec-prelogin').checked = pl && !!r.prelogin;
+  $('#sec-prelogin').disabled = secBusy;
+  $('#sec-prelogin-status').hidden = !(pl && r.prelogin);
+  $('#sec-prelogin-status').textContent = pl && r.prelogin ? t('prelogin_net_' + (['off', 'connecting', 'online', 'refused', 'offline', 'yielded'].includes(r.net) ? r.net : 'off')) : '';
+  $('#sec-prelogin-pw').hidden = !(pl && r.prelogin && preloginPw);
+  $('#sec-prelogin-pw').textContent = preloginPw ? t('prelogin_pw_note', { pw: groupPw(preloginPw) }) : '';
 }
+// «allow before sign-in» (OFF by default): its own password (not the app's, which changes), shown ONCE and kept only in this page's memory
+const PRELOGIN_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';   // 32 letters and digits without look-alikes: a random byte & 31 has no bias
+let preloginPw = '';
+const newPreloginPassword = () => Array.from(crypto.getRandomValues(new Uint8Array(12)), (x) => PRELOGIN_ALPHABET[x & 31]).join('');
+const groupPw = (p) => p.replace(/(.{4})(?=.)/g, '$1 ');
+$('#sec-prelogin').addEventListener('change', async () => {
+  if (secBusy) return refreshSecureSettings();
+  const on = $('#sec-prelogin').checked;
+  let pw = '';
+  if (on) {
+    pw = newPreloginPassword();
+    let ok = false;
+    try { ok = window.confirm(t('prelogin_confirm', { pw: groupPw(pw), risk: t('prelogin_risk_marker') })); } catch { ok = false; }
+    if (!ok) return refreshSecureSettings();
+  }
+  secBusy = true; $('#sec-prelogin').disabled = true; $('#sec-mode').disabled = true; $('#sec-install').disabled = true; $('#sec-uninstall').disabled = true;
+  toast(t('sec_uac_wait'));
+  let r = 'failed';
+  try {
+    r = on ? await invoke('secure_prelogin_set', { relay: S.server, id: S.id, key: S.key, password: pw, name: S.deviceName || '' }) : await invoke('secure_prelogin_clear');
+  } catch { r = 'failed'; }
+  secBusy = false;
+  if (r === 'done') preloginPw = on ? pw : '';
+  pw = '';
+  const key = r === 'done' ? (on ? 'prelogin_done_on' : 'prelogin_done_off') : { declined: 'sec_declined', missing: 'sec_no_bundle', untrusted: 'sec_st_untrusted' }[r] ?? 'sec_failed';
+  toast(t(key), r !== 'done');
+  refreshSecureSettings();
+});
 async function secRun(kind) {
   if (secBusy) return;
   const mode = kind === 'mode-on';   // the «service mode» switch: install with the two options a service mode needs, one question, one UAC
