@@ -8,6 +8,12 @@
 //! five wrong passwords lock the door for a minute for everybody; a MAC counts only for a challenge this core issued, once; pending
 //! requests are few and expire; junk never panics; the Debug text never shows the key or the password.
 
+pub mod net;
+/// The closed language with the service: one definition, the helper crate's own file.
+#[path = "../../helper/src/shared/netproto.rs"]
+#[allow(dead_code)]
+pub mod netproto;
+
 use hmac::{Hmac, Mac};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};

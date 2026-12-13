@@ -45,6 +45,9 @@ pub const DATA_DIR_SDDL: &str = "D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FR
 pub struct Config {
     #[serde(default)]
     pub unattended: bool,
+    /// the separate «allow before login» switch (8-3): OFF unless the installer wrote it, whatever `unattended` says
+    #[serde(default)]
+    pub prelogin: bool,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq)]
@@ -58,6 +61,9 @@ pub struct Status {
     pub unattended: bool,
     pub sas_ready: bool,
     pub updated_unix: u64,
+    /// the pre-login net process: off | connecting | online | refused | offline (informational)
+    #[serde(default)]
+    pub net: String,
 }
 
 pub fn now_unix() -> u64 {
@@ -107,6 +113,12 @@ pub fn read_config_trusted() -> Config {
         return Config::default();
     }
     std::fs::read(&f).ok().and_then(|b| if b.len() <= 4096 { serde_json::from_slice(&b).ok() } else { None }).unwrap_or_default()
+}
+
+/// What the net process is started with (8-3c stores it: machine-wide, admin-only folder, secret encrypted with machine-scope DPAPI).
+/// Until that exists nothing is stored, so this is None and the pre-login host can never start.
+pub fn read_net_start() -> Option<crate::shared::netproto::NetStart> {
+    None
 }
 
 /// Installer only (elevated): create the data directory with its locked-down DACL and write the config.
@@ -190,7 +202,7 @@ mod tests {
 
     #[test]
     fn config_is_strict() {
-        assert_eq!(serde_json::from_str::<Config>("{}").unwrap(), Config { unattended: false });
+        assert_eq!(serde_json::from_str::<Config>("{}").unwrap(), Config { unattended: false, prelogin: false });
         assert_eq!(serde_json::from_str::<Config>(r#"{"unattended":true}"#).unwrap().unattended, true);
         assert!(serde_json::from_str::<Config>(r#"{"unattended":true,"x":1}"#).is_err());
     }
