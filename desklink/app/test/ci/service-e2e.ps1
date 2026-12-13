@@ -50,8 +50,8 @@ $relay = $null
 try {
   Check (Test-Path $helper) 'the staged helper exists'
   Check (Test-Path (Join-Path $Staged 'zakilink-net.exe')) 'the staged zakilink-net.exe exists'
-  Check ((Get-Item (Join-Path $Staged 'zakilink-net.exe.sig')).Length -gt 100) 'zakilink-net.exe is signed (with this run\'s throw-away service key)'
-  Check ((Get-Item (Join-Path $Staged 'zakilink-helper.exe.sig')).Length -gt 100) 'zakilink-helper.exe is signed (with this run\'s throw-away service key)'
+  Check ((Get-Item (Join-Path $Staged 'zakilink-net.exe.sig')).Length -gt 100) 'zakilink-net.exe is signed (with this run''s throw-away service key)'
+  Check ((Get-Item (Join-Path $Staged 'zakilink-helper.exe.sig')).Length -gt 100) 'zakilink-helper.exe is signed (with this run''s throw-away service key)'
   Check (-not (Get-Service $svc -ErrorAction SilentlyContinue)) 'the service is not there before the test'
 
   # ---- 1. install (service mode + the net exe) ----
