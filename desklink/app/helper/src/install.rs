@@ -112,6 +112,16 @@ pub fn is_elevated() -> bool {
     }
 }
 
+/// The signing time of `bytes` according to the `<exe>.sig` that ships beside the file, only if that signature really verifies
+/// (anything else: unknown, 0).
+fn signed_ts(exe: &Path, bytes: &[u8]) -> Option<u64> {
+    use crate::shared::upgrade::{self, HELPER_EXE_NAME, MAX_SIG, UPDATER_PUBKEY};
+    let mut sig = exe.as_os_str().to_owned();
+    sig.push(".sig");
+    let sig = std::fs::read(Path::new(&sig)).ok().filter(|b| b.len() <= MAX_SIG)?;
+    upgrade::verify(bytes, std::str::from_utf8(&sig).ok()?, UPDATER_PUBKEY, HELPER_EXE_NAME).ok().map(|v| v.timestamp)
+}
+
 pub fn install(o: &InstallOpts) -> io::Result<()> {
     if !valid_service_name(&o.name) {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "service name must be 1-64 chars of A-Z a-z 0-9 _ -"));
@@ -154,6 +164,7 @@ pub fn install(o: &InstallOpts) -> io::Result<()> {
             }
         }
     }
+    let pkg_ts = payload.as_deref().and_then(|b| signed_ts(&me, b));
     if let Some(bytes) = payload {
         std::fs::write(&exe, bytes)?;
     }
@@ -163,6 +174,10 @@ pub fn install(o: &InstallOpts) -> io::Result<()> {
         return Err(io::Error::new(io::ErrorKind::PermissionDenied, format!("refusing to install: {e}")));
     }
     state::write_config(&state::Config { unattended: o.unattended })?;
+    // remember when the installed file was signed (the signature shipped beside it), so the service never goes back to an older one
+    if let Some(ts) = pkg_ts {
+        let _ = state::write_pkg_ts(ts);
+    }
 
     unsafe {
         let scm = OpenSCManagerW(PCWSTR::null(), PCWSTR::null(), SC_MANAGER_CREATE_SERVICE | SC_MANAGER_CONNECT).map_err(io_err)?;
@@ -326,6 +341,8 @@ pub struct StatusReport {
     pub session: u32,
     pub unattended: bool,
     pub sas_ready: bool,
+    /// signing time of the installed helper (unix seconds, 0 = unknown)
+    pub pkg_ts: u64,
     /// raw SoftwareSASGeneration value, if set
     pub sas_policy: Option<u32>,
 }
@@ -358,6 +375,7 @@ pub fn status(name: &str) -> StatusReport {
         session: st.as_ref().filter(|s| s.armed).map(|s| s.session).unwrap_or(0),
         unattended: st.as_ref().map(|s| s.unattended).unwrap_or(false),
         sas_ready: sas::sas_ready(),
+        pkg_ts: state::read_pkg_ts(),
         sas_policy: sas::read_policy(),
     }
 }

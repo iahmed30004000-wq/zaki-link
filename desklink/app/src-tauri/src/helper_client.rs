@@ -72,6 +72,8 @@ pub struct SecureStatus {
     pub update_needed: bool,
     /// the installer ships a helper next to the app (so "install" can work)
     pub bundled: bool,
+    /// when the installed helper was signed (unix seconds, 0 = unknown)
+    pub pkg_ts: u64,
 }
 
 #[derive(Deserialize, Default)]
@@ -92,6 +94,9 @@ struct RawStatus {
     unattended: bool,
     #[serde(default)]
     sas_ready: bool,
+    /// signing time of the installed helper (0 = unknown / an older helper that does not report it)
+    #[serde(default)]
+    pkg_ts: u64,
 }
 
 #[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -273,6 +278,7 @@ fn status_from_raw(r: RawStatus) -> SecureStatus {
         unattended: r.unattended,
         sas_ready: r.sas_ready,
         update_needed: r.installed && too_old,
+        pkg_ts: r.pkg_ts,
         ver: r.ver,
         bundled: false,
     }
@@ -373,6 +379,51 @@ pub fn request_arm(minutes: u32, interactive: bool) -> ArmOutcome {
     })();
     *NONCE.lock().unwrap() = if outcome == ArmOutcome::Armed { Some(nonce) } else { None };
     outcome
+}
+
+/// First helper build that can replace itself (`{"op":"upgrade"}`); an older one is left alone and keeps working as before.
+const SELF_UPGRADE_FROM: (u32, u32, u32) = (0, 5, 0);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UpgradeOutcome {
+    /// nothing to do (not installed / not the service mode / the installed one is already as new / an older helper)
+    NotNeeded,
+    /// the service accepted the file and restarts itself
+    Done,
+    /// the service said no (the code is its own: busy, not_newer, bad_signature ...)
+    Refused(String),
+    Unavailable,
+}
+
+/// Service mode only (unattended helper): offer the helper that ships with this app to the running service, which checks the release
+/// signature, that it is strictly newer and that nobody is driving the secure desktop, then replaces itself and restarts. No UAC prompt.
+/// Never elevates, never installs: with anything else (consent mode, an older helper, not installed) it does nothing.
+pub fn offer_upgrade(bundled: Option<PathBuf>) -> UpgradeOutcome {
+    use crate::helper_shared::upgrade;
+    if dev_pipe().is_some() {
+        return UpgradeOutcome::NotNeeded;
+    }
+    let Some(src) = bundled.filter(|p| p.exists()) else { return UpgradeOutcome::NotNeeded };
+    let st = status(true);
+    if !st.ok || !st.unattended || st.armed || parse_ver(&st.ver) < SELF_UPGRADE_FROM {
+        return UpgradeOutcome::NotNeeded;
+    }
+    let mut sigp = src.as_os_str().to_owned();
+    sigp.push(".sig");
+    let ts = std::fs::read_to_string(Path::new(&sigp)).ok().filter(|s| s.len() <= upgrade::MAX_SIG).and_then(|s| upgrade::sig_timestamp(&s));
+    if !ts.is_some_and(|ts| upgrade::is_newer(st.pkg_ts, ts)) {
+        return UpgradeOutcome::NotNeeded;
+    }
+    let Some(exe) = paths::installed_exe() else { return UpgradeOutcome::Unavailable };
+    if trust::verify_trusted_location(&exe).is_err() {
+        return UpgradeOutcome::Unavailable;
+    }
+    let req = CtlReq::Upgrade { exe: src.to_string_lossy().into_owned() };
+    match ctl_request(&format!("{SERVICE_NAME}-usr"), &req, Duration::from_secs(20), Some(&exe)) {
+        Ok(r) if r.ok => UpgradeOutcome::Done,
+        Ok(r) => UpgradeOutcome::Refused(r.err.unwrap_or_else(|| "refused".into())),
+        Err(_) => UpgradeOutcome::Unavailable,
+    }
 }
 
 /// What the person is asked to confirm before the bundled helper is installed: where it is and its SHA-256.

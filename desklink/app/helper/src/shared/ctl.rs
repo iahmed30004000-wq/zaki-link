@@ -27,6 +27,9 @@ pub enum CtlReq {
     },
     Disarm,
     Status,
+    /// Replace the service's own exe with this signed one (8-2). `exe` = the new file; its signature is the file next to it with `.sig`
+    /// added. Anybody may ask (see `upgrade::gate`); only a file signed by the project's key and newer than the installed one is accepted.
+    Upgrade { exe: String },
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
@@ -44,6 +47,9 @@ pub struct CtlResp {
     pub unattended: bool,
     #[serde(default)]
     pub sas_ready: bool,
+    /// when the installed helper was signed (unix seconds; 0 = never, an unsigned build): the app offers an upgrade only for a newer one
+    #[serde(default)]
+    pub pkg_ts: u64,
 }
 
 impl CtlResp {
@@ -63,6 +69,7 @@ pub fn parse_req(line: &[u8]) -> Result<CtlReq, &'static str> {
     let allowed: &[&str] = match obj.get("op").and_then(|o| o.as_str()) {
         Some("arm") => &["op", "minutes", "image", "nonce"],
         Some("disarm") | Some("status") => &["op"],
+        Some("upgrade") => &["op", "exe"],
         _ => return Err("bad_request"),
     };
     if obj.keys().any(|k| !allowed.contains(&k.as_str())) {
@@ -122,6 +129,8 @@ pub struct Ctx {
     /// unattended mode was chosen at install time (read from the admin-only machine config)
     pub unattended_enabled: bool,
     pub sas_ready: bool,
+    /// signing time of the installed helper (0 = unsigned build)
+    pub pkg_ts: u64,
 }
 
 /// Decide one request. Returns the answer and whether the arming state changed.
@@ -144,10 +153,13 @@ pub fn dispatch(arm: &mut ArmState, req: &CtlReq, c: &Caller, x: &Ctx) -> (CtlRe
             session: a.map(|a| a.session).unwrap_or(0),
             unattended: x.unattended_enabled,
             sas_ready: x.sas_ready,
+            pkg_ts: x.pkg_ts,
         }
     };
     match req {
         CtlReq::Status => (status(arm), false),
+        // carried out by the service itself (it needs the caller's token and the file system), never here
+        CtlReq::Upgrade { .. } => (CtlResp::error("bad_request"), false),
         CtlReq::Disarm => {
             let changed = arm.disarm();
             (status(arm), changed)
@@ -366,7 +378,7 @@ mod tests {
         Caller { kind: PipeKind::User, elevated_admin: false, session }
     }
     fn ctx(unattended: bool) -> Ctx {
-        Ctx { now_ms: 1000, unix_s: 1_700_000_000, console: Some(2), unattended_enabled: unattended, sas_ready: true }
+        Ctx { now_ms: 1000, unix_s: 1_700_000_000, console: Some(2), unattended_enabled: unattended, sas_ready: true, pkg_ts: 0 }
     }
     fn arm_req(m: u32) -> CtlReq {
         CtlReq::Arm { minutes: m, image: None, nonce: None }

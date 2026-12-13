@@ -59,6 +59,8 @@ static CHILD_PID: AtomicU32 = AtomicU32::new(0);
 static SESSION_EVENT: AtomicBool = AtomicBool::new(false);
 static ARM: Mutex<ArmState> = Mutex::new(ArmState::new());
 static UNATTENDED: AtomicBool = AtomicBool::new(false);
+/// A new helper was put in place and the service is about to restart: nothing new is accepted any more.
+static RESTARTING: AtomicBool = AtomicBool::new(false);
 static STOP_SEQ: AtomicU32 = AtomicU32::new(0);
 
 /// Entry point for `--service`: hands the thread to the service control manager.
@@ -148,6 +150,7 @@ unsafe extern "system" fn service_main(_argc: u32, _argv: *mut PWSTR) {
     STOP_EV.store(stop.0 .0, Ordering::SeqCst);
     WAKE_EV.store(wk.0 .0, Ordering::SeqCst);
 
+    clean_leftovers(&exe);
     let unattended = state::read_config_trusted().unattended;
     UNATTENDED.store(unattended, Ordering::SeqCst);
     publish_status();
@@ -488,8 +491,14 @@ fn handle_line_client(pipe: &crate::pipe::ServerPipe, kind: PipeKind) -> ctl::Ct
         Ok(r) => r,
         Err(c) => return ctl::CtlResp::error(c),
     };
+    if RESTARTING.load(Ordering::SeqCst) {
+        return ctl::CtlResp::error("restarting");
+    }
+    if let ctl::CtlReq::Upgrade { exe } = &req {
+        return handle_upgrade(pipe, kind, id.elevated_admin, exe);
+    }
     let caller = Caller { kind, elevated_admin: id.elevated_admin, session: id.session };
-    let x = Ctx { now_ms: now_ms(), unix_s: state::now_unix(), console: console_session(), unattended_enabled: UNATTENDED.load(Ordering::SeqCst), sas_ready: sas::sas_ready() };
+    let x = Ctx { now_ms: now_ms(), unix_s: state::now_unix(), console: console_session(), unattended_enabled: UNATTENDED.load(Ordering::SeqCst), sas_ready: sas::sas_ready(), pkg_ts: state::read_pkg_ts() };
     let (resp, changed) = {
         let mut a = ARM.lock().unwrap();
         ctl::dispatch(&mut a, &req, &caller, &x)
@@ -499,4 +508,78 @@ fn handle_line_client(pipe: &crate::pipe::ServerPipe, kind: PipeKind) -> ctl::Ct
         wake();
     }
     resp
+}
+
+/* ------------------------------------------------------------------ self-upgrade (no UAC) */
+
+/// Files a previous upgrade left beside the exe (the old exe was renamed away because it was running; a half-written new one).
+fn clean_leftovers(exe: &std::path::Path) {
+    let Some(dir) = exe.parent() else { return };
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    for e in rd.flatten() {
+        let n = e.file_name().to_string_lossy().to_lowercase();
+        if n.ends_with(".removed") || n.ends_with(".new") {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+}
+
+/// `{"op":"upgrade","exe":"<path>"}`: replace the installed helper by a newer, release-signed one, without a UAC prompt.
+/// Order matters: who asks / not while armed -> path shape -> read both files with the CALLER's rights, once, into memory ->
+/// signature + name -> strictly newer than the installed one -> write exactly those bytes -> record the signing time -> restart.
+fn handle_upgrade(pipe: &crate::pipe::ServerPipe, kind: PipeKind, elevated_admin: bool, exe_path: &str) -> ctl::CtlResp {
+    use crate::shared::upgrade::{self, HELPER_EXE_NAME, MAX_EXE, MAX_SIG, UPDATER_PUBKEY};
+    // the arming lock is held for the whole job: nobody can arm while the files are being replaced
+    let Ok(arm) = ARM.lock() else { return ctl::CtlResp::error("internal") };
+    if let Err(c) = upgrade::gate(kind, elevated_admin, UNATTENDED.load(Ordering::SeqCst), arm.armed(now_ms()).is_some()) {
+        return ctl::CtlResp::error(c);
+    }
+    let Ok(me) = std::env::current_exe().map_err(|e| e.to_string()).and_then(|p| trust::verify_trusted_location(&p)) else {
+        return ctl::CtlResp::error("untrusted_install");
+    };
+    if !upgrade::exe_path_ok(exe_path, &me.to_string_lossy()) {
+        return ctl::CtlResp::error("bad_path");
+    }
+    let p = std::path::Path::new(exe_path);
+    let mut sigp = p.as_os_str().to_owned();
+    sigp.push(".sig");
+    let Ok(bytes) = crate::winutil::read_file_as_pipe_client(pipe.raw(), p, MAX_EXE) else { return ctl::CtlResp::error("read_exe") };
+    let Ok(sig) = crate::winutil::read_file_as_pipe_client(pipe.raw(), std::path::Path::new(&sigp), MAX_SIG) else {
+        return ctl::CtlResp::error(upgrade::UpgradeError::NoSignature.code());
+    };
+    let Ok(sig) = String::from_utf8(sig) else { return ctl::CtlResp::error(upgrade::UpgradeError::Bad.code()) };
+    let ts = match upgrade::verify(&bytes, &sig, UPDATER_PUBKEY, HELPER_EXE_NAME) {
+        Ok(v) => v.timestamp,
+        Err(e) => return ctl::CtlResp::error(e.code()),
+    };
+    if !upgrade::is_newer(state::read_pkg_ts(), ts) {
+        return ctl::CtlResp::error("not_newer");
+    }
+    let (Some(dir), Some(name)) = (me.parent(), me.file_name().and_then(|n| n.to_str())) else { return ctl::CtlResp::error("internal") };
+    if upgrade::swap_in(dir, name, &bytes).is_err() {
+        return ctl::CtlResp::error("swap_failed");
+    }
+    // the file that now sits there must still be admin-only; if not, put the old one back
+    if trust::verify_trusted_location(&me).is_err() {
+        let _ = std::fs::remove_file(&me);
+        let _ = std::fs::rename(dir.join(format!("{name}.removed")), &me);
+        return ctl::CtlResp::error("untrusted_install");
+    }
+    if state::write_pkg_ts(ts).is_err() {
+        // without the record the next check would offer the same file again; the new file is already in place, so go on
+    }
+    RESTARTING.store(true, Ordering::SeqCst);
+    // leave WITHOUT reporting STOPPED: the SCM sees the process vanish and its failure actions (restart after 5 s, set up at install)
+    // start the new exe. After the answer had time to reach the caller.
+    std::thread::Builder::new()
+        .name("zakilink-restart".into())
+        .spawn(|| {
+            std::thread::sleep(Duration::from_millis(700));
+            std::process::exit(1);
+        })
+        .ok();
+    let mut r = ctl::CtlResp::default();
+    r.ok = true;
+    r.pkg_ts = ts;
+    r
 }

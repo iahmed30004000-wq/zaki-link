@@ -200,6 +200,30 @@ pub fn pipe_client_identity(pipe: HANDLE) -> io::Result<PipeClient> {
     }
 }
 
+/// Read a file with the RIGHTS OF THE PIPE CLIENT (impersonated), so the service can never be used to read something the caller
+/// could not read itself. At most `max` bytes; larger or not a plain file is an error. Always reverts.
+pub fn read_file_as_pipe_client(pipe: HANDLE, path: &std::path::Path, max: usize) -> io::Result<Vec<u8>> {
+    use std::io::Read;
+    unsafe {
+        ImpersonateNamedPipeClient(pipe).map_err(|e| io::Error::new(io::ErrorKind::PermissionDenied, e.to_string()))?;
+        let r = (|| -> io::Result<Vec<u8>> {
+            let f = std::fs::File::open(path)?;
+            let md = f.metadata()?;
+            if !md.is_file() || md.len() as usize > max {
+                return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a plain file or too large"));
+            }
+            let mut v = Vec::with_capacity(md.len() as usize);
+            f.take(max as u64 + 1).read_to_end(&mut v)?;
+            if v.len() > max {
+                return Err(io::Error::new(io::ErrorKind::InvalidInput, "too large"));
+            }
+            Ok(v)
+        })();
+        let _ = RevertToSelf();
+        r
+    }
+}
+
 /// A named, manual-reset event with the given DACL (the service's "stop your agent" signal: SYSTEM only).
 pub fn new_named_event(name: &str, sddl: &str) -> io::Result<Handle> {
     let sd = SecurityDescriptor::from_sddl(sddl)?;
