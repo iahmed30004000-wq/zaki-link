@@ -985,6 +985,65 @@ async function multiScenario() {
   } finally { await host.close(); for (const p of ps) { try { p.ws.close(); } catch { /* gone */ } } }
 }
 
+/* ---------------------------------------------------------------- more than one mouse: the desktop VIEWER's side (real pages for host and viewers) */
+async function mvViewerScenario() {
+  const L = (x) => `more than one mouse (viewer): ${x}`;
+  const common = { server: `ws://127.0.0.1:${RELAY}`, pw: 'TESTPW12', direct: false, h264: false };
+  const host = await openPage(`http://localhost:${PORT}/index.html`, { ...common, id: 111111111, key: 'h'.repeat(32), name: 'HOSTPC' });
+  const A = await openPage(`http://127.0.0.1:${PORT}/index.html`, { ...common, id: 222222222, key: 'v'.repeat(32), name: 'VIEWA' });
+  const B = await openPage(`http://127.0.0.1:${PORT}/index.html`, { ...common, id: 333333333, key: 'w'.repeat(32), name: 'VIEWB' });
+  const hs = 'S.sessions.get(111111111)';
+  const toastHas = (key) => `[...document.querySelectorAll("#toasts .toast")].some((e) => e.textContent === I18N.ar.${key})`;
+  const take = (x) => x.ev('(() => { const b = document.querySelector("#btn-take"); return b && !b.hidden ? b.textContent.trim() + (b.disabled ? "|disabled" : "") : null; })()');
+  const click = (x) => x.ev('document.querySelector("#btn-take").click(); 1');
+  try {
+    check(L('three pages online'), (await host.until('S.online')) && (await A.until('S.online')) && (await B.until('S.online')));
+    // OFF (default): nobody has a take button, nobody is sent any state
+    await A.ev('startConnect(111111111, { pw: "TESTPW12" }); 1');
+    check(L('A connected'), await host.until('S.sessions.size === 1') && await A.until('S.role === "viewer"'));
+    await sleep(500);
+    check(L('OFF: no take button and no state at the viewer'), (await take(A)) === null && (await A.ev(`${hs}.mv === undefined`)) === true);
+    // ON
+    await host.ev('S.mvEnabled = true; mvApply(false); 1');
+    check(L('ON: the lone viewer holds the control and its button says «give it back»'), await A.until(`(() => { const b = document.querySelector("#btn-take"); return b && !b.hidden && b.dataset.mode === "release"; })()`));
+    check(L('...and its note says it is controlling'), await A.until('document.querySelector("#perm-note").textContent === I18N.ar.ctl_you'));
+    await B.ev('startConnect(111111111, { pw: "TESTPW12" }); 1');
+    check(L('B connected'), await host.until('S.sessions.size === 2') && await B.until('S.role === "viewer"'));
+    check(L('B (not the holder) has «take the control»; A still «give it back»'), await B.until('document.querySelector("#btn-take")?.dataset.mode === "take" && !document.querySelector("#btn-take").hidden') && (await A.ev('document.querySelector("#btn-take").dataset.mode')) === 'release');
+    check(L('B sees who controls'), await B.until('document.querySelector("#perm-note").textContent.length > 0 && document.querySelector("#perm-note").textContent !== I18N.ar.ctl_you'));
+    // B takes it (mode «ask»: at once)
+    await click(B);
+    check(L('B took it: the host holder is B, B says it controls, A has «take»'), await host.until('S.controller === 333333333') && await B.until('document.querySelector("#btn-take").dataset.mode === "release"') && await A.until('document.querySelector("#btn-take").dataset.mode === "take"'));
+    // B gives it back
+    await click(B);
+    check(L('B gave it back: nobody holds it, both have «take»'), await host.until('S.controller === null') && await B.until('document.querySelector("#btn-take").dataset.mode === "take"') && await A.until('document.querySelector("#btn-take").dataset.mode === "take"'));
+    // mode «host»: asking waits for the host
+    await host.ev('S.mvMode = "host"; broadcastCtlState(); 1');
+    await click(A);
+    check(L('mode host: A asked, its button waits (disabled) and the host sees the request'), await A.until('document.querySelector("#btn-take").dataset.mode === "waiting" && document.querySelector("#btn-take").disabled') && (await host.ev('mvAsked().includes(222222222)')) === true);
+    await host.ev('mvGive(222222222); 1');
+    check(L('the host gave it: A controls'), await A.until('document.querySelector("#btn-take").dataset.mode === "release" && !document.querySelector("#btn-take").disabled'));
+    // a viewer made watch-only has no button
+    await host.ev('mvSetControl(333333333, false); 1');
+    check(L('B made watch-only: no take button'), await B.until('document.querySelector("#btn-take").hidden === true'));
+    await host.ev('mvSetControl(333333333, true); 1');
+    // a request the host refuses is explained
+    await host.ev('mvSetControl(222222222, false); 1');
+    await A.ev('sendTo(' + hs + ', { t: "ctrl", op: "ctl_take" }); 1');
+    check(L('a request from a watch-only viewer is answered «no» and explained'), await A.until(toastHas('mv_denied_view_only')));
+    // labels switched off at the host: no name over the other pointers
+    await host.ev('mvSetControl(222222222, true); S.mvLabels = false; broadcastRoster(); 1');
+    await B.ev(`${hs}.lastCursors = [{ id: 222222222, x: 0.3, y: 0.3 }]; renderGhosts(${hs}); 1`);
+    check(L('labels off at the host: the ghost carries no name'), await B.until(`(() => { const g = ${hs}.ghosts.get(222222222); return !!g && g.lastChild.textContent === ""; })()`));
+    // OFF again: everything goes back, the buttons disappear
+    await host.ev('S.mvEnabled = false; mvApply(true); 1');
+    check(L('switched off: no take button at either viewer'), await A.until('document.querySelector("#btn-take").hidden === true') && await B.until('document.querySelector("#btn-take").hidden === true'));
+    await A.ev('sendTo(' + hs + ', { t: "ctrl", op: "ctl_take" }); 1');
+    check(L('a take request while it is off is answered and explained'), await A.until(toastHas('mv_denied_off')));
+    check(L('no page errors'), host.logs.length === 0 && A.logs.length === 0 && B.logs.length === 0, [host.logs, A.logs, B.logs]);
+  } finally { await host.close(); await A.close(); await B.close(); }
+}
+
 /* ---------------------------------------------------------------- the size of the other viewers' pointers (a setting, smaller by default) */
 async function ptrScenario() {
   const L = (x) => `pointer size: ${x}`;
@@ -1034,6 +1093,7 @@ try {
   else if (process.env.ONLY === 'conn') await connScenario();
   else if (process.env.ONLY === 'panel') await panelScenario();
   else if (process.env.ONLY === 'multi') await multiScenario();
+  else if (process.env.ONLY === 'mvview') await mvViewerScenario();
   else if (process.env.ONLY === 'ptr') await ptrScenario();
   else if (process.env.ONLY === 'uac') await uacScenario();
   else {
@@ -1051,6 +1111,7 @@ try {
     await connScenario();
     await panelScenario();
     await multiScenario();
+    await mvViewerScenario();
     await ptrScenario();
     await uacScenario();
   }
