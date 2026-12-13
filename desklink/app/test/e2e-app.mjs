@@ -55,7 +55,7 @@ const shim = (cfg) => `(() => {
   });
   const H = { ch: null, cfg: null, timer: null, idx: 0, seq: 0, needKey: true, inputs: [], cfgLog: [], sent: { 1: 0, 5: 0 }, released: 0,
     injects: [], autostart: false, autostartCalls: [], secArm: [], armCalls: [], armLog: [], sasCalls: 0, secState: null, secFrame: null, secureOn: false, arm: null,
-    audit: [], calls: [], returnSaves: 0, trustSaves: 0, alive: 0, black: false, localOff: false, blackFail: null,
+    audit: [], calls: [], returnSaves: 0, trustSaves: 0, installCalls: [], uninstallCalls: 0, installResult: null, unattendedNow: null, alive: 0, black: false, localOff: false, blackFail: null,
     rec: false, recStarts: 0, recPics: [], recFail: null, recErr: '' };
   window.__H = H;
   let jpegN = 0;
@@ -93,7 +93,10 @@ const shim = (cfg) => `(() => {
       case 'request_frame': H.needKey = true; return null;
       case 'stop_capture': clearInterval(H.timer); H.ch = null; return null;
       case 'inject_input': H.inputs.push(args.ev); H.injects.push({ ev: args.ev, secureOk: args.secureOk }); return null;
-      case 'secure_status': return { ok: true, installed: !H.notInstalled, running: true, trusted: true, armed: false, unattended: !!CFG.helperUnattended, sas_ready: true, ver: '0.4.0', bundled: !H.notBundled };
+      case 'secure_helper_info': return { path: 'C:/app/zakilink-helper.exe', sha256: 'ab'.repeat(32) };
+      case 'secure_install': H.installCalls.push({ unattended: args.unattended, sasPolicy: args.sasPolicy, expectSha256: args.expectSha256 }); if ((H.installResult || 'done') === 'done') { H.notInstalled = false; H.unattendedNow = !!args.unattended; } return H.installResult || 'done';
+      case 'secure_uninstall': H.uninstallCalls++; if ((H.installResult || 'done') === 'done') { H.notInstalled = true; H.unattendedNow = null; } return H.installResult || 'done';
+      case 'secure_status': return { ok: true, installed: !H.notInstalled, running: true, trusted: true, armed: false, unattended: H.unattendedNow ?? !!CFG.helperUnattended, sas_ready: true, ver: '0.4.0', bundled: !H.notBundled };
       case 'secure_request_arm': H.armCalls.push(args.minutes); H.armLog.push({ minutes: args.minutes, interactive: args.interactive }); return H.arm || 'armed';
       case 'secure_arm': H.secArm.push({ on: args.on, hasFrame: !!args.onFrame }); if (args.on) { H.secState = args.onState; H.secFrame = args.onFrame; } return null;
       case 'secure_sas': H.sasCalls++; return null;
@@ -672,6 +675,65 @@ async function trustScenario() {
   } finally { await host.close(); for (const p of ps) { try { p.ws.close(); } catch { /* gone */ } } }
 }
 
+/* ---------------------------------------------------------------- «وضع الخدمة»: one switch for the SYSTEM service (one UAC to install, one to remove). OFF by default. */
+async function svcScenario() {
+  const L = (x) => `service mode: ${x}`;
+  const common = { server: `ws://127.0.0.1:${RELAY}`, pw: 'TESTPW12', direct: false, h264: false };
+  const host = await openPage(`http://localhost:${PORT}/index.html`, { ...common, id: 111111111, key: 'h'.repeat(32), name: 'HOSTPC' });
+  const open = async () => {
+    await host.ev('document.querySelector("#btn-settings").click(); 1');
+    await host.until('document.querySelector("#dlg-settings").open');
+    await host.until('document.querySelector("#sec-status").textContent !== "" && document.querySelector("#sec-status").textContent !== I18N.ar.sec_checking');
+  };
+  const close = () => host.ev('document.querySelector("#dlg-settings").close("cancel"); 1');
+  const sw = () => host.ev('document.querySelector("#sec-mode").checked');
+  const confirmAs = (v) => host.ev(`window.__confirms = []; window.confirm = (m) => { window.__confirms.push(m); return ${v}; }; 1`);
+  try {
+    check(L('host online'), await host.until('S.online'));
+    // a PC with no service installed
+    await host.ev('__H.notInstalled = true; 1');
+    await open();
+    check(L('OFF by default: the switch is there and unticked, nothing was installed'), (await host.ev('!!document.querySelector("#sec-mode")')) === true && (await sw()) === false && (await host.ev('__H.installCalls.length + __H.uninstallCalls')) === 0);
+
+    // asked, then cancelled: nothing happens
+    await confirmAs(false);
+    await host.ev('document.querySelector("#sec-mode").click(); 1'); await sleep(400);
+    check(L('cancelled at the question: nothing installed, the switch goes back to OFF'), (await host.ev('__H.installCalls.length')) === 0 && (await sw()) === false);
+    check(L('the question names the file, its SHA-256, the one UAC and the trade-off'), await host.ev('(() => { const m = window.__confirms[0] || ""; return m.includes("C:/app/zakilink-helper.exe") && m.includes("ab".repeat(32)) && m.includes(I18N.ar.sec_mode_tradeoff_marker); })()'));
+
+    // accepted: ONE install, unattended + the Ctrl+Alt+Del policy, with the digest that was shown
+    await confirmAs(true);
+    await host.ev('document.querySelector("#sec-mode").click(); 1');
+    check(L('ON: exactly one install call, unattended + SAS policy, with the shown digest'), await host.until('__H.installCalls.length === 1') && (await host.ev('JSON.stringify(__H.installCalls[0])')) === JSON.stringify({ unattended: true, sasPolicy: true, expectSha256: 'ab'.repeat(32) }), await host.ev('JSON.stringify(__H.installCalls)'));
+    check(L('...and the switch shows ON, the status says unattended'), await host.until('document.querySelector("#sec-mode").checked === true') && await host.until('document.querySelector("#sec-status").textContent.includes(I18N.ar.sec_mode_unattended)'));
+    await sleep(300);
+    check(L('only one question and one install for one click'), (await host.ev('window.__confirms.length')) === 1 && (await host.ev('__H.installCalls.length')) === 1);
+
+    // off again: ONE uninstall
+    await host.ev('document.querySelector("#sec-mode").click(); 1');
+    check(L('OFF: exactly one uninstall call, the switch shows OFF'), await host.until('__H.uninstallCalls === 1') && await host.until('document.querySelector("#sec-mode").checked === false'));
+
+    // the UAC window was declined: nothing changes and the person is told
+    await host.ev('__H.installResult = "declined"; 1');
+    await host.ev('document.querySelector("#sec-mode").click(); 1');
+    check(L('UAC declined: the switch stays OFF and the person is told'), await host.until('__H.installCalls.length === 2') && await host.until('document.querySelector("#sec-mode").checked === false') && await host.until(`[...document.querySelectorAll("#toasts .toast")].some((e) => e.textContent === I18N.ar.sec_declined)`));
+    await host.ev('__H.installResult = null; 1');
+
+    // the old buttons are exactly as before (install with the two ticks as chosen there)
+    await host.ev('__H.notInstalled = true; document.querySelector("#sec-refresh").click(); 1'); await sleep(500);
+    await host.ev('document.querySelector("#sec-unattended").checked = false; document.querySelector("#sec-sas").checked = false; document.querySelector("#sec-install").click(); 1');
+    check(L('the old «تثبيت الخدمة» button is unchanged: unattended and SAS only if ticked there'), await host.until('__H.installCalls.length === 3') && (await host.ev('JSON.stringify(__H.installCalls[2])')) === JSON.stringify({ unattended: false, sasPolicy: false, expectSha256: 'ab'.repeat(32) }));
+    await sleep(400);
+    check(L('an attended service is shown as OFF (service mode = the unattended one)'), (await sw()) === false);
+
+    // an existing unattended install is shown truthfully
+    await host.ev('__H.notInstalled = false; __H.unattendedNow = true; document.querySelector("#sec-refresh").click(); 1');
+    check(L('an already-installed unattended service shows ON'), await host.until('document.querySelector("#sec-mode").checked === true'));
+    await close();
+    check(L('no page errors'), host.logs.length === 0, host.logs);
+  } finally { await host.close(); }
+}
+
 /* ---------------------------------------------------------------- hiding the PC's screen from the room, asked by the phone */
 /* ---------------------------------------------------------------- no UAC prompt on update / start (static facts about what ships) */
 async function uacScenario() {
@@ -1228,6 +1290,7 @@ try {
   else if (process.env.ONLY === 'ptr') await ptrScenario();
   else if (process.env.ONLY === 'uac') await uacScenario();
   else if (process.env.ONLY === 'trust') await trustScenario();
+  else if (process.env.ONLY === 'svc') await svcScenario();
   else {
     if (process.env.ONLY !== 'jpeg') await scenario('toggles ON', true);
     await scenario('toggles OFF (default)', false);
@@ -1247,6 +1310,7 @@ try {
     await ptrScenario();
     await uacScenario();
     await trustScenario();
+    await svcScenario();
   }
   results.edge = (await (await fetch(`http://127.0.0.1:${CDP}/json/version`)).json()).Browser;
   console.log(JSON.stringify(results, null, 1));
