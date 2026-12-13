@@ -501,6 +501,17 @@ fn return_load() -> Option<String> {
     audit::load_return()
 }
 
+/// The devices the owner chose to trust («ثق بهالجهاز»): a file of its own, written and flushed like the return file.
+#[tauri::command]
+fn trust_save(text: String) -> Result<(), String> {
+    audit::save_trust(&text)
+}
+
+#[tauri::command]
+fn trust_load() -> Option<String> {
+    audit::load_trust()
+}
+
 /// The page is alive: called every few seconds (the watcher kills and restarts an app whose page stops answering).
 #[tauri::command]
 fn app_alive() {
@@ -691,6 +702,8 @@ fn main() {
             audit_log,
             return_save,
             return_load,
+            trust_save,
+            trust_load,
             watchdog_set,
             watchdog_pause,
             app_hard_restart,

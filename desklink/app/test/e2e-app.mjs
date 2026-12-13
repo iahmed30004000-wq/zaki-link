@@ -31,7 +31,7 @@ const shim = (cfg) => `(() => {
   try {
     const set = (k, v) => localStorage.setItem('dl.' + k, JSON.stringify(v));
     set('id', CFG.id); set('key', CFG.key); set('pw', CFG.pw); set('server', CFG.server);
-    if (!sessionStorage.getItem('zl.init')) { sessionStorage.setItem('zl.init', '1'); localStorage.removeItem('dl.autostart_decided'); localStorage.removeItem('zl.return'); for (const k of ['rec', 'recfps', 'recseg', 'reccap', 'mv', 'mvmax', 'mvptr', 'mvmode', 'mvlbl']) localStorage.removeItem('dl.' + k); }   // a clean install; a reload keeps what the app saved
+    if (!sessionStorage.getItem('zl.init')) { sessionStorage.setItem('zl.init', '1'); localStorage.removeItem('dl.autostart_decided'); localStorage.removeItem('zl.return'); localStorage.removeItem('zl.trust'); for (const k of ['trust', 'rec', 'recfps', 'recseg', 'reccap', 'mv', 'mvmax', 'mvptr', 'mvmode', 'mvlbl']) localStorage.removeItem('dl.' + k); }   // a clean install; a reload keeps what the app saved
     if (CFG.autostartDecided) set('autostart_decided', true);   // this scenario is about the Settings switch itself, not the first-start default (see the return scenario)
     set('direct', CFG.direct); set('h264', CFG.h264); set('unattended', true); set('rotate', false);
   } catch { /* about:blank */ }
@@ -55,7 +55,7 @@ const shim = (cfg) => `(() => {
   });
   const H = { ch: null, cfg: null, timer: null, idx: 0, seq: 0, needKey: true, inputs: [], cfgLog: [], sent: { 1: 0, 5: 0 }, released: 0,
     injects: [], autostart: false, autostartCalls: [], secArm: [], armCalls: [], armLog: [], sasCalls: 0, secState: null, secFrame: null, secureOn: false, arm: null,
-    audit: [], calls: [], returnSaves: 0, alive: 0, black: false, localOff: false, blackFail: null,
+    audit: [], calls: [], returnSaves: 0, trustSaves: 0, alive: 0, black: false, localOff: false, blackFail: null,
     rec: false, recStarts: 0, recPics: [], recFail: null, recErr: '' };
   window.__H = H;
   let jpegN = 0;
@@ -107,6 +107,8 @@ const shim = (cfg) => `(() => {
       case 'secret_unprotect': return String(args.data).slice(2);
       case 'return_save': localStorage.setItem('zl.return', args.text); H.returnSaves++; return null;
       case 'return_load': return localStorage.getItem('zl.return');
+      case 'trust_save': localStorage.setItem('zl.trust', args.text); H.trustSaves++; return null;
+      case 'trust_load': return localStorage.getItem('zl.trust');
       case 'audit_log': H.audit.push(args.line); return null;
       case 'system_restart': H.calls.push({ cmd, args }); return null;
       case 'app_hard_restart': H.calls.push({ cmd, args }); return null;
@@ -455,7 +457,7 @@ const phone = async (id, key) => {   // stands in for the Android app: just the 
     send({ t: 'connect', to: 111111111 });
     const ch = await take((m) => m.t === 'challenge');
     if (!ch) return { error: 'no challenge' };
-    send({ t: 'auth', to: 111111111, mac: await mac(answer.token ? 'RT:' + answer.token : answer.pw, ch.nonce) });
+    send({ t: 'auth', to: 111111111, mac: await mac(answer.trust ? 'TT:' + answer.trust : answer.token ? 'RT:' + answer.token : answer.pw, ch.nonce) });
     return await take((m) => m.t === 'accept' || m.t === 'reject' || m.t === 'bye') ?? { error: 'no answer' };
   };
   return { ws, send, take, connect, inbox };
@@ -549,6 +551,126 @@ async function returnScenario() {
   } finally { await host.close(); for (const p of [p1, p2, p3]) { try { p?.ws.close(); } catch { /* gone */ } } }
 }
 
+
+/* ---------------------------------------------------------------- «ثق بهالجهاز»: OFF by default; ON = an approved phone comes back with no dialog; revoked by one click */
+async function trustScenario() {
+  const L = (x) => `trust: ${x}`;
+  const common = { server: `ws://127.0.0.1:${RELAY}`, pw: 'TESTPW12', direct: false, h264: false, helperUnattended: false };
+  const host = await openPage(`http://localhost:${PORT}/index.html`, { ...common, id: 111111111, key: 'h'.repeat(32), name: 'HOSTPC' });
+  const dlgOpen = () => host.ev('document.querySelector("#dlg-incoming").open');
+  const approve = async () => { check(L('the dialog asks the person at the PC'), await host.until('document.querySelector("#dlg-incoming").open')); await host.ev('document.querySelector("#dlg-incoming").close("accept"); 1'); };
+  const setTrust = async (on) => {   // through the real Settings dialog
+    await host.ev('document.querySelector("#btn-settings").click(); 1');
+    await host.until('document.querySelector("#dlg-settings").open');
+    await host.ev(`document.querySelector("#set-trust").checked = ${on}; document.querySelector("#dlg-settings").close("save"); 1`);
+    await sleep(300);
+  };
+  const ps = [];
+  const mk = async (id, ch) => { const p = await phone(id, ch.repeat(32)); ps.push(p); return p; };
+  try {
+    check(L('host online, owner approves by hand (not unattended)'), await host.until('S.online'));
+    await host.ev('S.unattended = false; 1');
+    await host.ev('document.querySelector("#btn-settings").click(); 1');
+    await host.until('document.querySelector("#dlg-settings").open');
+    check(L('the switch is OFF by default (and so is the one in Settings)'), (await host.ev('S.trustOn')) === false && (await host.ev('document.querySelector("#set-trust").checked')) === false);
+    await host.ev('document.querySelector("#dlg-settings").close("cancel"); 1');
+
+    // 1. OFF = exactly as today: the dialog, no key
+    const a = await mk(464646401, 'a');
+    const pa = a.connect({ pw: 'TESTPW12' });
+    await approve();
+    const accA = await pa;
+    check(L('OFF: accepted after the dialog, as today'), accA.t === 'accept' && accA.perms?.control === true, accA);
+    await sleep(700);
+    check(L('OFF: the phone is not offered any key'), (await a.take((m) => m.t === 'ctrl' && m.op === 'trust', 300)) === null && (await host.ev('S.trusted.length')) === 0);
+    a.ws.close(); await sleep(300);
+    const a2 = await mk(464646401, 'a');
+    const pa2 = a2.connect({ pw: 'TESTPW12' });
+    check(L('OFF: the same phone again must be approved again'), await host.until('document.querySelector("#dlg-incoming").open'));
+    await host.ev('document.querySelector("#dlg-incoming").close("reject"); 1');
+    await pa2;
+    a2.ws.close();
+
+    // 2. switch it on in Settings
+    await setTrust(true);
+    check(L('ON: saved in Settings'), (await host.ev('S.trustOn')) === true);
+    const b = await mk(464646402, 'b');
+    const pb = b.connect({ pw: 'TESTPW12' });
+    await approve();
+    const accB = await pb;
+    check(L('ON: first time still needs the person at the PC'), accB.t === 'accept' && accB.perms?.secure === false, accB);
+    const off = await b.take((m) => m.t === 'ctrl' && m.op === 'trust');
+    check(L('ON: the phone is handed a long-lived key (64 hex)'), !!off && /^[0-9a-f]{64}$/.test(off.token), off);
+    check(L('the key is on disk (protected) and not in the audit log'), (await host.until('__H.trustSaves >= 1')) && !(await host.ev('__H.audit.join("\\n")')).includes(off.token) && (await host.ev('__H.audit.join("\\n")')).includes('trust issued'));
+    await host.ev('document.querySelector("#btn-settings").click(); 1');
+    check(L('the owner sees the device in Settings, with a revoke button'), await host.until('document.querySelectorAll("#trust-list [data-revoke]").length === 1'));
+    await host.ev('document.querySelector("#dlg-settings").close("cancel"); 1');
+
+    // 3. it comes back by itself: no dialog, same control/files, never the secure grant, key not used up and not re-issued
+    b.ws.close(); await sleep(400);
+    const b2 = await mk(464646402, 'b');
+    const back = await b2.connect({ trust: off.token });
+    check(L('ON: the phone comes back with the key, no dialog'), back.t === 'accept' && back.perms?.control === true && back.perms?.files === true && back.perms?.secure === false && !(await dlgOpen()), back);
+    check(L('audit: trusted device recorded'), await host.until('__H.audit.some((l) => l.startsWith("trusted device in"))'));
+    check(L('a trusted entry is not re-issued on every visit'), (await b2.take((m) => m.t === 'ctrl' && m.op === 'trust', 500)) === null && (await host.ev('S.trusted.length')) === 1);
+
+    // 4. another phone cannot use it
+    const c = await mk(464646403, 'c');
+    const stolen = await c.connect({ trust: off.token });
+    check(L('another phone number cannot use the key'), stolen.t === 'reject', stolen);
+    c.ws.close();
+
+    // 5. the PC restarts (the app starts again): the key survives
+    b2.ws.close();
+    await host.ev('location.reload(); 1'); await sleep(500);
+    check(L('host back online'), await host.until('S.online'));
+    await host.ev('S.unattended = false; 1');
+    check(L('the trusted list survived the restart and the switch is still on'), await host.until('S.trusted.length === 1 && S.trustOn === true'), await host.ev('JSON.stringify([localStorage.getItem("zl.trust"), S.trusted.length])'));
+    const b3 = await mk(464646402, 'b');
+    const again = await b3.connect({ trust: off.token });
+    check(L('after the restart the phone still walks in with no dialog'), again.t === 'accept' && !(await dlgOpen()), again);
+    b3.ws.close(); await sleep(300);
+
+    // 6. revoke with ONE click
+    await host.ev('document.querySelector("#btn-settings").click(); 1');
+    await host.until('document.querySelectorAll("#trust-list [data-revoke]").length === 1');
+    await host.ev('document.querySelector("#trust-list [data-revoke]").click(); 1');
+    check(L('one click removes it'), await host.until('S.trusted.length === 0') && await host.until('document.querySelectorAll("#trust-list [data-revoke]").length === 0'));
+    await host.ev('document.querySelector("#dlg-settings").close("cancel"); 1');
+    check(L('audit: revoked'), await host.until('__H.audit.some((l) => l.startsWith("trust revoked"))'));
+    const b4 = await mk(464646402, 'b');
+    const gone = await b4.connect({ trust: off.token });
+    check(L('revoked: the key is refused'), gone.t === 'reject' && gone.reason === 'bad_password', gone);
+    b4.ws.close(); await sleep(300);
+    await host.ev('location.reload(); 1'); await sleep(500);
+    check(L('revoked stays revoked after a restart'), (await host.until('S.online')) && (await host.ev('S.trusted.length')) === 0);
+    await host.ev('S.unattended = false; 1');
+
+    // 7. switching the switch OFF removes every key at once and stops using them
+    await setTrust(true);
+    const d = await mk(464646404, 'd');
+    const pd = d.connect({ pw: 'TESTPW12' });
+    await approve(); await pd;
+    const offD = await d.take((m) => m.t === 'ctrl' && m.op === 'trust');
+    check(L('a fresh key after the revoke'), !!offD && offD.token !== off.token && (await host.ev('S.trusted.length')) === 1);
+    d.ws.close(); await sleep(300);
+    await setTrust(false);
+    check(L('OFF again: all keys removed, nothing stored'), (await host.ev('S.trusted.length')) === 0 && (await host.ev('S.trustOn')) === false && await host.until('JSON.parse(localStorage.getItem("zl.trust") || "{\\"d\\":\\"P:[]\\"}").d.endsWith("[]")'));
+    const d2 = await mk(464646404, 'd');
+    const dead = await d2.connect({ trust: offD.token });
+    check(L('OFF again: the old key is refused'), dead.t === 'reject', dead);
+    d2.ws.close();
+
+    // 8. unattended mode and trust do not mix: a viewer let in with the password gets no long-lived key
+    await setTrust(true);
+    await host.ev('S.unattended = true; 1');
+    const e = await mk(464646405, 'e');
+    const accE = await e.connect({ pw: 'TESTPW12' });
+    check(L('unattended: accepted by itself and handed no trust key'), accE.t === 'accept' && (await e.take((m) => m.t === 'ctrl' && m.op === 'trust', 500)) === null && (await host.ev('S.trusted.length')) === 0, accE);
+    e.ws.close();
+    check(L('no page errors'), host.logs.length === 0, host.logs);
+  } finally { await host.close(); for (const p of ps) { try { p.ws.close(); } catch { /* gone */ } } }
+}
 
 /* ---------------------------------------------------------------- hiding the PC's screen from the room, asked by the phone */
 /* ---------------------------------------------------------------- no UAC prompt on update / start (static facts about what ships) */
@@ -1105,6 +1227,7 @@ try {
   else if (process.env.ONLY === 'multi+mvview') { await multiScenario(); await mvViewerScenario(); }
   else if (process.env.ONLY === 'ptr') await ptrScenario();
   else if (process.env.ONLY === 'uac') await uacScenario();
+  else if (process.env.ONLY === 'trust') await trustScenario();
   else {
     if (process.env.ONLY !== 'jpeg') await scenario('toggles ON', true);
     await scenario('toggles OFF (default)', false);
@@ -1123,6 +1246,7 @@ try {
     await mvViewerScenario();
     await ptrScenario();
     await uacScenario();
+    await trustScenario();
   }
   results.edge = (await (await fetch(`http://127.0.0.1:${CDP}/json/version`)).json()).Browser;
   console.log(JSON.stringify(results, null, 1));

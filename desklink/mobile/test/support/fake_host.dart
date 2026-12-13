@@ -41,6 +41,12 @@ class FakeHost {
   bool restartAutostart = true;
   String? blankDeny; // when set, a `blank on` is answered with blank_denied and this reason
   bool blankOn = false; // what this stand-in PC has done: the screen is hidden
+  // «ثق بهالجهاز» (app/ui/trust-gate.js): with [offerTrust] the PC hands out a long-lived key after a password accept; a returning
+  // phone proves it with 'TT:<key>' instead of the password (not one-time; [acceptTrust] = null is what a revoke does)
+  bool offerTrust = false;
+  String? trustToken; // the last one handed out
+  String? acceptTrust;
+  int trustUses = 0;
   static var _tokenN = 0; // across hosts: a new app instance never repeats a token
 
   Future<void> start() async {
@@ -82,7 +88,9 @@ class FakeHost {
           acceptToken = null; // one time only
           usedToken = true;
         }
-        final ok = tokOk || m['mac'] == hmacHex(normPw(password), lastNonce!);
+        final trustOk = acceptTrust != null && m['mac'] == hmacHex('TT:$acceptTrust', lastNonce!);
+        if (trustOk) trustUses++;
+        final ok = tokOk || trustOk || m['mac'] == hmacHex(normPw(password), lastNonce!);
         Future<void>.delayed(acceptDelay, () {
           if (!ok) {
             send({'t': 'reject', 'to': viewerId, 'reason': 'bad_password'});
@@ -100,6 +108,11 @@ class FakeHost {
               'name': name,
               'caps': {'fa': true, 'aq': true},
             });
+            if (offerTrust && !trustOk && !tokOk) {
+              trustToken = (('${id}t${++_tokenN}').codeUnits.fold<String>('', (a, b) => a + b.toRadixString(16))).padRight(64, 'b').substring(0, 64);
+              acceptTrust = trustToken;
+              send({'t': 'ctrl', 'to': viewerId, 'op': 'trust', 'token': trustToken});
+            }
             if (issueReturn) {
               returnToken = (('${id}x${++_tokenN}').codeUnits.fold<String>('', (a, b) => a + b.toRadixString(16))).padRight(64, 'a').substring(0, 64);
               send({'t': 'ctrl', 'to': viewerId, 'op': 'return', 'token': returnToken, 'minutes': 15});

@@ -17,6 +17,7 @@ import 'package:zaki_link_mobile/core/platform_io.dart';
 import 'package:zaki_link_mobile/core/protocol.dart';
 import 'package:zaki_link_mobile/core/relay.dart';
 import 'package:zaki_link_mobile/core/return_token.dart';
+import 'package:zaki_link_mobile/core/trust_token.dart';
 import 'package:zaki_link_mobile/core/settings.dart';
 import 'package:zaki_link_mobile/core/viewer.dart';
 import 'package:zaki_link_mobile/l10n/ar.dart';
@@ -713,6 +714,152 @@ void main() {
       v.cancelConnect();
       expect(v.pending, isNull);
       await until(() => secrets.data['return_token'] == null);
+    });
+  }, skip: skip);
+
+  // ---------------------------------------------------------------- «ثق بهالجهاز»: the session stays across closing and opening the app
+  group('trust this device', () {
+    String? stored([int? id]) => TrustToken.parse(secrets.data['trust_${id ?? host.id}'])?.token;
+    Future<void> reopen({Map<String, Object> prefsExtra = const {}}) async {
+      v.dispose();
+      final keep = secrets;
+      SharedPreferences.setMockInitialValues({'server': relay.url, ...prefsExtra});
+      prefs = await SharedPreferences.getInstance();
+      settings = AppSettings(prefs);
+      v = ViewerController(
+        settings: settings,
+        identities: IdentityStore(keep),
+        prefs: prefs,
+        connector: (url) async => lastSocket = await WebSocket.connect(url),
+        returnEvery: const Duration(milliseconds: 150),
+      );
+      v.pictureBox = () => const Rect.fromLTWH(0, 0, 400, 300);
+      v.viewportBox = () => const Rect.fromLTWH(0, 0, 400, 300);
+      await v.start();
+      await until(() => v.online, what: 'registered again');
+    }
+
+    test('OFF at the PC (the default) = as today: no key is offered, nothing is stored, the password is still needed', () async {
+      await connected();
+      expect(host.trustToken, isNull);
+      expect(secrets.data.keys.where((k) => k.startsWith('trust_')), isEmpty);
+      expect(v.isTrusted(host.id), isFalse);
+      v.endSession();
+      v.connect(fmtId(host.id), '');
+      expect(v.error, t('err_no_password'), reason: 'with no key an empty password is still refused');
+      expect(v.pending, isNull);
+    });
+
+    test('ON at the PC: the key is kept in the secure store only (per PC), never in preferences or the log', () async {
+      host.offerTrust = true;
+      await connected();
+      await until(() => stored() != null, what: 'the key to be stored');
+      expect(stored(), host.trustToken);
+      expect(v.isTrusted(host.id), isTrue);
+      expect(prefs.getKeys().any((k) => (prefs.get(k) ?? '').toString().contains(host.trustToken!)), isFalse, reason: 'not in plain preferences');
+    });
+
+    test('a trusted PC: connect with no password, the challenge is answered with the key, the PC lets it in with no dialog', () async {
+      host.offerTrust = true;
+      await connected();
+      await until(() => stored() != null);
+      v.endSession();
+      await until(() => v.sess == null);
+      host.offerTrust = false;
+      v.connect(fmtId(host.id), '');
+      await until(() => v.sess != null, what: 'a session with no password typed');
+      expect(host.trustUses, 1);
+      expect(v.sess!.info.control, isTrue);
+      expect(stored(), host.trustToken, reason: 'a trusted entry is not used up');
+    });
+
+    test('the session stays across closing and opening the app: still trusted, and a reopened app connects again with no password', () async {
+      host.offerTrust = true;
+      await connected();
+      await until(() => stored() != null);
+      v.endSession();
+      await until(() => v.sess == null);
+      await reopen();
+      expect(v.isTrusted(host.id), isTrue);
+      v.connect(fmtId(host.id), '');
+      await until(() => v.sess != null);
+      expect(host.trustUses, greaterThan(0));
+    });
+
+    test('the app was closed in the middle of a session (not ended by the person): reopened, it walks back in by itself', () async {
+      host.offerTrust = true;
+      await connected();
+      await until(() => stored() != null);
+      await until(() => prefs.getString('sess') != null, what: 'the session to be remembered');
+      host.send({'t': 'bye', 'to': v.me.id, 'reason': 'closed'}); // the relay no longer lists it as live (the app was away too long)
+      await until(() => v.sess == null);
+      await reopen(prefsExtra: {'sess': '{"id":${host.id},"control":true,"files":false,"name":"x","monitor":0,"screens":[]}'});
+      await until(() => v.sess != null, what: 'the reopened app to be let in by the key');
+      expect(host.trustUses, greaterThan(0));
+    });
+
+    test('...but with no key it does NOT connect by itself (as today), and the stale memory of the session is dropped', () async {
+      await reopen(prefsExtra: {'sess': '{"id":${host.id},"control":true,"files":false,"name":"x","monitor":0,"screens":[]}'});
+      await Future<void>.delayed(const Duration(milliseconds: 400));
+      expect(v.sess, isNull);
+      expect(v.pending, isNull);
+      await until(() => prefs.getString('sess') == null, what: 'the stale session memory to go');
+    });
+
+    test('the owner revoked it (or switched trust off): refused, the key is thrown away, the person is told, the password works again', () async {
+      host.offerTrust = true;
+      await connected();
+      await until(() => stored() != null);
+      v.endSession();
+      await until(() => v.sess == null);
+      host.acceptTrust = null; // revoked at the PC
+      v.connect(fmtId(host.id), '');
+      await until(() => v.error.isNotEmpty, what: 'the refusal');
+      expect(v.error, t('err_trust_gone'));
+      expect(stored(), isNull);
+      expect(v.isTrusted(host.id), isFalse);
+      expect(v.pending, isNull);
+      v.connect(fmtId(host.id), ' abcd 1234 ');
+      await until(() => v.sess != null, what: 'the password path is unchanged');
+    });
+
+    test('«انسى هالجهاز» removes the key too', () async {
+      host.offerTrust = true;
+      await connected();
+      await until(() => stored() != null);
+      v.endSession();
+      await v.forgetDevice('${host.id}');
+      expect(stored(), isNull);
+      expect(v.isTrusted(host.id), isFalse);
+    });
+
+    test('«تسجيل خروج»: every key, every saved password, the last device, the return token and the session memory are gone; a live session is ended', () async {
+      v.settings.update((s) => s.rememberPassword = true);
+      host.offerTrust = true;
+      await connected();
+      await until(() => stored() != null && secrets.data['return_token'] != null);
+      expect(secrets.data['pw_${host.id}'], isNotNull);
+      await v.logout();
+      expect(v.sess, isNull);
+      expect(secrets.data.keys.where((k) => k.startsWith('trust_') || k.startsWith('pw_') || k == 'return_token'), isEmpty);
+      expect(v.isTrusted(host.id), isFalse);
+      expect(settings.lastDeviceId, '');
+      expect(v.devices.ids, isEmpty, reason: 'the saved devices go too');
+      expect(prefs.getString('sess'), isNull);
+      expect(secrets.data['relay_id'], isNotNull, reason: 'the phone number at the relay is not an account: logging out keeps it');
+    });
+
+    test('a key offered by a PC that is not the one in the session is ignored', () async {
+      await connected();
+      host.send({'t': 'ctrl', 'to': v.me.id, 'op': 'trust', 'token': 'c' * 64});
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      expect(stored(), 'c' * 64, reason: 'from the PC in the session: kept');
+      final other = FakeHost(relay.url, id: host.id + 777)..offerTrust = false;
+      await other.start();
+      other.send({'t': 'ctrl', 'to': v.me.id, 'op': 'trust', 'token': 'd' * 64});
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      expect(stored(other.id), isNull, reason: 'a PC we are not in a session with cannot plant a key');
+      await other.close();
     });
   }, skip: skip);
 

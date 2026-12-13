@@ -2,6 +2,7 @@
 // id) and, only if the person asked for it, the passwords of devices (one entry each). They live in flutter_secure_storage: on Android
 // that is encrypted with a key held in the Android Keystore, and the manifest forbids backups (allowBackup=false), so
 // neither leaves the phone. Logs never contain them.
+import 'dart:convert';
 import 'dart:math';
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -62,7 +63,7 @@ Identity newIdentity([Random? rnd]) {
 class IdentityStore {
   IdentityStore(this._s);
   final SecretStore _s;
-  static const _idKey = 'relay_id', _secKey = 'relay_key', _pwPrefix = 'pw_', _retKey = 'return_token';
+  static const _idKey = 'relay_id', _secKey = 'relay_key', _pwPrefix = 'pw_', _retKey = 'return_token', _trustPrefix = 'trust_', _trustIdx = 'trust_ids';
 
   /// The stored identity, or a new one (which is stored at once).
   Future<Identity> load() async {
@@ -101,4 +102,36 @@ class IdentityStore {
   Future<void> saveReturn(String json) => _s.write(_retKey, json);
   Future<String?> loadReturn() => _s.read(_retKey);
   Future<void> clearReturn() => _s.delete(_retKey);
+
+  // ---- «ثق بهالجهاز»: the long-lived key each PC handed out (only when its owner turned that on). One entry per PC in the secure
+  // store, plus a list of which PCs have one (so a logout can remove them all). Never in preferences, never in a log.
+  Future<List<int>> trustIds() async {
+    try {
+      final o = jsonDecode(await _s.read(_trustIdx) ?? '[]');
+      return o is List ? o.whereType<int>().toList() : <int>[];
+    } catch (_) {
+      return <int>[];
+    }
+  }
+
+  Future<void> saveTrust(int host, String json) async {
+    await _s.write('$_trustPrefix$host', json);
+    final ids = await trustIds();
+    if (!ids.contains(host)) await _s.write(_trustIdx, jsonEncode([...ids, host]));
+  }
+
+  Future<String?> loadTrust(int host) => _s.read('$_trustPrefix$host');
+
+  Future<void> clearTrust(int host) async {
+    await _s.delete('$_trustPrefix$host');
+    final ids = await trustIds();
+    if (ids.contains(host)) await _s.write(_trustIdx, jsonEncode(ids.where((e) => e != host).toList()));
+  }
+
+  Future<void> clearAllTrust() async {
+    for (final id in await trustIds()) {
+      await _s.delete('$_trustPrefix$id');
+    }
+    await _s.delete(_trustIdx);
+  }
 }

@@ -89,6 +89,7 @@ const S = {
   rotate: store.get('rotate', true), remoteLock: store.get('remotelock', false),
   // remote restart / come back (return-gate.js): the PC's owner decides, ON by default, and can switch each off in Settings
   remoteRestart: store.get('remoterestart', true), remoteAppRestart: store.get('remoteapprestart', true),
+  trustOn: store.get('trust', false), trusted: [],   // «ثق بهالجهاز» (trust-gate.js): OFF by default = exactly as before
   autoSecure: store.get('autosecure', true), watchdog: store.get('watchdog', true), returnMin: store.get('returnmin', 15),
   blankAllowed: store.get('blankout', true),   // may a viewer with control hide this PC's screen from the room (blank-gate.js): ON by default, the owner can switch it off
   // session recording (rec-gate.js, recorder.rs): OFF by default, every value comes from Settings
@@ -562,6 +563,7 @@ async function onAuth(m) {
   if (!p || p.authed || typeof m.mac !== 'string') return;
   if (Date.now() < S.lockUntil) { dropHostPending(m.from, false); return send({ t: 'reject', to: m.from, reason: 'locked' }); }
   if (await tryReturn(m, p)) return;
+  if (await tryTrust(m, p)) return;
   const expect = await hmacHex(S.pw, p.nonce);
   // constant-time comparison
   let diff = expect.length ^ m.mac.length;
@@ -657,6 +659,7 @@ async function acceptIncoming(from, perms, secureMinutes = 60, { auto = false } 
   }
   broadcastRoster();
   issueReturn(hs);
+  if (!auto) issueTrust(hs);
   if (wantSecure) grantSecure([hs], secureMinutes, askedByPerson);
 }
 
@@ -700,6 +703,72 @@ function issueReturn(hs) {
   persistReturns().catch(() => {});
   sendTo(hs, { t: 'ctrl', op: 'return', token, minutes: ZLReturn.clampWindowMin(S.returnMin) });
   audit('return issued ' + maskId(hs.id));
+}
+/* ---- «ثق بهالجهاز» (decisions in trust-gate.js): OFF by default; ON = a phone somebody here accepted comes back with no dialog, until revoked ---- */
+async function persistTrust() {
+  const d = await invoke('secret_protect', { text: JSON.stringify(S.trusted) });
+  if (typeof d !== 'string') throw new Error('protect');
+  await invoke('trust_save', { text: JSON.stringify({ v: 1, d }) });
+}
+async function loadTrust() {
+  try {
+    const raw = await invoke('trust_load');
+    if (!raw) return;
+    const d = JSON.parse(raw)?.d;
+    if (typeof d !== 'string') return;
+    S.trusted = ZLTrust.sanitize(JSON.parse(await invoke('secret_unprotect', { data: d })));
+  } catch { S.trusted = []; }   // nothing usable: the password and a person at the PC are needed again, as before
+}
+function issueTrust(hs) {
+  if (!ZLTrust.shouldOffer({ on: S.trustOn, auto: false })) return;
+  const token = hex(rand(32));
+  S.trusted = ZLTrust.put(S.trusted, ZLTrust.newRecord({ viewer: hs.id, perms: hs.perms, token, name: hs.name, now: Date.now() }));
+  persistTrust().catch(() => {});
+  sendTo(hs, { t: 'ctrl', op: 'trust', token });
+  audit('trust issued ' + maskId(hs.id));
+  renderTrustList();
+}
+function revokeTrust(id, why) {
+  const before = S.trusted.length;
+  S.trusted = ZLTrust.remove(S.trusted, id);
+  if (S.trusted.length === before) return;
+  persistTrust().catch(() => {});
+  audit(`trust revoked (${why}) ${maskId(id)}`);
+  renderTrustList();
+}
+function revokeAllTrust(why) {
+  if (!S.trusted.length) return;
+  S.trusted = ZLTrust.removeAll();
+  persistTrust().catch(() => {});
+  audit(`trust revoked all (${why})`);
+  renderTrustList();
+}
+function renderTrustList() {
+  const box = $('#trust-list');
+  if (!box) return;
+  box.textContent = '';
+  for (const r of S.trusted) {
+    const row = document.createElement('div'); row.className = 'trust-row'; row.dataset.trust = String(r.viewer);
+    const label = document.createElement('span'); label.textContent = (r.name ? r.name + ' · ' : '') + fmtId(r.viewer);
+    const btn = document.createElement('button'); btn.type = 'button'; btn.className = 'btn'; btn.dataset.revoke = String(r.viewer); btn.textContent = t('trust_revoke');
+    btn.addEventListener('click', () => revokeTrust(r.viewer, 'owner'));
+    row.append(label, btn); box.append(row);
+  }
+  $('#trust-empty').hidden = S.trusted.length > 0;
+  $('#trust-revoke-all').hidden = S.trusted.length < 2;
+}
+$('#trust-revoke-all').addEventListener('click', () => revokeAllTrust('owner'));
+// a trusted viewer proves it holds its key: in with no dialog, same control / files as when it was accepted, never the secure grant
+async function tryTrust(m, p) {
+  const rec = S.trusted.find((r) => r.viewer === m.from);
+  if (!rec || S.sessions.has(m.from)) return false;
+  const rv = await ZLTrust.verifyTrust({ on: S.trustOn, rec, from: m.from, mac: m.mac, nonce: p.nonce, hmac: hmacHex });
+  if (S.hostPending.get(m.from) !== p) return true;   // gone while we computed
+  if (rv !== 'ok') return false;                      // it may still hold the password
+  S.fails = 0; p.authed = true;
+  audit('trusted device in ' + maskId(m.from));
+  acceptIncoming(m.from, ZLTrust.trustPerms(rec), 240, { auto: true });
+  return true;
 }
 // the window stays open while the session lives
 setInterval(() => {
@@ -1294,6 +1363,7 @@ function onHello(m) {
   const s = S.sessions.get(m.from);
   if (s?.role !== 'host') return;
   s.name = String(m.name ?? '').slice(0, 60);
+  { const tr = S.trusted.find((r) => r.viewer === m.from); if (tr && s.name && tr.name !== s.name.slice(0, ZLTrust.NAME_MAX)) { tr.name = s.name.slice(0, ZLTrust.NAME_MAX); persistTrust().catch(() => {}); renderTrustList(); } }   // the list shows the phone's name
   setCaps(s, m.caps);
   renderHostPeers(); renderSessionBar(); broadcastRoster(); mvSync();
   applyHostCfg();
@@ -2719,6 +2789,7 @@ $('#btn-settings').addEventListener('click', async () => {
   { const c = recCfg(); $('#set-rec-fps').value = String(c.fps); $('#set-rec-seg').value = String(c.seg); $('#set-rec-cap').value = String(c.cap); }
   $('#set-remoterestart').checked = S.remoteRestart; $('#set-remoteapprestart').checked = S.remoteAppRestart;
   $('#set-autosecure').checked = S.autoSecure; $('#set-watchdog').checked = S.watchdog;
+  $('#set-trust').checked = S.trustOn; renderTrustList();
   $('#set-returnmin').value = String(ZLReturn.clampWindowMin(S.returnMin) <= 5 ? 5 : ZLReturn.clampWindowMin(S.returnMin) <= 15 ? 15 : ZLReturn.clampWindowMin(S.returnMin) <= 60 ? 60 : 120);
   $('#set-autoupdate').checked = upd.auto;
   $('#set-autoquality').checked = S.autoQuality;
@@ -2778,6 +2849,7 @@ $('#dlg-settings').addEventListener('close', () => {
   const wdWas = S.watchdog;
   S.watchdog = $('#set-watchdog').checked; store.set('watchdog', S.watchdog);
   S.returnMin = ZLReturn.clampWindowMin(Number($('#set-returnmin').value)); store.set('returnmin', S.returnMin);
+  { const was = S.trustOn; S.trustOn = $('#set-trust').checked; store.set('trust', S.trustOn); if (was !== S.trustOn) audit('trust ' + (S.trustOn ? 'on' : 'off')); if (!S.trustOn) revokeAllTrust('switched off'); }
   if (wdWas !== S.watchdog) { audit('watchdog ' + (S.watchdog ? 'on' : 'off')); watchdogSync(); }
   if (!returnEnabled()) { S.returns.clear(); persistReturns().catch(() => {}); }
   upd.auto = $('#set-autoupdate').checked; store.set('autoupdate', upd.auto);
@@ -3403,6 +3475,7 @@ window.addEventListener('beforeunload', () => { for (const id of S.sessions.keys
   renderIdentity();
   try { S.deviceName = await invoke('device_name'); } catch { /* ignore */ }
   if (window.ZLVideoDecoder) window.ZLVideoDecoder.supported().then((v) => { S.vdecOk = v; }).catch(() => {});
+  await loadTrust(); renderTrustList();
   await loadReturns();   // before the relay can send the first connection: a phone coming back must find its token
   connectWs();
   watchdogSync();
