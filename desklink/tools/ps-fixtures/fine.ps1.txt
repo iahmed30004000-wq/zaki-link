@@ -1,0 +1,4 @@
+# The same sentence written correctly.
+$cur = "0.10.1"
+Write-Host "this is not higher than the feeds ${cur}: nothing published"
+Write-Host "env vars are fine: $env:PATH and $($cur): too"

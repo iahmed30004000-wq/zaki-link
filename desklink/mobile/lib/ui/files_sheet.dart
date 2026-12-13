@@ -42,16 +42,53 @@ class FilesSheet extends StatelessWidget {
             children: [
               Text(t('files_title'), style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700)),
               const SizedBox(height: 10),
-              FilledButton.icon(
-                key: const ValueKey('files-send'),
-                onPressed: controller.filesAvailable ? f.sendPicked : null,
-                icon: const Icon(Icons.upload_file),
-                label: Text(t('files_send')),
-              ),
-              Padding(
-                padding: const EdgeInsets.only(top: 6, bottom: 8),
-                child: Text(t('files_send_hint'), style: const TextStyle(fontSize: 12, color: kMutedColor)),
-              ),
+              if (controller.filesBlockedReason case final why?)
+                Container(
+                  key: const ValueKey('files-blocked'),
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(color: const Color(0xFF3A2A12), borderRadius: BorderRadius.circular(10)),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(t('files_blocked_title'), style: const TextStyle(fontWeight: FontWeight.w700, color: Color(0xFFFFD58A))),
+                      const SizedBox(height: 4),
+                      Text(t(why), style: const TextStyle(color: Color(0xFFFFD58A))),
+                      if (why == 'file_off')
+                        Padding(
+                          padding: const EdgeInsets.only(top: 4),
+                          child: Text(t('files_blocked_fix'), style: const TextStyle(fontSize: 12, color: kMutedColor)),
+                        ),
+                    ],
+                  ),
+                )
+              else ...[
+                // phone -> PC
+                FilledButton.icon(
+                  key: const ValueKey('files-send'),
+                  onPressed: f.sendPicked,
+                  icon: const Icon(Icons.upload_file),
+                  label: Text(t('files_to_pc')),
+                ),
+                Padding(
+                  padding: const EdgeInsets.only(top: 6, bottom: 4),
+                  child: Text(t('files_send_hint'), style: const TextStyle(fontSize: 12, color: kMutedColor)),
+                ),
+                // PC -> phone
+                Container(
+                  key: const ValueKey('files-from-pc'),
+                  margin: const EdgeInsets.symmetric(vertical: 6),
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(color: kPanelColor, borderRadius: BorderRadius.circular(10)),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Icon(Icons.south_west, size: 18, color: kBrandLight),
+                      const SizedBox(width: 8),
+                      Expanded(child: Text(t('files_from_pc_hint'), style: const TextStyle(fontSize: 12.5))),
+                    ],
+                  ),
+                ),
+              ],
               Flexible(
                 child: f.items.isEmpty
                     ? Padding(
@@ -103,7 +140,15 @@ class TransferTile extends StatelessWidget {
               children: [
                 Icon(x.out ? Icons.north_east : Icons.south_west, size: 16, color: kMutedColor),
                 const SizedBox(width: 6),
-                Expanded(child: Text(x.name, maxLines: 2, overflow: TextOverflow.ellipsis)),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(x.name, maxLines: 2, overflow: TextOverflow.ellipsis),
+                      Text(t(x.out ? 'files_dir_out' : 'files_dir_in'), style: const TextStyle(fontSize: 11, color: kMutedColor)),
+                    ],
+                  ),
+                ),
                 Text(fmtBytes(x.size), style: const TextStyle(fontSize: 12, color: kMutedColor), textDirection: TextDirection.ltr),
               ],
             ),
@@ -114,7 +159,13 @@ class TransferTile extends StatelessWidget {
               ),
             if (x.state == TransferState.active) ...[
               const SizedBox(height: 6),
-              LinearProgressIndicator(value: x.fraction),
+              Row(
+                children: [
+                  Expanded(child: LinearProgressIndicator(value: x.fraction)),
+                  const SizedBox(width: 8),
+                  Text('${(x.fraction * 100).floor()}%', key: ValueKey('ft-pct-${x.tid}'), style: const TextStyle(fontSize: 12, color: kMutedColor), textDirection: TextDirection.ltr),
+                ],
+              ),
             ],
             Padding(
               padding: const EdgeInsets.only(top: 6),

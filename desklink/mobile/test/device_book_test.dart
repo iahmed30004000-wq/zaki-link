@@ -195,6 +195,28 @@ void main() {
     expect(kDefaultPointerSize, inInclusiveRange(kMinPointerSize, kMaxPointerSize));
   });
 
+  test('pointer size: the default is clearly smaller than before (it was 1.0), the range goes lower, and a phone that never chose a size gets the new default once', () async {
+    expect(kDefaultPointerSize, lessThanOrEqualTo(0.6), reason: 'clearly smaller than today (1.0)');
+    expect(kMinPointerSize, lessThanOrEqualTo(0.2), reason: 'it can be made even smaller');
+    // an install that stored the OLD default (1.0, never chosen on purpose) moves to the new default
+    SharedPreferences.setMockInitialValues({'pointer_size': 1.0});
+    final p = await SharedPreferences.getInstance();
+    final s = AppSettings(p);
+    expect(s.pointerSize, kDefaultPointerSize);
+    // ... and a size chosen AFTER that is kept for good, even if it is 1.0 again
+    s.update((x) => x.pointerSize = 1.0);
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    expect(AppSettings(p).pointerSize, 1.0, reason: 'the person chose it: it stays');
+    // a size chosen before (not the old default) is never touched
+    SharedPreferences.setMockInitialValues({'pointer_size': 1.5});
+    expect(AppSettings(await SharedPreferences.getInstance()).pointerSize, 1.5);
+    SharedPreferences.setMockInitialValues({'pointer_size': 0.3});
+    expect(AppSettings(await SharedPreferences.getInstance()).pointerSize, closeTo(0.3, 1e-9));
+    // a fresh install
+    SharedPreferences.setMockInitialValues({});
+    expect(AppSettings(await SharedPreferences.getInstance()).pointerSize, kDefaultPointerSize);
+  });
+
   test('own name (alias): the PC reporting its name never overwrites it; empty returns to the PC\'s name; limited; old lists still load; save() makes a favourite', () async {
     final b = book();
     b.touch('111111111', 'DESKTOP-ABC');

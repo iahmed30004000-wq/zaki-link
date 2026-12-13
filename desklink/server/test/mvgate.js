@@ -14,13 +14,15 @@ for (const bad of [undefined, null, 'x', 5, '']) assert.equal(G.normMode(bad), '
 ok('defaults and limits');
 
 // how many viewers: OFF = exactly one (as the session was before), ON = the number set (2..8)
-assert.equal(G.maxViewers({ enabled: false, max: 8 }), 1);
-assert.equal(G.maxViewers({ enabled: undefined, max: 8 }), 1, 'only a real true switches it on');
-assert.equal(G.maxViewers({ enabled: 'true', max: 8 }), 1);
+assert.equal(G.maxViewers({ enabled: false, max: 3 }), 8, 'OFF: exactly as before this feature (the host has always served up to 8)');
+assert.equal(G.maxViewers({ enabled: undefined, max: 3 }), 8, 'only a real true switches it on');
+assert.equal(G.maxViewers({ enabled: 'true', max: 3 }), 8);
 assert.equal(G.maxViewers({ enabled: true, max: 3 }), 3);
 assert.equal(G.maxViewers({ enabled: true, max: 500 }), 8);
 assert.equal(G.canAdmit({ enabled: false, max: 8, current: 0 }), true);
-assert.equal(G.canAdmit({ enabled: false, max: 8, current: 1 }), false, 'OFF: a second viewer is refused');
+assert.equal(G.canAdmit({ enabled: false, max: 3, current: 1 }), true, 'OFF: a second viewer is still admitted, as before');
+assert.equal(G.canAdmit({ enabled: false, max: 3, current: 7 }), true);
+assert.equal(G.canAdmit({ enabled: false, max: 3, current: 8 }), false, 'OFF: the old limit of 8');
 assert.equal(G.canAdmit({ enabled: true, max: 3, current: 2 }), true);
 assert.equal(G.canAdmit({ enabled: true, max: 3, current: 3 }), false);
 ok('admission by the number of viewers');

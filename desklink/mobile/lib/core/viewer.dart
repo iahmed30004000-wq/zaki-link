@@ -10,6 +10,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../config/defaults.dart';
 import '../l10n/ar.dart';
+import 'app_update.dart';
 import 'device_book.dart';
 import 'file_transfer.dart';
 import 'gestures.dart';
@@ -29,8 +30,18 @@ class Notice {
   final int seconds;
 }
 
+/// One line of the chat with the PC of this session.
+class ChatMsg {
+  const ChatMsg(this.text, {required this.mine, this.who = ''});
+  final String text;
+  final bool mine;
+  final String who; // the name the PC gave (shared room: who of the people there wrote it); empty for mine
+}
+
 class Session {
   Session(this.id, this.info);
+  final List<ChatMsg> chat = []; // this session's chat, bounded; gone when the session ends
+  int chatUnread = 0;
   final int id;
   final AcceptInfo info;
   bool peerDown = false;
@@ -74,6 +85,8 @@ class Pending {
 }
 
 class ViewerController extends ChangeNotifier {
+  /// The app's own update check (null in tests that do not need it).
+  final UpdateService? updates;
   ViewerController({
     required this.settings,
     required this.identities,
@@ -91,6 +104,7 @@ class ViewerController extends ChangeNotifier {
     FileIO? fileIO,
     Duration? clipPoll,
     DateTime Function()? now,
+    this.updates,
   }) : devices = devices ?? DeviceBook(prefs),
        _clipPoll = clipPoll ?? Duration(milliseconds: kLink.clipPollMs),
        _now = now ?? DateTime.now,
@@ -189,6 +203,54 @@ class ViewerController extends ChangeNotifier {
   Stream<Notice> get notices => _notices.stream;
   void _notice(Notice n) {
     if (!_notices.isClosed) _notices.add(n);
+  }
+
+  // ---------------------------------------------------------------- chat (the same as the Windows side's chat panel)
+  static const int kChatMax = 300, kChatTextMax = 2000, kChatWhoMax = 40;
+  bool chatOpen = false; // the chat sheet is on screen: what arrives is read at once
+  List<ChatMsg> get chat => sess?.chat ?? const [];
+  int get chatUnread => sess?.chatUnread ?? 0;
+  bool get chatCanSend => sess != null && !linkDown && !sess!.peerDown;
+
+  void setChatOpen(bool on) {
+    chatOpen = on;
+    if (on && (sess?.chatUnread ?? 0) > 0) {
+      sess!.chatUnread = 0;
+      notifyListeners();
+    }
+  }
+
+  void _addChat(Session s, ChatMsg m) {
+    s.chat.add(m);
+    if (s.chat.length > kChatMax) s.chat.removeAt(0);
+  }
+
+  /// Send a line to the PC (and show it). Blank lines and a dead line send nothing.
+  bool sendChat(String text) {
+    final s = sess;
+    final line = text.trim();
+    if (s == null || line.isEmpty || !chatCanSend) return false;
+    final out = line.length > kChatTextMax ? line.substring(0, kChatTextMax) : line;
+    _send({'t': 'chat', 'to': s.id, 'text': out});
+    _addChat(s, ChatMsg(out, mine: true));
+    notifyListeners();
+    return true;
+  }
+
+  void _onChat(Map<String, dynamic> m) {
+    final s = sess;
+    if (s == null || m['from'] != s.id) return;
+    var text = '${m['text'] ?? ''}';
+    if (text.length > kChatTextMax) text = text.substring(0, kChatTextMax);
+    if (text.trim().isEmpty) return;
+    var who = m['who'] == null ? '' : '${m['who']}';
+    if (who.length > kChatWhoMax) who = who.substring(0, kChatWhoMax);
+    _addChat(s, ChatMsg(text, mine: false, who: who));
+    if (!chatOpen) {
+      s.chatUnread++;
+      _notice(Notice(t('chat_notice', {'who': who.isEmpty ? (s.info.name.isEmpty ? fmtId(s.id) : s.info.name) : who, 'text': text.length > 80 ? '${text.substring(0, 80)}…' : text}), seconds: 4));
+    }
+    notifyListeners();
   }
 
   bool get online => wsState == WsState.on;
@@ -310,6 +372,9 @@ class ViewerController extends ChangeNotifier {
   /// Whether the Files entry is offered at all (nothing is shown when the setting is off or the PC did not allow it).
   bool get filesAvailable => sess != null && _fileBlocked() == null;
 
+  /// Why the Files entry cannot be used right now (the l10n key), or null when it can. The entry itself is always in the menu.
+  String? get filesBlockedReason => _fileBlocked();
+
   /// [u32 peer][u8 2][u32 tid][piece]
   void _sendFilePiece(int tid, Uint8List data) {
     final s = sess;
@@ -372,8 +437,10 @@ class ViewerController extends ChangeNotifier {
       case 'file':
         final s = sess;
         if (s != null && m['from'] == s.id) files.onMessage(m);
+      case 'chat':
+        _onChat(m);
       default:
-        break; // hello / roster / cursors / audio / chat / ctrl: nothing to do
+        break; // hello / roster / cursors / audio / ctrl: nothing to do
     }
   }
 

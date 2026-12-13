@@ -24,7 +24,7 @@ class RelayProcess {
     return '${Directory.current.path}/../server/server.js';
   }
 
-  static Future<RelayProcess> start() async {
+  static Future<RelayProcess> start({Map<String, String> env = const {}}) async {
     final probe = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
     final port = probe.port;
     await probe.close();
@@ -34,6 +34,7 @@ class RelayProcess {
       'HOST': '127.0.0.1',
       'DATA_DIR': dir.path,
       'GRACE_MS': '3000',
+      ...env,
     });
     p.stdout.transform(utf8.decoder).listen((_) {});
     p.stderr.transform(utf8.decoder).listen((_) {});

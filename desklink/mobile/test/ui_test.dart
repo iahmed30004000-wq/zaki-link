@@ -2,6 +2,7 @@
 // Also writes screenshots (build/screens, or $SCREENS_DIR) so the screens can be reviewed without a phone.
 import 'dart:convert';
 import 'dart:io';
+import 'package:crypto/crypto.dart' show sha256;
 import 'dart:ui' as ui;
 
 import 'package:flutter/services.dart';
@@ -12,6 +13,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:zaki_link_mobile/app.dart';
 import 'package:zaki_link_mobile/config/defaults.dart';
 import 'package:zaki_link_mobile/core/gestures.dart';
+import 'package:zaki_link_mobile/core/app_update.dart';
 import 'package:zaki_link_mobile/core/file_transfer.dart';
 import 'package:zaki_link_mobile/core/identity_store.dart';
 import 'package:zaki_link_mobile/core/key_diff.dart';
@@ -49,6 +51,7 @@ void main() {
     Map<String, Object> prefs = const {},
     bool control = true,
     bool files = false,
+    UpdateService Function(AppSettings)? updates,
   }) async {
     tester.view.physicalSize = const Size(1080, 2200);
     tester.view.devicePixelRatio = 2.75;
@@ -74,6 +77,7 @@ void main() {
       saver: saver,
       fileIO: fileIO,
       clipPoll: const Duration(milliseconds: 100),
+      updates: updates?.call(settings),
     );
     addTearDown(c.dispose);
     await tester.pumpWidget(
@@ -153,6 +157,9 @@ void main() {
   Future<void> menuTap(WidgetTester tester, String id) async {
     if (find.byKey(const ValueKey('menu-panel')).evaluate().isEmpty)
       { await openMenu(tester); }
+    // the list scrolls when it is longer than the screen
+    await tester.ensureVisible(find.byKey(ValueKey('menu-$id')));
+    await tester.pump();
     await tester.tap(find.byKey(ValueKey('menu-$id')));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
@@ -1468,7 +1475,7 @@ void main() {
     expect((settings.restartButtons, settings.autoReturn), (true, true));
   });
 
-  testWidgets('Settings: file transfer is off by default (with its size limit), and while it is off the menu has no Files entry', (tester) async {
+  testWidgets('Settings: file transfer is off by default (with its size limit), and while it is off the menu keeps the Files entry (its sheet says why)', (tester) async {
     await boot(tester, files: true);
     await tester.tap(find.byKey(const ValueKey('b-settings')));
     await tester.pumpAndSettle();
@@ -1482,8 +1489,9 @@ void main() {
     await tester.pumpAndSettle();
     await enterSession(tester);
     await openMenu(tester);
-    expect(find.byKey(const ValueKey('menu-files')), findsNothing, reason: 'off: no entry even though the PC allows files');
+    expect(find.byKey(const ValueKey('menu-files')), findsOneWidget, reason: 'off: the entry stays, and its sheet says why');
     expect(c.filesAvailable, isFalse);
+    expect(c.filesBlockedReason, 'file_off');
   });
 
   testWidgets('Settings: switching file transfer on shows the Files entry only when the PC allowed files (and control); reset turns it off again', (tester) async {
@@ -1506,18 +1514,20 @@ void main() {
 
   });
 
-  testWidgets('no Files entry when the PC did not allow files, nor in a view-only session, even with the setting on', (tester) async {
+  testWidgets('the Files entry stays when the PC did not allow files, and its sheet names the reason', (tester) async {
     await boot(tester, prefs: {'file_transfer': true}, files: false);
     await enterSession(tester);
     await openMenu(tester);
-    expect(find.byKey(const ValueKey('menu-files')), findsNothing);
+    expect(find.byKey(const ValueKey('menu-files')), findsOneWidget, reason: 'the entry stays; its sheet names the reason');
+    expect(c.filesBlockedReason, 'file_noperm');
   });
 
-  testWidgets('no Files entry in a view-only session even if files are allowed', (tester) async {
+  testWidgets('in a view-only session the Files entry stays and names the missing control permission', (tester) async {
     await boot(tester, prefs: {'file_transfer': true}, files: true, control: false);
     await enterSession(tester);
     await openMenu(tester);
-    expect(find.byKey(const ValueKey('menu-files')), findsNothing);
+    expect(find.byKey(const ValueKey('menu-files')), findsOneWidget, reason: 'the entry stays; its sheet names the reason');
+    expect(c.filesBlockedReason, 'file_nocontrol');
     expect(c.filesAvailable, isFalse);
   });
 
@@ -1542,6 +1552,134 @@ void main() {
     expect(find.byKey(const ValueKey('ft-4242')), findsOneWidget);
     expect(find.text(t('ft_active')), findsOneWidget);
     await shot(tester, boundary, '17-files-sheet');
+  });
+
+  testWidgets('chat: the menu has «المحادثة»; a message sent from the phone reaches the PC, and the history stays when the sheet is closed and opened again', (tester) async {
+    await boot(tester);
+    await enterSession(tester);
+    await openMenu(tester);
+    expect(find.byKey(const ValueKey('menu-chat')), findsOneWidget, reason: 'always there in a session, with or without control');
+    expect(find.text(t('m_chat')), findsOneWidget);
+    expect(t('m_chat'), 'المحادثة');
+    await menuTap(tester, 'chat');
+    expect(find.byKey(const ValueKey('chat-sheet')), findsOneWidget);
+    expect(find.text(t('chat_empty')), findsOneWidget);
+    await tester.enterText(find.byKey(const ValueKey('chat-input')), 'مرحبا من الجوال');
+    await tester.tap(find.byKey(const ValueKey('chat-send')));
+    await tester.pump();
+    final sent = pc.received.where((m) => m['t'] == 'chat').toList();
+    expect(sent.length, 1);
+    expect(sent.single['to'], pc.id);
+    expect(sent.single['text'], 'مرحبا من الجوال');
+    expect(find.text('مرحبا من الجوال'), findsOneWidget, reason: 'shown in the log at once');
+    expect(tester.widget<TextField>(find.byKey(const ValueKey('chat-input'))).controller!.text, isEmpty, reason: 'the box is cleared');
+    // an empty / blank message is never sent
+    await tester.enterText(find.byKey(const ValueKey('chat-input')), '   ');
+    await tester.tap(find.byKey(const ValueKey('chat-send')));
+    await tester.pump();
+    expect(pc.received.where((m) => m['t'] == 'chat').length, 1);
+    await shot(tester, boundary, '18-chat');
+    // close and open again: the history of the session is still there
+    await tester.tapAt(const Offset(10, 10));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('chat-sheet')), findsNothing);
+    await menuTap(tester, 'chat');
+    expect(find.text('مرحبا من الجوال'), findsOneWidget);
+  });
+
+  testWidgets('chat: a message from the PC while the menu is closed shows a notice at the top and an unread badge on the menu button and on the chat entry; opening the chat clears it and shows who wrote', (tester) async {
+    await boot(tester);
+    await enterSession(tester);
+    expect(find.byKey(const ValueKey('menu-fab-badge')), findsNothing, reason: 'nothing unread yet');
+    socket.fromPc({'t': 'chat', 'text': 'هل تسمعني؟', 'who': 'مكتب أحمد'});
+    socket.fromPc({'t': 'chat', 'text': 'رسالة ثانية', 'who': 'مكتب أحمد'});
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(find.textContaining('هل تسمعني؟'), findsWidgets, reason: 'the notice at the top of the screen carries the text');
+    expect(find.byKey(const ValueKey('menu-fab-badge')), findsOneWidget);
+    expect(find.descendant(of: find.byKey(const ValueKey('menu-fab-badge')), matching: find.text('2')), findsOneWidget);
+    await tester.pump(const Duration(seconds: 5));
+    await openMenu(tester);
+    expect(find.descendant(of: find.byKey(const ValueKey('menu-chat-badge')), matching: find.text('2')), findsOneWidget);
+    await shot(tester, boundary, '19-chat-unread');
+    await tester.tap(find.byKey(const ValueKey('menu-chat')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('هل تسمعني؟'), findsOneWidget);
+    expect(find.text('رسالة ثانية'), findsOneWidget);
+    expect(find.text('مكتب أحمد'), findsWidgets, reason: 'who wrote it');
+    expect(c.chatUnread, 0);
+    // a message that arrives while the chat is open is read at once: no badge, no notice
+    socket.fromPc({'t': 'chat', 'text': 'وأنا هنا', 'who': 'مكتب أحمد'});
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(c.chatUnread, 0);
+    expect(find.text('وأنا هنا'), findsOneWidget);
+    await tester.tapAt(const Offset(10, 10));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('menu-fab-badge')), findsNothing);
+  });
+
+  testWidgets('chat: a message from somebody who is not this session\'s PC is ignored, and a new session starts with an empty chat', (tester) async {
+    await boot(tester);
+    await enterSession(tester);
+    socket.fromOther(999000999, {'t': 'chat', 'text': 'stranger', 'who': 'X'});
+    await tester.pump();
+    expect(c.chat, isEmpty);
+    expect(c.chatUnread, 0);
+    socket.fromPc({'t': 'chat', 'text': 'x' * 5000, 'who': 'W' * 200});
+    await tester.pump();
+    expect(c.chatUnread, 1);
+    expect(c.chat.single.text.length, 2000, reason: 'bounded like the Windows side');
+    expect(c.chat.single.who.length, 40);
+    for (var i = 0; i < 320; i++) {
+      socket.fromPc({'t': 'chat', 'text': 'm$i'});
+    }
+    await tester.pump();
+    expect(c.chat.length, 300, reason: 'bounded history');
+    expect(c.chat.last.text, 'm319');
+    c.endSession();
+    await tester.pumpAndSettle();
+    expect(c.chat, isEmpty, reason: 'the history is the session\'s');
+    expect(c.chatUnread, 0);
+  });
+
+  testWidgets('files: the entry is always in the menu, says in plain words why it cannot be used, and the sheet explains how a file goes each way', (tester) async {
+    await boot(tester, files: false);   // phone switch off AND the PC did not allow files
+    await enterSession(tester);
+    await openMenu(tester);
+    expect(find.byKey(const ValueKey('menu-files')), findsOneWidget, reason: 'never hidden: the person must be able to see why');
+    await menuTap(tester, 'files');
+    expect(find.byKey(const ValueKey('files-blocked')), findsOneWidget);
+    expect(find.text(t('file_off')), findsOneWidget, reason: 'the first reason is named');
+  });
+
+  testWidgets('files: when usable, both directions are named with how each is done', (tester) async {
+    await boot(tester, prefs: {'file_transfer': true}, files: true);
+    await enterSession(tester);
+    await menuTap(tester, 'files');
+    expect(find.byKey(const ValueKey('files-blocked')), findsNothing);
+    expect(find.text(t('files_to_pc')), findsOneWidget, reason: 'phone -> PC: the button says where the file goes');
+    expect(find.byKey(const ValueKey('files-send')), findsOneWidget);
+    expect(find.text(t('files_from_pc_hint')), findsOneWidget, reason: 'PC -> phone: says how it is done and that «قبول» is pressed here');
+  });
+
+  testWidgets('files: a transfer shows its direction and a percentage while it runs', (tester) async {
+    await boot(tester, prefs: {'file_transfer': true}, files: true);
+    await enterSession(tester);
+    socket.fromPc({'t': 'file', 'op': 'offer', 'tid': 77, 'name': 'big.zip', 'size': 4000});
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+    await tester.tap(find.byKey(const ValueKey('banner-accept')));
+    await settle(tester, 80);
+    final piece = Uint8List(9 + 1000);
+    ByteData.sublistView(piece)..setUint32(0, pc.id)..setUint8(4, 2)..setUint32(5, 77);
+    socket.fromPcBinary(piece);
+    await settle(tester, 80);
+    await menuTap(tester, 'files');
+    expect(find.byKey(const ValueKey('ft-pct-77')), findsOneWidget);
+    expect(tester.widget<Text>(find.byKey(const ValueKey('ft-pct-77'))).data, '25%');
+    expect(find.text(t('files_dir_in')), findsWidgets, reason: 'PC -> phone is named on the tile');
   });
 
   testWidgets('declining from the banner tells the PC; a risky file shows its warning', (tester) async {
@@ -2009,4 +2147,106 @@ void main() {
     );
     expect(ui.Size.zero, ui.Size.zero);
   });
+
+  group('the app updates itself', () {
+    late HttpServer web;
+    late Directory work;
+    late List<int> apk;
+    late _Installer inst;
+    var feedBuild = 9;
+    var feedHits = 0;
+
+    setUp(() async {
+      HttpOverrides.global = null; // widget tests block real HTTP by default; this group talks to a local server on purpose
+      apk = List<int>.generate(40000, (i) => (i * 3) & 255);
+      feedBuild = 9;
+      feedHits = 0;
+      work = Directory.systemTemp.createTempSync('zl-ui-upd-');
+      web = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      web.listen((r) async {
+        if (r.uri.path.endsWith('/android.json')) {
+          feedHits++;
+          r.response.write(jsonEncode({'version': '1.4.0', 'build': feedBuild, 'file': 'zl.apk', 'size': apk.length, 'sha256': sha256.convert(apk).toString(), 'notes': 'تحسينات'}));
+        } else if (r.uri.path.endsWith('/zl.apk')) {
+          r.response.add(apk);
+        } else {
+          r.response.statusCode = 404;
+        }
+        await r.response.close();
+      });
+      inst = _Installer(work);
+    });
+    tearDown(() async {
+      await web.close(force: true);
+      work.deleteSync(recursive: true);
+    });
+
+    // real sockets under the test clock: let the event loop run, then let the framework's own (fake) queue catch up
+    Future<void> ioDone(WidgetTester tester) async {
+      for (var i = 0; i < 12; i++) {
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 60)));
+        await tester.pump(const Duration(milliseconds: 20));
+      }
+    }
+
+    UpdateService mk(AppSettings s) {
+      s.update((x) => x.server = 'ws://127.0.0.1:${web.port}');
+      return UpdateService(settings: s, installer: inst, currentBuild: kAppBuild);
+    }
+
+    testWidgets('Settings: the version with its build number, the switch (on by default) and «check now»', (tester) async {
+      await boot(tester, updates: mk);
+      await tester.tap(find.byKey(const ValueKey('b-settings')));
+      await tester.pumpAndSettle();
+      await reveal(tester, 's-auto-update');
+      expect(tester.widget<SwitchListTile>(find.byKey(const ValueKey('s-auto-update'))).value, isTrue);
+      await tester.tap(find.byKey(const ValueKey('s-auto-update')));
+      await tester.pump();
+      expect(settings.autoUpdate, isFalse);
+      await tester.tap(find.byKey(const ValueKey('s-auto-update')));
+      await tester.pump();
+      expect(settings.autoUpdate, isTrue);
+      await reveal(tester, 's-check-update');
+      expect(find.textContaining('$kAppVersion ($kAppBuild)'), findsOneWidget, reason: 'the version shown in Settings');
+      feedBuild = kAppBuild; // nothing newer
+      await tester.tap(find.byKey(const ValueKey('s-check-update')));
+      await ioDone(tester);
+      expect(find.text(t('upd_latest')), findsOneWidget);
+      expect(feedHits, 1);
+    });
+
+    testWidgets('a newer version shows «تحديث» on the first screen; one tap downloads and hands it to Android', (tester) async {
+      await boot(tester, updates: mk);
+      await tester.runAsync(() => c.updates!.check(manual: true));
+      await tester.pump();
+      expect(find.byKey(const ValueKey('upd-banner')), findsOneWidget);
+      expect(find.textContaining('1.4.0'), findsWidgets);
+      expect(find.text(t('upd_install')), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('upd-install')));
+      await ioDone(tester);
+      expect(inst.installed.length, 1, reason: 'handed to Android after the download was checked');
+      expect(File(inst.installed.single).readAsBytesSync(), apk);
+    });
+
+    testWidgets('no banner while there is nothing newer', (tester) async {
+      feedBuild = kAppBuild;
+      await boot(tester, updates: mk);
+      await tester.runAsync(() => c.updates!.check(manual: true));
+      await tester.pump();
+      expect(find.byKey(const ValueKey('upd-banner')), findsNothing);
+    });
+  });
+}
+
+class _Installer implements UpdateInstaller {
+  _Installer(this.dir);
+  final Directory dir;
+  final installed = <String>[];
+  @override
+  Future<Directory> workDir() async => dir;
+  @override
+  Future<String> install(String path) async {
+    installed.add(path);
+    return 'started';
+  }
 }

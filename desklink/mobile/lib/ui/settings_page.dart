@@ -2,11 +2,13 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../config/defaults.dart';
+import '../core/app_update.dart';
 import '../core/protocol.dart';
 import '../core/settings.dart';
 import '../core/viewer.dart';
 import '../l10n/ar.dart';
 import 'theme.dart';
+import 'update_banner.dart';
 
 class SettingsPage extends StatefulWidget {
   const SettingsPage({super.key, required this.controller});
@@ -483,11 +485,35 @@ class _SettingsPageState extends State<SettingsPage> {
                 ),
                 _Section(t('s_about')),
                 ListTile(
+                  key: const ValueKey('s-version'),
                   title: Text(
-                    '${t('app_name')} · ${t('s_version')} $kAppVersion',
+                    '${t('app_name')} · ${t('s_version')} $kAppVersion ($kAppBuild)',
                     textDirection: TextDirection.ltr,
                   ),
                 ),
+                if (c.updates != null) ...[
+                  SwitchListTile(
+                    key: const ValueKey('s-auto-update'),
+                    title: Text(t('s_auto_update')),
+                    subtitle: Text(t('s_auto_update_hint')),
+                    value: s.autoUpdate,
+                    onChanged: (v) => s.update((x) => x.autoUpdate = v),
+                  ),
+                  ListenableBuilder(
+                    listenable: c.updates!,
+                    builder: (context, _) {
+                      final u = c.updates!;
+                      return ListTile(
+                        key: const ValueKey('s-check-update'),
+                        leading: const Icon(Icons.system_update),
+                        title: Text(t('s_check_update')),
+                        subtitle: Text(updateStatusText(u)),
+                        enabled: u.state != UpdateState.checking && u.state != UpdateState.downloading,
+                        onTap: () => u.check(manual: true),
+                      );
+                    },
+                  ),
+                ],
               ],
             ),
           ),

@@ -70,6 +70,8 @@ class AppSettings extends ChangeNotifier {
   double menuButtonY = kMenu.buttonStartY; // the floating button's place: fraction of the screen height (0 = top)
   int menuAnimMs = kMenu.animMs;
   String fit = kDefaultFit; // 'fit' | 'original'
+  bool autoUpdate = kDefaultAutoUpdate; // look for a newer app version by itself (core/app_update.dart)
+  int lastUpdateCheck = 0; // when it last did (ms since epoch); not a setting the person sees, never reset
 
   static const _k = (
     server: 'server',
@@ -87,6 +89,7 @@ class AppSettings extends ChangeNotifier {
     tapMs: 'tap_ms',
     pointer: 'show_pointer',
     pointerSize: 'pointer_size',
+    pointerVer: 'pointer_ver',
     haptics: 'haptics',
     awake: 'keep_awake',
     resume: 'resume',
@@ -107,6 +110,8 @@ class AppSettings extends ChangeNotifier {
     btnY: 'menu_button_y',
     anim: 'menu_anim_ms',
     fit: 'fit',
+    autoUpdate: 'auto_update',
+    lastUpdate: 'last_update_check',
   );
 
   void _load() {
@@ -142,10 +147,13 @@ class AppSettings extends ChangeNotifier {
     doubleDist = (_prefs.getDouble(_k.doubleDist) ?? doubleDist).clamp(kMinDoubleDist, kMaxDoubleDist);
     tapMs = (_prefs.getInt(_k.tapMs) ?? tapMs).clamp(kMinTapMs, kMaxTapMs);
     showPointer = _prefs.getBool(_k.pointer) ?? showPointer;
-    pointerSize = (_prefs.getDouble(_k.pointerSize) ?? pointerSize).clamp(
-      kMinPointerSize,
-      kMaxPointerSize,
-    );
+    // a stored 1.0 from before the smaller default was never a choice (it was the default): it moves to the new default once.
+    // From the first save on, `pointer_ver` says every stored value is the person's own.
+    final storedPointer = _prefs.getDouble(_k.pointerSize);
+    final pointerChosen = (_prefs.getInt(_k.pointerVer) ?? 0) >= 2;
+    pointerSize = storedPointer == null || (!pointerChosen && storedPointer == kOldDefaultPointerSize)
+        ? kDefaultPointerSize
+        : storedPointer.clamp(kMinPointerSize, kMaxPointerSize);
     haptics = _prefs.getBool(_k.haptics) ?? haptics;
     keepAwake = _prefs.getBool(_k.awake) ?? keepAwake;
     resumeSession = _prefs.getBool(_k.resume) ?? resumeSession;
@@ -167,6 +175,8 @@ class AppSettings extends ChangeNotifier {
       kMaxFileMaxMb,
     );
     autoQuality = _prefs.getBool(_k.aq) ?? autoQuality;
+    autoUpdate = _prefs.getBool(_k.autoUpdate) ?? autoUpdate;
+    lastUpdateCheck = _prefs.getInt(_k.lastUpdate) ?? lastUpdateCheck;
     orientation = _oneOf(_prefs.getString(_k.orient), const [
       'auto',
       'landscape',
@@ -264,6 +274,7 @@ class AppSettings extends ChangeNotifier {
     await _prefs.setInt(_k.tapMs, tapMs);
     await _prefs.setBool(_k.pointer, showPointer);
     await _prefs.setDouble(_k.pointerSize, pointerSize);
+    await _prefs.setInt(_k.pointerVer, 2);
     await _prefs.setBool(_k.haptics, haptics);
     await _prefs.setBool(_k.awake, keepAwake);
     await _prefs.setBool(_k.resume, resumeSession);
@@ -284,6 +295,8 @@ class AppSettings extends ChangeNotifier {
     await _prefs.setDouble(_k.btnY, menuButtonY);
     await _prefs.setInt(_k.anim, menuAnimMs);
     await _prefs.setString(_k.fit, fit);
+    await _prefs.setBool(_k.autoUpdate, autoUpdate);
+    await _prefs.setInt(_k.lastUpdate, lastUpdateCheck);
   }
 
   /// Back to the values in config/defaults.dart. (The phone's relay identity is not a setting and is left alone.)
@@ -322,5 +335,6 @@ class AppSettings extends ChangeNotifier {
     s.menuButtonY = kMenu.buttonStartY;
     s.menuAnimMs = kMenu.animMs;
     s.fit = kDefaultFit;
+    s.autoUpdate = kDefaultAutoUpdate;
   });
 }

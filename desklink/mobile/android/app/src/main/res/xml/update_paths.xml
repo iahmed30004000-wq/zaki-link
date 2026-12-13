@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The only folder the file provider hands to Android's installer: the downloaded update (cache/zl-update). -->
+<paths>
+    <cache-path name="updates" path="zl-update/" />
+</paths>

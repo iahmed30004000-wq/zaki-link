@@ -18,7 +18,10 @@ class MenuEntry {
     this.active = false,
     this.danger = false,
     this.detail,
+    this.badge = 0,
+    this.pinned = false,
   });
+  final bool pinned; // kept at the bottom of the panel outside the scrolling list (the end-session entry: always reachable)
   final String id; // used as the widget key: `menu-<id>`
   final IconData icon;
   final String label;
@@ -26,6 +29,32 @@ class MenuEntry {
   final VoidCallback onTap;
   final bool active;
   final bool danger;
+  final int
+  badge; // unread count shown as a small red dot with the number (0 = nothing)
+}
+
+/// A small red count (`9+` above nine).
+class UnreadDot extends StatelessWidget {
+  const UnreadDot({super.key, required this.count});
+  final int count;
+  @override
+  Widget build(BuildContext context) => Container(
+    constraints: const BoxConstraints(minWidth: 18, minHeight: 18),
+    padding: const EdgeInsets.symmetric(horizontal: 4),
+    alignment: Alignment.center,
+    decoration: const BoxDecoration(
+      color: Color(0xFFE5675A),
+      borderRadius: BorderRadius.all(Radius.circular(9)),
+    ),
+    child: Text(
+      count > 9 ? '9+' : '$count',
+      style: const TextStyle(
+        fontSize: 11,
+        fontWeight: FontWeight.w700,
+        color: Colors.white,
+      ),
+    ),
+  );
 }
 
 class EdgeMenuController extends ChangeNotifier {
@@ -52,8 +81,11 @@ class EdgeMenu extends StatefulWidget {
     this.style = 'button',
     this.buttonY = 0.5,
     this.onButtonMoved,
+    this.badge = 0,
   });
   final EdgeMenuController controller;
+  final int
+  badge; // unread messages: shown on the closed menu's button / handle
   final List<MenuEntry> entries;
   final bool rightSide;
   final int animMs;
@@ -145,6 +177,7 @@ class _EdgeMenuState extends State<EdgeMenu>
               _FloatingButton(
                 right: right,
                 y: widget.buttonY,
+                badge: widget.badge,
                 onOpen: widget.controller.open,
                 onMoved: widget.onButtonMoved,
               ),
@@ -169,22 +202,35 @@ class _EdgeMenuState extends State<EdgeMenu>
                     child: SizedBox(
                       width: kMenu.edgePx,
                       height: kMenu.handleHeight + 32,
-                      child: Align(
+                      child: Stack(
                         alignment: edge,
-                        child: Container(
-                          width: 6,
-                          height: kMenu.handleHeight,
-                          margin: const EdgeInsets.symmetric(horizontal: 3),
-                          decoration: BoxDecoration(
-                            color: Color.fromRGBO(
-                              255,
-                              255,
-                              255,
-                              kMenu.handleOpacity,
+                        clipBehavior: Clip.none,
+                        children: [
+                          if (widget.badge > 0)
+                            Positioned(
+                              top: 0,
+                              left: right ? 0 : null,
+                              right: right ? null : 0,
+                              child: KeyedSubtree(
+                                key: const ValueKey('menu-fab-badge'),
+                                child: UnreadDot(count: widget.badge),
+                              ),
                             ),
-                            borderRadius: BorderRadius.circular(3),
+                          Container(
+                            width: 6,
+                            height: kMenu.handleHeight,
+                            margin: const EdgeInsets.symmetric(horizontal: 3),
+                            decoration: BoxDecoration(
+                              color: Color.fromRGBO(
+                                255,
+                                255,
+                                255,
+                                kMenu.handleOpacity,
+                              ),
+                              borderRadius: BorderRadius.circular(3),
+                            ),
                           ),
-                        ),
+                        ],
                       ),
                     ),
                   ),
@@ -198,8 +244,9 @@ class _EdgeMenuState extends State<EdgeMenu>
                   child: GestureDetector(
                     onHorizontalDragEnd: (d) {
                       // flicked back towards its edge: close
-                      if (_inward(d.primaryVelocity ?? 0) < -250)
-                        { widget.controller.close(); }
+                      if (_inward(d.primaryVelocity ?? 0) < -250) {
+                        widget.controller.close();
+                      }
                     },
                     child: _Panel(
                       entries: widget.entries,
@@ -223,7 +270,9 @@ class _FloatingButton extends StatefulWidget {
     required this.y,
     required this.onOpen,
     required this.onMoved,
+    this.badge = 0,
   });
+  final int badge;
   final bool right;
   final double y;
   final VoidCallback onOpen;
@@ -281,7 +330,22 @@ class _FloatingButtonState extends State<_FloatingButton> {
                         BoxShadow(color: Color(0x66000000), blurRadius: 8),
                       ],
                     ),
-                    child: const Icon(Icons.menu, color: Color(0xFFE6EDF3)),
+                    child: Stack(
+                      alignment: Alignment.center,
+                      clipBehavior: Clip.none,
+                      children: [
+                        const Icon(Icons.menu, color: Color(0xFFE6EDF3)),
+                        if (widget.badge > 0)
+                          Positioned(
+                            top: -6,
+                            right: -6,
+                            child: KeyedSubtree(
+                              key: const ValueKey('menu-fab-badge'),
+                              child: UnreadDot(count: widget.badge),
+                            ),
+                          ),
+                      ],
+                    ),
                   ),
                 ),
               ),
@@ -337,68 +401,74 @@ class _Panel extends StatelessWidget {
         ),
         child: Material(
           color: Colors.transparent,
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.symmetric(vertical: 6),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                for (final e in entries)
-                  InkWell(
-                    key: ValueKey('menu-${e.id}'),
-                    onTap: e.onTap,
-                    child: Container(
-                      constraints: const BoxConstraints(minHeight: 52),
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 16,
-                        vertical: 6,
-                      ),
-                      color: e.active ? const Color(0x331F9D8A) : null,
-                      child: Row(
-                        children: [
-                          Icon(
-                            e.icon,
-                            size: 24,
-                            color: e.danger
-                                ? const Color(0xFFE5675A)
-                                : (e.active
-                                      ? kBrandLight
-                                      : const Color(0xFFE6EDF3)),
-                          ),
-                          const SizedBox(width: 14),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Text(
-                                  e.label,
-                                  style: TextStyle(
-                                    fontSize: 15,
-                                    color: e.danger
-                                        ? const Color(0xFFE5675A)
-                                        : const Color(0xFFE6EDF3),
-                                  ),
-                                ),
-                                if (e.detail != null)
-                                  Text(
-                                    e.detail!,
-                                    style: const TextStyle(
-                                      fontSize: 11.5,
-                                      color: kMutedColor,
-                                    ),
-                                  ),
-                              ],
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Flexible(
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.symmetric(vertical: 6),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      for (final e in entries.where((e) => !e.pinned)) _row(e),
+                    ],
                   ),
-              ],
-            ),
+                ),
+              ),
+              for (final e in entries.where((e) => e.pinned)) _row(e),
+            ],
           ),
         ),
       ),
     );
   }
+
+  Widget _row(MenuEntry e) => InkWell(
+    key: ValueKey('menu-${e.id}'),
+    onTap: e.onTap,
+    child: Container(
+      constraints: const BoxConstraints(minHeight: 52),
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+      color: e.active ? const Color(0x331F9D8A) : null,
+      child: Row(
+        children: [
+          Icon(
+            e.icon,
+            size: 24,
+            color: e.danger
+                ? const Color(0xFFE5675A)
+                : (e.active ? kBrandLight : const Color(0xFFE6EDF3)),
+          ),
+          const SizedBox(width: 14),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  e.label,
+                  style: TextStyle(
+                    fontSize: 15,
+                    color: e.danger
+                        ? const Color(0xFFE5675A)
+                        : const Color(0xFFE6EDF3),
+                  ),
+                ),
+                if (e.detail != null)
+                  Text(
+                    e.detail!,
+                    style: const TextStyle(fontSize: 11.5, color: kMutedColor),
+                  ),
+              ],
+            ),
+          ),
+          if (e.badge > 0)
+            KeyedSubtree(
+              key: ValueKey('menu-${e.id}-badge'),
+              child: UnreadDot(count: e.badge),
+            ),
+        ],
+      ),
+    ),
+  );
 }

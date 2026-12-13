@@ -105,8 +105,11 @@ const int kMinMenuAnimMs = 0, kMaxMenuAnimMs = 600;
 
 /// The mouse pointer the phone draws on the remote screen in trackpad mode: its size is a multiple of the standard arrow
 /// (1 = the arrow as drawn in ui/screen_view.dart, about 24 px tall). The person changes it in the quick menu or Settings.
-const double kDefaultPointerSize = 1.0;
-const double kMinPointerSize = 0.5, kMaxPointerSize = 3.0, kPointerSizeStep = 0.1;
+const double kDefaultPointerSize = 0.6; // it was 1.0 and was too big; the person can still set it anywhere in the range
+const double kMinPointerSize = 0.2, kMaxPointerSize = 3.0, kPointerSizeStep = 0.1;
+
+/// The size stored by an install that never chose one was the OLD default: such an install moves to the new default once (see AppSettings).
+const double kOldDefaultPointerSize = 1.0;
 
 /// The device list on the first screen: how many recent (not favourite) devices are kept.
 const int kRecentMax = 8;
@@ -190,4 +193,15 @@ const String kDefaultFit = 'fit'; // 'fit' | 'original'
 const int kPasswordLengthHint = 8;
 
 /// Shown in Settings > About. A test keeps it equal to `version:` in pubspec.yaml.
-const String kAppVersion = '1.0.0';
+// A release build gets the real numbers from the release workflow (--dart-define=ZL_VERSION / ZL_BUILD, the same numbers it gives
+// Android as versionName / versionCode); a build on a developer machine uses the defaults, which a test keeps equal to pubspec.yaml.
+const String kAppVersion = String.fromEnvironment('ZL_VERSION', defaultValue: '1.0.1');
+
+/// Android's versionCode (the number after `+` in pubspec.yaml; a test keeps them equal). Only this number decides what is newer.
+const int kAppBuild = int.fromEnvironment('ZL_BUILD', defaultValue: 2);
+
+/// Self-update (core/app_update.dart): the automatic check is on by default and looks at most this often; every request ends after the time-out.
+const bool kDefaultAutoUpdate = true;
+const Duration kUpdateEvery = Duration(hours: 12);
+const Duration kUpdateTimeout = Duration(seconds: 20);
+const int kUpdateMaxBytes = 200 * 1024 * 1024;

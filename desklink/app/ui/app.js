@@ -96,6 +96,7 @@ const S = {
   // more than one mouse (mv-gate.js): OFF by default, every value comes from Settings
   mvEnabled: store.get('mv', ZLMv.DEFAULTS.enabled) === true, mvMax: ZLMv.limits.max(store.get('mvmax', ZLMv.DEFAULTS.max)), mvPointers: store.get('mvptr', ZLMv.DEFAULTS.pointers) !== false,
   mvMode: ZLMv.normMode(store.get('mvmode', ZLMv.DEFAULTS.mode)), mvLabels: store.get('mvlbl', ZLMv.DEFAULTS.labels) !== false, mvAsks: new Set(), mvHostHeld: false,
+  ptrSize: clampPtr(store.get('ptrsize', 0.6)),   // size of the other viewers' pointers, 1 = the old size; Settings, remembered per device
   recOn: false, recSince: 0, recKey: '', recWhy: '', recFailed: false, recErr: '', recLastAt: 0, recPend: null, recTimer: null,
   blankers: new Set(), blankAt: 0,   // the viewers whose black-out is on right now
   returns: new Map(), restartAt: 0,   // viewer id -> { viewer, token, control, files, until } (see ZLReturn)
@@ -628,6 +629,7 @@ async function acceptIncoming(from, perms, secureMinutes = 60, { auto = false } 
   // (unattended mode, or a viewer coming back after a restart) it is asked for by itself, but only when the helper is
   // installed in its unattended mode (then arming needs no prompt) and the owner left "Ctrl+Alt+Del from the phone" on.
   let wantSecure = !!(perms.control && perms.secure);
+  const askedByPerson = wantSecure && !auto;   // ticked in the incoming dialog by somebody at this PC: only then may a UAC prompt appear
   if (auto && perms.control && !wantSecure && await autoSecureWanted()) { wantSecure = true; secureMinutes = 240; audit('auto-secure ' + maskId(from)); }
   perms = { control: !!perms.control, files: !!perms.files, secure: false };
   dropHostPending(from, false);
@@ -655,7 +657,7 @@ async function acceptIncoming(from, perms, secureMinutes = 60, { auto = false } 
   }
   broadcastRoster();
   issueReturn(hs);
-  if (wantSecure) grantSecure([hs], secureMinutes);
+  if (wantSecure) grantSecure([hs], secureMinutes, askedByPerson);
 }
 
 /* ---- restart from the phone and coming back (decisions in return-gate.js) ---- */
@@ -1131,14 +1133,14 @@ function syncSecureArm() {
 }
 const SECURE_DENY_TEXT = { declined: 'secure_declined_host', unavailable: 'secure_unavailable_host', refused: 'secure_refused_host', failed: 'secure_failed_host' };
 // ask the PC's user for the consent (UAC), then grant `secure` to these sessions
-async function grantSecure(list, minutes) {
+async function grantSecure(list, minutes, interactive = false) {
   if (S.secureAsking) return;
   S.secureAsking = true; S.secureMinutes = minutes;
   renderSecureBanner();
   toast(t('secure_uac_wait'));
   try { await appWindow.setFocus(); } catch { /* ignore */ }
   let r = 'failed';
-  try { r = await invoke('secure_request_arm', { minutes }); } catch { r = 'failed'; }
+  try { r = await invoke('secure_request_arm', { minutes, interactive: !!interactive }); } catch { r = 'failed'; }
   S.secureAsking = false;
   const live = list.filter((s) => S.sessions.get(s.id) === s && s.perms.control && !s.peerDown);
   if (r !== 'armed') {
@@ -1215,7 +1217,7 @@ function renderSecureBanner() {
 }
 $('#secure-renew').addEventListener('click', () => {
   const list = [...S.sessions.values()].filter((s) => s.role === 'host' && s.secureWanted && s.perms.control && !s.perms.secure && !s.peerDown);
-  if (list.length) grantSecure(list, S.secureMinutes);
+  if (list.length) grantSecure(list, S.secureMinutes, true);
 });
 // viewer: the host's input desktop changed, a grant arrived/ended, or a Ctrl+Alt+Del request finished
 function onDesk(m) {
@@ -1410,10 +1412,19 @@ function renderCtlNote(s) {
   if (s.id !== S.active) return;
   renderSessionBar();
 }
+// the pointers of the other viewers: a multiple of the old size, 0.2 .. 2, default 0.6 (it was 1 and was too big)
+function clampPtr(v) { v = Number(v); return Number.isFinite(v) ? Math.min(2, Math.max(0.2, Math.round(v * 20) / 20)) : 0.6; }
+function sizeGhost(el) {   // attributes, not CSS: the size must not depend on a stylesheet
+  const k = S.ptrSize, svg = el.querySelector('svg');
+  svg.setAttribute('width', String(+(16 * k).toFixed(1))); svg.setAttribute('height', String(+(22 * k).toFixed(1)));
+  el.lastChild.style.marginBlockStart = `${+(14 * k).toFixed(1)}px`;
+}
+function applyPtrSize() { for (const el of document.querySelectorAll('.ghost')) sizeGhost(el); }
 function makeGhost() {
   const el = document.createElement('div');
   el.className = 'ghost';
   el.innerHTML = '<svg viewBox="0 0 16 22" width="16" height="22" aria-hidden="true"><path d="M1 1l0 17 4.6-4.2 3 6.8 2.8-1.2-3-6.7 6.4 0z" fill="currentColor" stroke="#fff" stroke-width="1.2" stroke-linejoin="round"/></svg><span></span>';
+  sizeGhost(el);
   return el;
 }
 // where the remote picture really is inside its (letterboxed) canvas element
@@ -2669,6 +2680,7 @@ $('#btn-settings').addEventListener('click', async () => {
   $('#set-blankout').checked = S.blankAllowed;
   $('#set-rec').checked = S.recEnabled;
   $('#set-mv').checked = S.mvEnabled; $('#set-mvmax').value = String(S.mvMax); $('#set-mvptr').checked = S.mvPointers; $('#set-mvmode').value = S.mvMode; $('#set-mvlbl').checked = S.mvLabels;
+  $('#set-ptrsize').value = String(Math.round(S.ptrSize * 100)); $('#set-ptrsize-out').textContent = `${Math.round(S.ptrSize * 100)}%`;
   { const c = recCfg(); $('#set-rec-fps').value = String(c.fps); $('#set-rec-seg').value = String(c.seg); $('#set-rec-cap').value = String(c.cap); }
   $('#set-remoterestart').checked = S.remoteRestart; $('#set-remoteapprestart').checked = S.remoteAppRestart;
   $('#set-autosecure').checked = S.autoSecure; $('#set-watchdog').checked = S.watchdog;
@@ -2687,6 +2699,7 @@ $('#btn-settings').addEventListener('click', async () => {
   refreshSecureSettings();   // not awaited: the dialog opens at once, the status fills in
   $('#dlg-settings').showModal();
 });
+$('#set-ptrsize').addEventListener('input', () => { $('#set-ptrsize-out').textContent = `${$('#set-ptrsize').value}%`; });
 $('#set-rec-open').addEventListener('click', () => { invoke('rec_open_folder').catch(() => toast(t('rec_open_err'), true)); });
 $('#dlg-settings').addEventListener('close', () => {
   const dlg = $('#dlg-settings');
@@ -2723,6 +2736,7 @@ $('#dlg-settings').addEventListener('close', () => {
     mvApply(was);
     if (was !== S.mvEnabled) broadcastCaps();
   }
+  S.ptrSize = clampPtr(Number($('#set-ptrsize').value) / 100); store.set('ptrsize', S.ptrSize); applyPtrSize();
   S.remoteRestart = $('#set-remoterestart').checked; store.set('remoterestart', S.remoteRestart);
   S.remoteAppRestart = $('#set-remoteapprestart').checked; store.set('remoteapprestart', S.remoteAppRestart);
   S.autoSecure = $('#set-autosecure').checked; store.set('autosecure', S.autoSecure);
@@ -3349,6 +3363,7 @@ window.addEventListener('beforeunload', () => { for (const id of S.sessions.keys
 
 (async function init() {
   applyI18n();
+  applyPtrSize();
   migrateContacts();
   renderIdentity();
   try { S.deviceName = await invoke('device_name'); } catch { /* ignore */ }
