@@ -43,6 +43,9 @@ pub struct InstallOpts {
     /// the SHA-256 of the exe the person confirmed in the app: the bytes that get installed must match
     /// (so a swap of the user-writable bundled copy after the confirmation is caught)
     pub expect_sha256: Option<String>,
+    /// also install `zakilink-net.exe` (the pre-login host's relay process) from beside this exe, but ONLY if it carries a valid signature of the
+    /// release's service key (best effort: without a key / signature it is skipped and the install goes on as before)
+    pub with_net: bool,
 }
 
 /// `"<path>" --service --name <name>`: the path is always quoted (Program Files has a space).
@@ -81,6 +84,9 @@ fn plan(o: &InstallOpts) -> Vec<String> {
     if o.expect_sha256.is_some() {
         v.push("verify the SHA-256 of the exe being installed against the digest the person confirmed in the app".to_string());
     }
+    if o.with_net {
+        v.push(format!("also install {NET_EXE} beside it ONLY if its .sig verifies against the service key for exactly that file name (else skipped, the install goes on)"));
+    }
     if o.unattended {
         v.push("UNATTENDED MODE: the app can arm the helper without a UAC prompt; any code running as the interactive user could then drive the lock screen / UAC desktop".to_string());
     } else {
@@ -110,6 +116,32 @@ pub fn is_elevated() -> bool {
         GetTokenInformation(tok.0, TokenElevation, Some(&mut el as *mut _ as *mut c_void), std::mem::size_of::<TOKEN_ELEVATION>() as u32, &mut ret).is_ok()
             && el.TokenIsElevated != 0
     }
+}
+
+pub const NET_EXE: &str = "zakilink-net.exe";
+
+/// Copy `zakilink-net.exe` (beside `me`, in the same user-writable folder as the helper was) into the admin-only install dir: only if its
+/// `.sig` verifies against the service key for exactly that file name, and the bytes written are the bytes verified.
+fn install_net_exe(me: &Path, dir: &Path) -> Result<(), String> {
+    use crate::shared::upgrade::{self, MAX_EXE, MAX_SIG};
+    let src = me.with_file_name(NET_EXE);
+    let mut sigp = src.as_os_str().to_owned();
+    sigp.push(".sig");
+    let bytes = std::fs::read(&src).map_err(|_| "not shipped".to_string())?;
+    if bytes.len() > MAX_EXE {
+        return Err("too large".into());
+    }
+    let sig = std::fs::read(Path::new(&sigp)).ok().filter(|b| b.len() <= MAX_SIG).ok_or("no signature")?;
+    let sig = std::str::from_utf8(&sig).map_err(|_| "bad signature")?;
+    upgrade::verify_for_service_file(&bytes, sig, NET_EXE).map_err(|e| e.code().to_string())?;
+    let target = dir.join(NET_EXE);
+    let _ = std::fs::remove_file(&target);
+    std::fs::write(&target, &bytes).map_err(|e| e.to_string())?;
+    if let Err(e) = trust::verify_trusted_location(&target) {
+        let _ = std::fs::remove_file(&target);
+        return Err(e);
+    }
+    Ok(())
 }
 
 /// The signing time of `bytes` according to the `<exe>.sig` that ships beside the file, only if that signature really verifies
@@ -177,6 +209,12 @@ pub fn install(o: &InstallOpts) -> io::Result<()> {
     // remember when the installed file was signed (the signature shipped beside it), so the service never goes back to an older one
     if let Some(ts) = pkg_ts {
         let _ = state::write_pkg_ts(ts);
+    }
+    if o.with_net && !same_file {
+        match install_net_exe(&me, &dir) {
+            Ok(()) => println!("installed {NET_EXE} (signature verified)"),
+            Err(e) => println!("note: {NET_EXE} was not installed ({e}); the pre-login host stays unavailable, everything else is unaffected"),
+        }
     }
 
     unsafe {
@@ -277,6 +315,11 @@ pub fn uninstall(name: &str, dry_run: bool) -> io::Result<()> {
             DeleteService(h.0).map_err(io_err)?;
         }
     }
+    // the net process left with the service (its job ended); a running image can only be renamed away
+    let net = install_dir().join(NET_EXE);
+    if std::fs::remove_file(&net).is_err() && net.exists() {
+        let _ = std::fs::rename(&net, install_dir().join(format!("{NET_EXE}.removed")));
+    }
     let exe = installed_exe();
     let mut removed = std::fs::remove_file(&exe).is_ok() || !exe.exists();
     if !removed {
@@ -296,6 +339,60 @@ pub fn uninstall(name: &str, dry_run: bool) -> io::Result<()> {
     }
     println!("uninstalled: {name}");
     Ok(())
+}
+
+/// `--prelogin-set --handoff=<path>` (elevated): store the credentials the app prepared, switch the separate pre-login switch ON, restart the
+/// service so it decides again. Only with service mode (unattended) installed. Never prints what it read.
+pub fn prelogin_set(name: &str, handoff: &str) -> io::Result<()> {
+    use crate::shared::prelogin_store as ps;
+    if !valid_service_name(name) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "bad service name"));
+    }
+    if !is_elevated() {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "run from an elevated (administrator) prompt"));
+    }
+    if !state::read_config_trusted().unattended || !installed_exe().exists() {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "service mode is not installed"));
+    }
+    let lad = paths::local_app_data().ok_or_else(|| io::Error::other("no profile folder"))?;
+    if !ps::handoff_path_ok(handoff, &lad.to_string_lossy()) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "the hand-over file is not at the expected place"));
+    }
+    let bytes = std::fs::read(handoff).map_err(|_| io::Error::other("cannot read the hand-over file"))?;
+    let start = ps::parse_handoff(&bytes).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    state::write_prelogin(&start)?;
+    state::set_prelogin_flag(true)?;
+    restart_service(name);
+    println!("pre-login credentials stored; the switch is ON");
+    Ok(())
+}
+
+/// `--prelogin-clear` (elevated): switch OFF and delete the stored secret.
+pub fn prelogin_clear(name: &str) -> io::Result<()> {
+    if !valid_service_name(name) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "bad service name"));
+    }
+    if !is_elevated() {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "run from an elevated (administrator) prompt"));
+    }
+    state::clear_prelogin();
+    let _ = state::set_prelogin_flag(false);
+    restart_service(name);
+    println!("pre-login credentials removed; the switch is OFF");
+    Ok(())
+}
+
+fn restart_service(name: &str) {
+    stop_service(name);
+    unsafe {
+        let Ok(scm) = OpenSCManagerW(PCWSTR::null(), PCWSTR::null(), SC_MANAGER_CONNECT) else { return };
+        let scm = SvcHandle(scm);
+        let wname = wide(name);
+        if let Ok(h) = OpenServiceW(scm.0, PCWSTR(wname.as_ptr()), SERVICE_START) {
+            let h = SvcHandle(h);
+            let _ = StartServiceW(h.0, None);
+        }
+    }
 }
 
 struct SvcHandle(SC_HANDLE);

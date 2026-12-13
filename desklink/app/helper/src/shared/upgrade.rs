@@ -109,8 +109,13 @@ pub fn service_pubkey() -> Option<&'static str> {
 
 /// `verify` with the service's own key and the helper's file name (the only thing the service and the installer ever accept).
 pub fn verify_for_service(bytes: &[u8], sig_b64: &str) -> Result<Verified, UpgradeError> {
+    verify_for_service_file(bytes, sig_b64, HELPER_EXE_NAME)
+}
+
+/// The same for another file the release signs with the service key (the net process, `zakilink-net.exe`): the name inside the signature must match.
+pub fn verify_for_service_file(bytes: &[u8], sig_b64: &str, file_name: &str) -> Result<Verified, UpgradeError> {
     let key = service_pubkey().ok_or(UpgradeError::NoKey)?;
-    verify(bytes, sig_b64, key, HELPER_EXE_NAME)
+    verify(bytes, sig_b64, key, file_name)
 }
 
 /// The signing time written in a signature file, WITHOUT checking the signature (the app uses it only to decide whether to ask; the

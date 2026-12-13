@@ -72,6 +72,24 @@ pub fn check_admin_only(v: &AclView) -> Result<(), String> {
     Ok(())
 }
 
+pub const FILE_READ_DATA: u32 = 0x0001; // also LIST_DIRECTORY
+pub const FILE_READ_EA: u32 = 0x0008;
+pub const GENERIC_READ: u32 = 0x8000_0000;
+/// Rights that let a principal read what the file holds.
+pub const READING: u32 = FILE_READ_DATA | FILE_READ_EA | GENERIC_READ | GENERIC_ALL;
+
+/// Like `check_admin_only`, and ALSO nobody but SYSTEM / Administrators may read it: for a file whose content is a secret (a machine-scope
+/// DPAPI blob can be decrypted by anybody who can read it).
+pub fn check_confidential(v: &AclView) -> Result<(), String> {
+    check_admin_only(v)?;
+    for a in &v.aces {
+        if a.allow && a.mask & READING != 0 && !is_trusted_principal(&a.sid) {
+            return Err(format!("{} may read it (mask 0x{:08X})", a.sid, a.mask));
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

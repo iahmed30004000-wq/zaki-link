@@ -89,18 +89,22 @@ pub fn parse_svc(line: &[u8]) -> Result<SvcMsg, &'static str> {
     })?;
     let m: SvcMsg = serde_json::from_value(v).map_err(|_| "bad_request")?;
     if let SvcMsg::Start(s) = &m {
-        let pw = s.password.chars().filter(|c| !c.is_whitespace()).count();
-        let ok = relay_url_ok(&s.relay)
-            && (100_000_000..=999_999_999).contains(&s.id)
-            && (16..=128).contains(&s.key.len())
-            && (8..=128).contains(&pw)
-            && s.name.chars().count() <= 64
-            && (1..=8).contains(&s.max_sessions);
-        if !ok {
+        if !start_ok(s) {
             return Err("bad_request");
         }
     }
     Ok(m)
+}
+
+/// The rules every start / stored / handed-over credential set must meet.
+pub fn start_ok(s: &NetStart) -> bool {
+    let pw = s.password.chars().filter(|c| !c.is_whitespace()).count();
+    relay_url_ok(&s.relay)
+        && (100_000_000..=999_999_999).contains(&s.id)
+        && (16..=128).contains(&s.key.len())
+        && (8..=128).contains(&pw)
+        && s.name.chars().count() <= 64
+        && (1..=8).contains(&s.max_sessions)
 }
 
 pub fn parse_net(line: &[u8]) -> Result<NetMsg, &'static str> {

@@ -115,10 +115,96 @@ pub fn read_config_trusted() -> Config {
     std::fs::read(&f).ok().and_then(|b| if b.len() <= 4096 { serde_json::from_slice(&b).ok() } else { None }).unwrap_or_default()
 }
 
-/// What the net process is started with (8-3c stores it: machine-wide, admin-only folder, secret encrypted with machine-scope DPAPI).
-/// Until that exists nothing is stored, so this is None and the pre-login host can never start.
-pub fn read_net_start() -> Option<crate::shared::netproto::NetStart> {
-    None
+/* ---- the pre-login host's credentials (8-3c): see shared/prelogin_store.rs ---- */
+
+use crate::shared::netproto::NetStart;
+use crate::shared::prelogin_store as ps;
+
+pub fn prelogin_path() -> io::Result<PathBuf> {
+    Ok(dir()?.join(ps::STORE_FILE))
+}
+
+/// Write the store into `dir`: the secret encrypted with machine-scope DPAPI, the file created with a protected DACL of SYSTEM +
+/// Administrators ONLY (written beside it first, then moved into place, so there is no moment where it exists with a wider ACL).
+pub fn write_prelogin_in(dir: &std::path::Path, start: &NetStart) -> io::Result<()> {
+    use std::os::windows::io::FromRawHandle;
+    use windows::Win32::Foundation::GENERIC_WRITE;
+    use windows::Win32::Storage::FileSystem::{CreateFileW, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_NONE};
+    if !crate::shared::netproto::start_ok(start) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "bad credentials"));
+    }
+    let cipher = crate::dpapi::protect_machine(&ps::secret_json(start))?;
+    let bytes = ps::encode_store(&ps::StoreFile::new(start, ps::blob_to_b64(&cipher)));
+    let tmp = dir.join(format!("{}.new", ps::STORE_FILE));
+    let _ = std::fs::remove_file(&tmp);
+    let sd = SecurityDescriptor::from_sddl(ps::STORE_SDDL)?;
+    let attrs = sd.attributes();
+    let w = wide(&tmp.to_string_lossy());
+    let h = unsafe { CreateFileW(PCWSTR(w.as_ptr()), GENERIC_WRITE.0, FILE_SHARE_NONE, Some(&attrs), CREATE_NEW, FILE_ATTRIBUTE_NORMAL, None) }
+        .map_err(|e| io::Error::other(e.to_string()))?;
+    {
+        use std::io::Write;
+        let mut f = unsafe { std::fs::File::from_raw_handle(h.0) };
+        f.write_all(&bytes)?;
+        f.sync_all()?;
+    }
+    std::fs::rename(&tmp, dir.join(ps::STORE_FILE)).inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })
+}
+
+/// The credentials, or None for anything wrong: no file, not a plain file, an ACL that lets anybody but SYSTEM / Administrators read or
+/// change it, a changed or foreign blob, rules not met.
+pub fn read_net_start_in(dir: &std::path::Path) -> Option<NetStart> {
+    let f = dir.join(ps::STORE_FILE);
+    if !is_plain_file(&f) {
+        return None;
+    }
+    crate::shared::aclcheck::check_confidential(&trust::read_acl_view(&f).ok()?).ok()?;
+    let file = ps::parse_store(&std::fs::read(&f).ok().filter(|b| b.len() <= ps::MAX_STORE)?).ok()?;
+    let plain = crate::dpapi::unprotect_machine(&ps::blob_from_b64(&file.blob)?).ok()?;
+    ps::assemble(&file, &plain)
+}
+
+pub fn clear_prelogin_in(dir: &std::path::Path) {
+    let _ = std::fs::remove_file(dir.join(ps::STORE_FILE));
+    let _ = std::fs::remove_file(dir.join(format!("{}.new", ps::STORE_FILE)));
+}
+
+/// What the net process is started with. Only from the machine-wide data folder, and only if THAT folder passes the admin-only check too.
+pub fn read_net_start() -> Option<NetStart> {
+    let d = dir().ok()?;
+    if !dir_trusted(&d) {
+        return None;
+    }
+    read_net_start_in(&d)
+}
+
+pub fn write_prelogin(start: &NetStart) -> io::Result<()> {
+    let d = dir()?;
+    if !dir_trusted(&d) {
+        return Err(io::Error::other("the data directory is not trusted"));
+    }
+    write_prelogin_in(&d, start)
+}
+
+pub fn clear_prelogin() {
+    if let Ok(d) = dir() {
+        if dir_trusted(&d) {
+            clear_prelogin_in(&d);
+        }
+    }
+}
+
+/// Turn the separate «allow before login» switch on / off in the machine-wide config (the folder is admin-only; the service reads it when it starts).
+pub fn set_prelogin_flag(on: bool) -> io::Result<()> {
+    let d = dir()?;
+    if !dir_trusted(&d) {
+        return Err(io::Error::other("the data directory is not trusted"));
+    }
+    let mut cfg = read_config_trusted();
+    cfg.prelogin = on;
+    std::fs::write(config_path()?, serde_json::to_vec(&cfg).map_err(io::Error::other)?)
 }
 
 /// Installer only (elevated): create the data directory with its locked-down DACL and write the config.

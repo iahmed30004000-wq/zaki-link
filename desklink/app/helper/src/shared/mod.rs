@@ -15,6 +15,7 @@ pub mod input_event;
 pub mod netproto;
 #[cfg(windows)]
 pub mod paths;
+pub mod prelogin_store;
 pub mod proto;
 pub mod upgrade;
 #[cfg(windows)]
