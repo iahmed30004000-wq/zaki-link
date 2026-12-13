@@ -94,7 +94,7 @@ fn set_status(state: SERVICE_STATUS_CURRENT_STATE, accepted: u32, exit_code: u32
     }
 }
 
-fn wake() {
+pub(crate) fn wake() {
     let h = WAKE_EV.load(Ordering::SeqCst);
     if !h.is_null() {
         unsafe {

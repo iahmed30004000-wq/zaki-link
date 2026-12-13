@@ -51,7 +51,10 @@ pub fn session_ended() {
 }
 
 fn set_state(i: u8) {
-    NET_STATE.store(i, Ordering::SeqCst);
+    // the supervisor sleeps until something happens: a change here must wake it so the status file shows it
+    if NET_STATE.swap(i, Ordering::SeqCst) != i {
+        crate::service::wake();
+    }
 }
 
 pub fn state_name() -> &'static str {
