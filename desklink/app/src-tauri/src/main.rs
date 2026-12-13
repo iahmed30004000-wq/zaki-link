@@ -623,6 +623,18 @@ fn main() {
                     fileset::sweep_old(&dl.join("ZakiLink"), fileset::STALE_AFTER);
                 });
             }
+            // service mode: the running helper service replaces itself with the newer, release-signed one that ships with this app
+            // (no UAC prompt, only when it is safe: not armed, strictly newer, signature checked by the service itself)
+            if let Some(src) = bundled_helper(app.handle()) {
+                let _ = std::thread::Builder::new().name("zl-helper-upgrade".into()).spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_secs(25));
+                    match helper_client::offer_upgrade(Some(src)) {
+                        helper_client::UpgradeOutcome::Done => audit::log("helper_upgrade ok"),
+                        helper_client::UpgradeOutcome::Refused(c) => audit::log(&format!("helper_upgrade refused {c}")),
+                        _ => {}
+                    }
+                });
+            }
             let window = tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::App("index.html".into()))
                 .title("Zaki Link")
                 .inner_size(win_w, win_h)

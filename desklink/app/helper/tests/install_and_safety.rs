@@ -65,7 +65,8 @@ fn safety_statics() {
         }
         // files: only the installer and the machine-wide state module touch paths (state.rs: the
         // admin-only ProgramData config/status); the pipe clients open fixed pipe names
-        if name != "install.rs" && name != "state.rs" {
+        // (upgrade.rs: replacing the helper's own exe beside itself after the signature check, `swap_in`, tested in tests/upgrade.rs)
+        if name != "install.rs" && name != "state.rs" && name != "upgrade.rs" {
             for w in ["std::fs::write", "std::fs::remove", "std::fs::copy", "create_dir", "File::create"] {
                 assert!(!c.contains(w), "{name}: file write {w}");
             }
@@ -85,7 +86,8 @@ fn only_the_installer_may_write_the_machine_wide_config() {
     // the service reads it through read_config_trusted (ACL-checked) and writes only status.json
     for (name, text) in src_files() {
         let c = code(&text);
-        if name != "install.rs" && name != "state.rs" {
+        // (upgrade.rs: replacing the helper's own exe beside itself after the signature check, `swap_in`, tested in tests/upgrade.rs)
+        if name != "install.rs" && name != "state.rs" && name != "upgrade.rs" {
             assert!(!c.contains("write_config("), "{name} must not write the machine config");
         }
         if name == "service.rs" {

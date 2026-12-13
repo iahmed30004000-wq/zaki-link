@@ -14,6 +14,9 @@ serde_json = "1"
 xcap = "0.9"
 jpeg-encoder = "0.7"
 cpal = "0.15"
+# the helper's shared sources (self-upgrade: release signature check) are included by path and need these two
+minisign-verify = "0.2"
+base64 = "0.22"
 
 [target.'cfg(windows)'.dependencies]
 tauri-plugin-updater = "2"

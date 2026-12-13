@@ -183,6 +183,11 @@ jobs:
       - name: build the installer (helper + NSIS bundle, signed for the updater)
         working-directory: desklink/app
         run: npm run build
+      - name: the helper shipped in this release is signed (the service checks it before it upgrades itself)
+        shell: pwsh
+        run: |
+          $sig = Get-Item desklink/app/src-tauri/resources/zakilink-helper.exe.sig -ErrorAction SilentlyContinue
+          if (-not $sig -or $sig.Length -lt 100) { throw 'the helper has no signature: the installed service could not upgrade itself from this release' }
       - name: install, upgrade, uninstall
         shell: pwsh
         run: |

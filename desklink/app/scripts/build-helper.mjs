@@ -6,6 +6,7 @@ import { spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { signFile } from './sign-helper.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const manifest = join(root, 'helper', 'Cargo.toml');
@@ -24,4 +25,6 @@ if (size < 200 * 1024) { console.error(`${built} is only ${size} bytes: refusing
 const out = join(root, 'src-tauri', 'resources');
 mkdirSync(out, { recursive: true });
 copyFileSync(built, join(out, 'zakilink-helper.exe'));
+const { signed } = signFile(join(out, 'zakilink-helper.exe'), { cwd: root });
+console.log(signed ? 'signed the helper for the updater key (the service checks this before it upgrades itself)' : 'no signing key here: staged an empty signature (the service will not upgrade itself from this build)');
 console.log(`staged ${join(out, 'zakilink-helper.exe')} (${(size / 1024).toFixed(0)} KB)`);

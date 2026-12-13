@@ -76,6 +76,29 @@ pub fn status_path() -> io::Result<PathBuf> {
     Ok(dir()?.join("status.json"))
 }
 
+pub fn pkg_path() -> io::Result<PathBuf> {
+    Ok(dir()?.join("pkg.json"))
+}
+
+/// The signing time of the installed helper (0 = unknown). Trusted only under the same conditions as the config: a forged
+/// small number can only make an upgrade MORE likely to be accepted, and the upgrade is signature-checked anyway.
+pub fn read_pkg_ts() -> u64 {
+    let (Ok(d), Ok(f)) = (dir(), pkg_path()) else { return 0 };
+    if !dir_trusted(&d) || !is_plain_file(&f) || trust::check_path(&f).is_err() {
+        return 0;
+    }
+    std::fs::read(&f).map(|b| crate::shared::upgrade::parse_stored_ts(&b)).unwrap_or(0)
+}
+
+/// Installer / service only (the folder is admin-only): remember what was installed, so an older signed file is never put back.
+pub fn write_pkg_ts(ts: u64) -> io::Result<()> {
+    let d = dir()?;
+    if !dir_trusted(&d) {
+        return Err(io::Error::other("the data directory is not trusted"));
+    }
+    std::fs::write(pkg_path()?, crate::shared::upgrade::stored_ts_json(ts))
+}
+
 /// The unattended flag, trusted only when the directory and file are admin-writable only.
 /// Anything wrong (missing, unreadable, bad JSON, writable by non-admins) means ATTENDED.
 pub fn read_config_trusted() -> Config {
