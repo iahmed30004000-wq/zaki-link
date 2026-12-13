@@ -1164,6 +1164,7 @@ void main() {
         'fa': true,
         'aq': true,
         'rec': true,
+        'mv': 1,
       });
       expect(
         pc.received
@@ -1809,6 +1810,7 @@ void main() {
       'fa': true,
       'aq': false,
       'rec': true,
+      'mv': 1,
     });
   });
 

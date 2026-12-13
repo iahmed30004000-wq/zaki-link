@@ -106,6 +106,8 @@ class _ScreenViewState extends State<ScreenView> {
                     Text(t('waiting_screen'), style: const TextStyle(color: kMutedColor)),
                   ]),
                 ),
+              if (c.frame != null)
+                for (final o in c.others) _GhostPointer(peer: o, drawn: c.gestures.drawn(), size: c.settings.pointerSize, label: !c.noLabels),
               if (c.settings.showPointer && c.gestures.mode == TouchMode.trackpad && c.canControl && c.frame != null)
                 CustomPaint(painter: PointerPainter(c.gestures.drawn(), c.gestures.cursor.x, c.gestures.cursor.y, c.settings.pointerSize)),
             ]),
@@ -163,4 +165,55 @@ class PointerPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(PointerPainter old) => old.x != x || old.y != y || old.drawn != drawn || old.size != size;
+}
+
+/// Another viewer's pointer (more than one mouse): an arrow in its colour with its name, where it is on the shared screen.
+class _GhostPointer extends StatelessWidget {
+  _GhostPointer({required this.peer, required this.drawn, required this.size, required this.label}) : super(key: ValueKey('ghost-${peer.id}'));
+  final Peer peer;
+  final Rect drawn;
+  final double size;
+  final bool label;
+
+  @override
+  Widget build(BuildContext context) {
+    final at = Offset(drawn.left + peer.x * drawn.width, drawn.top + peer.y * drawn.height);
+    return Positioned(
+      left: at.dx,
+      top: at.dy,
+      child: IgnorePointer(
+        child: Stack(
+          clipBehavior: Clip.none,
+          children: [
+            CustomPaint(size: Size(16 * size, 24 * size), painter: _GhostPainter(peer.color, size)),
+            if (label && peer.name.isNotEmpty)
+              Positioned(
+                left: 12 * size,
+                top: 22 * size,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                  decoration: BoxDecoration(color: peer.color, borderRadius: BorderRadius.circular(4)),
+                  child: Text(peer.name, style: const TextStyle(fontSize: 11, color: Colors.white)),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _GhostPainter extends CustomPainter {
+  _GhostPainter(this.color, this.size);
+  final Color color;
+  final double size;
+  @override
+  void paint(Canvas canvas, Size s) {
+    final path = pointerPath(Offset.zero, size);
+    canvas.drawPath(path, Paint()..color = color);
+    canvas.drawPath(path, Paint()..color = const Color(0xFFFFFFFF)..style = PaintingStyle.stroke..strokeWidth = 1.2);
+  }
+
+  @override
+  bool shouldRepaint(_GhostPainter old) => old.color != color || old.size != size;
 }

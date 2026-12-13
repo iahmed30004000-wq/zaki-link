@@ -136,6 +136,16 @@ class _SessionPageState extends State<SessionPage> {
                 c.setTouchMode(direct ? TouchMode.trackpad : TouchMode.direct),
           ),
         ),
+      // more than one mouse (the host's switch is on): take the control / give it back / waiting for the host
+      if (c.takeMode case final mode?)
+        MenuEntry(
+          id: 'take',
+          icon: mode == 'release' ? Icons.back_hand : Icons.pan_tool_alt,
+          label: t(mode == 'release' ? 'mv_release' : mode == 'waiting' ? 'mv_waiting' : 'mv_take'),
+          detail: c.holderName == null ? null : t('mv_who', {'name': c.holderName!}),
+          active: mode == 'release',
+          onTap: act(mode == 'release' ? c.releaseControl : c.takeControl),
+        ),
       if (control)
         MenuEntry(
           id: 'keyboard',

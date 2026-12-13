@@ -38,8 +38,30 @@ class ChatMsg {
   final String who; // the name the PC gave (shared room: who of the people there wrote it); empty for mine
 }
 
+/// Another viewer on the same PC (more than one mouse): its name and colour from `roster`, its pointer from `cursors`.
+class Peer {
+  Peer(this.id, {this.name = '', this.color = const ui.Color(0xFF888888)});
+  final int id;
+  String name;
+  ui.Color color;
+  double x = 0, y = 0;
+  bool shown = false; // `cursors` listed it
+}
+
+/// The host's control state (`ctl_state`), only while its «more than one mouse» switch is on.
+class MvState {
+  const MvState({required this.holder, required this.mode, required this.control});
+  final int? holder;
+  final String mode; // 'ask' (anyone who may control takes it) | 'host' (the host hands it over)
+  final bool control; // this phone may hold the control
+}
+
 class Session {
   Session(this.id, this.info);
+  final Map<int, Peer> peers = {};
+  bool noLabels = false; // the host switched the names off
+  MvState? mv; // null = the host never sent one (switch off / an old host)
+  bool mvWaiting = false; // «take» was asked from a host that hands the control over itself; its answer is awaited
   final List<ChatMsg> chat = []; // this session's chat, bounded; gone when the session ends
   int chatUnread = 0;
   final int id;
@@ -253,6 +275,94 @@ class ViewerController extends ChangeNotifier {
     notifyListeners();
   }
 
+  // ---------------------------------------------------------------- more than one mouse (the host's switch is on)
+  static final _hex = RegExp(r'^#[0-9a-fA-F]{6}$');
+  Peer _peer(Session s, int id) => s.peers.putIfAbsent(id, () => Peer(id));
+  List<Peer> get others => [for (final p in sess?.peers.values ?? const <Peer>[]) if (p.shown && p.id != me.id) p];
+  bool get noLabels => sess?.noLabels ?? false;
+
+  void _onRoster(Map<String, dynamic> m) {
+    final s = sess;
+    if (s == null || m['from'] != s.id || m['list'] is! List) return;
+    s.noLabels = m['lbl'] == false;
+    for (final r in (m['list'] as List).take(16)) {
+      if (r is! Map || r['id'] is! num) continue;
+      final p = _peer(s, (r['id'] as num).toInt());
+      p.name = '${r['name'] ?? ''}'.length > 40 ? '${r['name']}'.substring(0, 40) : '${r['name'] ?? ''}';
+      final c = '${r['color'] ?? ''}';
+      if (_hex.hasMatch(c)) p.color = ui.Color(0xFF000000 | int.parse(c.substring(1), radix: 16));
+    }
+    notifyListeners();
+  }
+
+  void _onCursors(Map<String, dynamic> m) {
+    final s = sess;
+    if (s == null || m['from'] != s.id || m['list'] is! List) return;
+    s.noLabels = m['lbl'] == false;
+    for (final p in s.peers.values) {
+      p.shown = false;
+    }
+    for (final r in (m['list'] as List).take(16)) {
+      if (r is! Map || r['id'] is! num) continue;
+      final p = _peer(s, (r['id'] as num).toInt());
+      p.x = ((r['x'] as num?) ?? 0).toDouble().clamp(0.0, 1.0);
+      p.y = ((r['y'] as num?) ?? 0).toDouble().clamp(0.0, 1.0);
+      p.shown = true;
+    }
+    final ctl = m['ctl'];
+    if (s.mv != null && ctl is num && ctl.toInt() != s.mv!.holder) {
+      s.mv = MvState(holder: ctl.toInt(), mode: s.mv!.mode, control: s.mv!.control);
+    }
+    notifyListeners();
+  }
+
+  void _onCtlState(Map<String, dynamic> m) {
+    final s = sess;
+    if (s == null || m['from'] != s.id) return;
+    if (m['off'] == true) {
+      s.mv = null;
+      s.mvWaiting = false;
+    } else {
+      s.mv = MvState(
+        holder: m['holder'] is num ? (m['holder'] as num).toInt() : null,
+        mode: m['mode'] == 'host' ? 'host' : 'ask',
+        control: m['control'] != false,
+      );
+      s.mvWaiting = m['asked'] == true;
+    }
+    notifyListeners();
+  }
+
+  /// 'take' | 'release' | 'waiting', or null when there is nothing to offer (the host never sent a state, switched it off, or this phone is watch-only).
+  String? get takeMode {
+    final s = sess, v = s?.mv;
+    if (s == null || v == null || !v.control) return null;
+    if (v.holder == me.id) return 'release';
+    return s.mvWaiting ? 'waiting' : 'take';
+  }
+
+  /// Who holds the control now, for a short line in the menu.
+  String? get holderName {
+    final s = sess, h = s?.mv?.holder;
+    if (s == null || h == null || h == me.id) return null;
+    final n = s.peers[h]?.name ?? '';
+    return n.isEmpty ? fmtId(h) : n;
+  }
+
+  void takeControl() {
+    final s = sess;
+    if (s == null || takeMode != 'take') return;
+    _send({'t': 'ctrl', 'to': s.id, 'op': 'ctl_take'});
+    if (s.mv!.mode == 'host') s.mvWaiting = true;
+    notifyListeners();
+  }
+
+  void releaseControl() {
+    final s = sess;
+    if (s == null || takeMode != 'release') return;
+    _send({'t': 'ctrl', 'to': s.id, 'op': 'ctl_release'});
+  }
+
   bool get online => wsState == WsState.on;
   bool get connecting => pending != null;
   bool get canControl => sess?.info.control == true;
@@ -439,8 +549,12 @@ class ViewerController extends ChangeNotifier {
         if (s != null && m['from'] == s.id) files.onMessage(m);
       case 'chat':
         _onChat(m);
+      case 'roster':
+        _onRoster(m);
+      case 'cursors':
+        _onCursors(m);
       default:
-        break; // hello / roster / cursors / audio / ctrl: nothing to do
+        break; // hello / audio: nothing to do
     }
   }
 
@@ -661,7 +775,7 @@ class ViewerController extends ChangeNotifier {
       't': 'hello',
       'to': p.to,
       'name': t('device_name'),
-      'caps': {'fa': true, 'aq': settings.autoQuality, 'rec': true},
+      'caps': {'fa': true, 'aq': settings.autoQuality, 'rec': true, 'mv': 1},
     });
     final info = parseAccept(m);
     devices.touch(p.to.toString(), info.name);
@@ -1244,6 +1358,14 @@ class ViewerController extends ChangeNotifier {
       _opTimer?.cancel(); // it answered: it is a version that knows these
     }
     switch (m['op']) {
+      case 'ctl_state':
+        _onCtlState(m);
+      case 'ctl_denied':
+        if (s != null && from == s.id) {
+          s.mvWaiting = false;
+          _notice(Notice(t(m['reason'] == 'view_only' ? 'mv_denied_view_only' : 'mv_denied_off'), error: true));
+          notifyListeners();
+        }
       case 'return':
         if (s != null && from == s.id) _onReturnOffer(s, m);
       case 'rec':
