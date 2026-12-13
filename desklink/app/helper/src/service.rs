@@ -266,7 +266,7 @@ fn supervise(name: &str, exe: &std::path::Path, stop: HANDLE, wake_ev: HANDLE) {
             wall_left_ms = a.remaining_wall_s(state::now_unix()).filter(|_| d.is_some()).map(|s| s.saturating_mul(1000));
             drop(a);
             let net = crate::netproc::state_name();
-            if changed || net != last_net {
+            if netproto::status_publish_needed(changed, last_net, net) {
                 last_net = net;
                 publish_status();
             }

@@ -111,8 +111,8 @@ pub fn verify_trusted_file(exe: &Path, expected_name: &str) -> Result<PathBuf, S
     if !paths::same_path(&dir.to_string_lossy(), &want.to_string_lossy()) {
         return Err(format!("the helper must run from {} (it runs from {})", want_dir.display(), dir.display()));
     }
-    let name_ok = exe.file_name().map(|n| n.to_string_lossy().eq_ignore_ascii_case(expected_name)).unwrap_or(false);
-    if !name_ok {
+    let fname = exe.file_name().map(|n| n.to_string_lossy().into_owned());
+    if !super::aclcheck::trusted_name_ok(fname.as_deref(), expected_name) {
         return Err("unexpected file name".into());
     }
     check_path(&exe)?;

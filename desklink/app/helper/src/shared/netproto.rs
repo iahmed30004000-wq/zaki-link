@@ -245,6 +245,16 @@ pub fn should_run(unattended: bool, prelogin_switch: bool, have_credentials: boo
     unattended && prelogin_switch && have_credentials
 }
 
+/// Must the service write its status file now? The app reads the arming AND the net process's state from it, so both count.
+pub fn status_publish_needed(arming_changed: bool, last_net: &str, net: &str) -> bool {
+    arming_changed || last_net != net
+}
+
+/// Must a change of the net process's state wake the service's supervisor (which sleeps until something happens) so that it publishes?
+pub fn net_change_wakes(old: u8, new: u8) -> bool {
+    old != new
+}
+
 /// How long the service waits before it starts the net process again after it ended: 2 s doubling up to a minute.
 pub fn restart_delay_ms(failures: u32) -> u64 {
     2_000u64.saturating_mul(1u64 << failures.min(10)).min(60_000)
