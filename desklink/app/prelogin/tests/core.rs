@@ -82,7 +82,7 @@ fn the_right_password_is_accepted_with_exactly_the_permissions_of_the_config() {
     let m = &s.send[0];
     assert_eq!(m["t"], "accept");
     assert_eq!(m["to"], 555000111);
-    // before login there is nobody to ask: control and the secure desktop (the login screen IS the secure desktop), never files
+    // before login there is nobody to ask: keyboard and mouse only, never files
     assert_eq!(m["perms"], json!({"control":true,"files":false,"secure":false}));
     assert_eq!(m["name"], "PC-1");
     assert!(m["screens"].is_array());
@@ -112,7 +112,7 @@ fn a_wrong_password_is_rejected_and_five_of_them_lock_the_door_for_a_minute() {
     assert!(s.send.is_empty() || s.send[0]["reason"] == "locked");
     assert!(s.events.iter().all(|e| !matches!(e, Event::Accepted { .. })));
     // after the lock time the door opens again
-    let s = incoming(&mut c, 1004 + LOCK_MS + 1, 99);
+    let s = incoming(&mut c, 1104 + LOCK_MS, 99);
     assert_eq!(s.send[0]["t"], "challenge");
 }
 

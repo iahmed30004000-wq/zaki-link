@@ -47,7 +47,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             C:/dlt
-          key: app-tests-${{ runner.os }}-${{ hashFiles('desklink/app/src-tauri/Cargo.lock', 'desklink/app/helper/Cargo.lock') }}
+          key: app-tests-${{ runner.os }}-${{ hashFiles('desklink/app/src-tauri/Cargo.lock', 'desklink/app/helper/Cargo.lock', 'desklink/app/prelogin/Cargo.lock') }}
           restore-keys: app-tests-${{ runner.os }}-
 
       - name: helper cargo test
@@ -55,6 +55,14 @@ jobs:
         continue-on-error: true
         working-directory: desklink/app/helper
         run: cargo test -j 2
+
+      - name: pre-login core cargo test (pure state machine) + build for the relay test
+        id: prelogin
+        continue-on-error: true
+        working-directory: desklink/app/prelogin
+        run: |
+          cargo test -j 2
+          cargo build -j 2
 
       - name: app cargo test
         id: app
@@ -119,6 +127,7 @@ jobs:
             echo '| check | result |'
             echo '|---|---|'
             echo '| helper cargo test | ${{ steps.helper.outcome }} |'
+            echo '| pre-login core | ${{ steps.prelogin.outcome }} |'
             echo '| app cargo test | ${{ steps.app.outcome }} |'
             echo '| registry round trip | ${{ steps.registry.outcome }} |'
             echo '| H.264 encoder streams | ${{ steps.h264.outcome }} |'
@@ -126,7 +135,7 @@ jobs:
             echo '| e2e-app.mjs | ${{ steps.e2e.outcome }} |'
             echo '| run-edge.mjs | ${{ steps.edge.outcome }} |'
           } >> "$GITHUB_STEP_SUMMARY"
-          for r in ${{ steps.helper.outcome }} ${{ steps.app.outcome }} ${{ steps.registry.outcome }} ${{ steps.h264.outcome }} ${{ steps.server.outcome }} ${{ steps.e2e.outcome }} ${{ steps.edge.outcome }}; do
+          for r in ${{ steps.helper.outcome }} ${{ steps.prelogin.outcome }} ${{ steps.app.outcome }} ${{ steps.registry.outcome }} ${{ steps.h264.outcome }} ${{ steps.server.outcome }} ${{ steps.e2e.outcome }} ${{ steps.edge.outcome }}; do
             [ "$r" = success ] || { echo "a check did not pass (see the summary)"; exit 1; }
           done
 
