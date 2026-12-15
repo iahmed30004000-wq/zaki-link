@@ -138,6 +138,20 @@ const saved = JSON.parse(fs.readFileSync(path.join(dir, 'aliases.json'), 'utf8')
 assert.equal(saved['ahmad-pc'], 730000001); assert.equal(saved['bee-two'], 730000002);
 ok('names are kept in aliases.json beside keys.json');
 
-for (const x of [a2, b2, c, raw, imposter]) x.ws.close();
+// 13. names that are also property names of every object are ordinary names (no inherited «taken» / «found»)
+const d = client(730000004); await reg(d);
+for (const odd of ['constructor', 'tostring', 'valueof', 'hasownproperty', '__proto__x', 'prototype']) {
+  d.send({ t: 'lookup', alias: odd });
+  await d.until((x) => x.t === 'notfound');
+}
+d.send({ t: 'alias', alias: 'constructor' });
+m = await d.until((x) => x.t === 'alias');
+assert.equal(m.alias, 'constructor'); assert.equal(m.error, undefined, 'a name like «constructor» is free like any other');
+c.send({ t: 'alias', alias: 'Constructor' });
+m = await c.until((x) => x.t === 'alias');
+assert.equal(m.error, 'taken');
+ok('names that look like object properties are plain names');
+
+for (const x of [a2, b2, c, d, raw, imposter]) x.ws.close();
 server.close();
 console.log('accounts: all passed');

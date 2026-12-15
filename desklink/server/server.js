@@ -91,8 +91,15 @@ function saveKeys() {
 }
 
 // User names (aliases): name -> id, kept beside the keys. Only the device that owns the id (it proved the key) can claim one.
-let aliases = {};
-try { aliases = JSON.parse(fs.readFileSync(ALIASES_FILE, 'utf8')); } catch { /* first run */ }
+// A prototype-less object keyed by user-supplied names: «constructor» / «toString» must be ordinary names, not inherited properties.
+const aliases = Object.create(null);
+/** reverse map id -> name, so «what is this device's name?» is not a scan of every name */
+const aliasById = new Map();
+try {
+  for (const [a, id] of Object.entries(JSON.parse(fs.readFileSync(ALIASES_FILE, 'utf8')))) {
+    if (typeof id === 'number' && Number.isInteger(id) && !aliasById.has(id)) { aliases[a] = id; aliasById.set(id, a); }
+  }
+} catch { /* first run */ }
 let aliasTimer = null;
 function saveAliases() {
   clearTimeout(aliasTimer);
@@ -101,19 +108,16 @@ function saveAliases() {
 // 3..24 letters (Latin, digits, Arabic), dots, dashes, underscores; at least one non-digit so a name can never be mistaken for an id
 const ALIAS_RE = /^[a-z0-9\u0621-\u064A][a-z0-9\u0621-\u064A._-]{2,23}$/;
 function normalizeAlias(v) {
-  if (typeof v !== 'string') return null;
+  if (typeof v !== 'string' || v.length > 100) return null;
   const a = v.trim().toLowerCase();
   return ALIAS_RE.test(a) && !/^\d+$/.test(a) ? a : null;
 }
-function aliasOf(id) {
-  for (const [a, owner] of Object.entries(aliases)) if (owner === id) return a;
-  return null;
-}
+const aliasOf = (id) => aliasById.get(id) || null;
 /** claim / change / release the name of `id`; returns an error code or null */
 function setAlias(id, raw) {
   if (raw === '' || raw === null) {
     const had = aliasOf(id);
-    if (had) { delete aliases[had]; saveAliases(); }
+    if (had) { delete aliases[had]; aliasById.delete(id); saveAliases(); }
     return null;
   }
   const a = normalizeAlias(raw);
@@ -124,6 +128,7 @@ function setAlias(id, raw) {
   if (had === a) return null;
   if (had) delete aliases[had];
   aliases[a] = id;
+  aliasById.set(id, a);
   saveAliases();
   return null;
 }
