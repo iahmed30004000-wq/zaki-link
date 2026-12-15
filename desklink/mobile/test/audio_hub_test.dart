@@ -243,4 +243,44 @@ void main() {
     expect(dev.played, isEmpty);
     expect(hub.stateOf(5), VoiceState.on);
   });
+
+  test('the app leaves the screen: a live call ends (the microphone closes), a ring is declined; the phone\'s sound goes on', () async {
+    await make();
+    await hub.setShare(true);
+    await hub.onSoundAsk({'t': 'ctrl', 'from': 5, 'op': 'audio', 'on': true});
+    await hub.toggleCall(5);
+    hub.onVoice({'t': 'voice', 'from': 5, 'op': 'ok'});
+    await Future<void>.delayed(Duration.zero);
+    expect(dev.mic, isTrue);
+    hub.onBackground();
+    await Future<void>.delayed(Duration.zero);
+    expect(hub.livePeer, isNull);
+    expect(dev.mic, isFalse);
+    expect(sent.last, {'t': 'voice', 'to': 5, 'op': 'end'});
+    expect(dev.capture, isTrue, reason: 'the phone\'s own sound is not the microphone');
+    hub.onVoice({'t': 'voice', 'from': 5, 'op': 'req'});
+    hub.onBackground();
+    expect(sent.last, {'t': 'voice', 'to': 5, 'op': 'no'});
+    expect(dev.mic, isFalse);
+  });
+
+  test('a phone that cannot capture its own sound (before Android 10) cannot switch the sharing on', () async {
+    await make();
+    dev.canCapture = false;
+    expect(await hub.setShare(false), isTrue);
+    expect(await hub.setShare(true), isFalse);
+    expect(hub.shareSound, isFalse);
+    expect(said.last, 'sound_unsupported');
+  });
+
+  test('the capture ends by itself: the viewers are told, the switch goes off, nobody is left «sharing»', () async {
+    await make();
+    await hub.setShare(true);
+    await hub.onSoundAsk({'t': 'ctrl', 'from': 5, 'op': 'audio', 'on': true});
+    dev.onCaptureFail!();
+    expect(sent.last, {'t': 'audio', 'to': 5, 'state': 'err'});
+    expect(hub.sharingCount, 0);
+    expect(hub.shareSound, isFalse);
+    expect(dev.capture, isFalse);
+  });
 }

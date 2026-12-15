@@ -1257,6 +1257,7 @@ class ViewerController extends ChangeNotifier {
   void setBackground(bool bg) {
     if (inBackground == bg) return;
     inBackground = bg;
+    if (bg) audio?.onBackground(); // the microphone is only open while the app is in front
     final s = sess;
     if (bg) {
       if (s != null) {

@@ -15,9 +15,11 @@ import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
+import android.os.Process
 import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Sound for lib/core/audio/: the voice call (microphone <-> Opus <-> speaker) and the device sound (what this phone plays, for the person
@@ -28,7 +30,7 @@ import io.flutter.plugin.common.MethodChannel
 class AudioBridge(private val activity: Activity) : EventChannel.StreamHandler {
     private var sink: EventChannel.EventSink? = null
     private val main = Handler(Looper.getMainLooper())
-    private val thread = HandlerThread("zl-audio").also { it.start() }
+    private val thread = HandlerThread("zl-audio", Process.THREAD_PRIORITY_URGENT_AUDIO).also { it.start() }
     private val h = Handler(thread.looper)
     private var permission: MethodChannel.Result? = null
 
@@ -59,15 +61,37 @@ class AudioBridge(private val activity: Activity) : EventChannel.StreamHandler {
         sink = null
     }
 
-    private fun emit(m: Map<String, Any>) {
-        main.post { sink?.success(m) }
+    // late sound is worse than none: if the main thread falls behind, packets are dropped here, never queued up
+    private val outPending = AtomicInteger(0)
+    private val inPending = AtomicInteger(0)
+
+    private fun emit(m: Map<String, Any>, droppable: Boolean = true) {
+        if (droppable && outPending.get() > MAX_PENDING) return
+        outPending.incrementAndGet()
+        main.post {
+            outPending.decrementAndGet()
+            sink?.success(m)
+        }
+    }
+
+    /** the slow starts (codecs, AudioRecord, AudioTrack) run on the audio thread, never on the screen's; the answer goes back on the main one */
+    private fun later(result: MethodChannel.Result, f: () -> Boolean) {
+        h.post {
+            val r = try {
+                f()
+            } catch (_: Throwable) {
+                false
+            }
+            main.post { result.success(r) }
+        }
     }
 
     fun handle(call: MethodCall, result: MethodChannel.Result) {
         when (call.method) {
-            "supported" -> result.success(OpusCodec.available)
+            "supported" -> later(result) { OpusCodec.available }
+            "captureSupported" -> later(result) { Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && OpusCodec.available }
             "permission" -> permission(result)
-            "micStart" -> result.success(startMic())
+            "micStart" -> later(result) { startMic() }
             "micStop" -> {
                 stopMic()
                 result.success(true)
@@ -76,12 +100,12 @@ class AudioBridge(private val activity: Activity) : EventChannel.StreamHandler {
                 muted = call.argument<Boolean>("on") ?: false
                 result.success(true)
             }
-            "voiceStart" -> result.success(startVoice())
+            "voiceStart" -> later(result) { startVoice() }
             "voiceStop" -> {
                 stopVoice()
                 result.success(true)
             }
-            "soundStart" -> result.success(startSound())
+            "soundStart" -> later(result) { startSound() }
             "soundStop" -> {
                 stopSound()
                 result.success(true)
@@ -89,10 +113,16 @@ class AudioBridge(private val activity: Activity) : EventChannel.StreamHandler {
             "play" -> {
                 val b = call.argument<ByteArray>("b")
                 val sound = call.argument<Boolean>("sound") ?: false
-                if (b != null && b.size in 1..1500) h.post { play(sound, b) }
+                if (b != null && b.size in 1..1500 && inPending.get() <= MAX_PENDING) {
+                    inPending.incrementAndGet()
+                    h.post {
+                        inPending.decrementAndGet()
+                        play(sound, b)
+                    }
+                }
                 result.success(true)
             }
-            "captureStart" -> result.success(startCapture())
+            "captureStart" -> later(result) { startCapture() }
             "captureStop" -> {
                 stopCapture()
                 result.success(true)
@@ -141,19 +171,20 @@ class AudioBridge(private val activity: Activity) : EventChannel.StreamHandler {
             micOn = true
             r.startRecording()
             Thread({
+                Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
                 val pcm = ByteArray(OpusCodec.FRAME * 2)
-                while (micOn) {
+                while (micOn && mic === r) {
                     var n = 0
-                    while (n < pcm.size && micOn) {
+                    while (n < pcm.size && micOn && mic === r) {
                         val k = r.read(pcm, n, pcm.size - n)
                         if (k <= 0) break
                         n += k
                     }
                     if (n < pcm.size) {
-                        if (micOn) {
+                        if (micOn && mic === r) {
                             // the microphone was taken away (a phone call, another app): the app is told and the call ends
                             micOn = false
-                            emit(mapOf("e" to "micfail"))
+                            emit(mapOf("e" to "micfail"), droppable = false)
                         }
                         break
                     }
@@ -203,7 +234,11 @@ class AudioBridge(private val activity: Activity) : EventChannel.StreamHandler {
             .setAudioFormat(AudioFormat.Builder().setSampleRate(OpusCodec.RATE).setChannelMask(mask).setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
             .setBufferSizeInBytes(maxOf(min, OpusCodec.FRAME * 2 * (if (stereo) 2 else 1) * 6))
             .setTransferMode(AudioTrack.MODE_STREAM)
-            .also { if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) it.setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY) }
+            .also {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    it.setPerformanceMode(if (voice) AudioTrack.PERFORMANCE_MODE_LOW_LATENCY else AudioTrack.PERFORMANCE_MODE_POWER_SAVING)
+                }
+            }
             .build()
         t.play()
         return t
@@ -280,6 +315,7 @@ class AudioBridge(private val activity: Activity) : EventChannel.StreamHandler {
                 .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
                 .addMatchingUsage(AudioAttributes.USAGE_GAME)
                 .addMatchingUsage(AudioAttributes.USAGE_UNKNOWN)
+                .excludeUid(Process.myUid()) // not this app's own playback: the sound we listen to must not be sent on to a third device
                 .build()
             val fmt = AudioFormat.Builder().setSampleRate(OpusCodec.RATE).setChannelMask(AudioFormat.CHANNEL_IN_STEREO).setEncoding(AudioFormat.ENCODING_PCM_16BIT).build()
             val r = AudioRecord.Builder().setAudioFormat(fmt).setAudioPlaybackCaptureConfig(cfg).setBufferSizeInBytes(OpusCodec.FRAME * 4 * 6).build()
@@ -293,15 +329,23 @@ class AudioBridge(private val activity: Activity) : EventChannel.StreamHandler {
             capOn = true
             r.startRecording()
             Thread({
+                Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
                 val pcm = ByteArray(OpusCodec.FRAME * 4)
-                while (capOn) {
+                while (capOn && cap === r) {
                     var n = 0
-                    while (n < pcm.size && capOn) {
+                    while (n < pcm.size && capOn && cap === r) {
                         val k = r.read(pcm, n, pcm.size - n)
                         if (k <= 0) break
                         n += k
                     }
-                    if (n < pcm.size) break
+                    if (n < pcm.size) {
+                        // the capture ended by itself (the screen sharing was stopped): the app is told, so nobody is left «sharing» in silence
+                        if (capOn && cap === r) {
+                            capOn = false
+                            emit(mapOf("e" to "capfail"), droppable = false)
+                        }
+                        break
+                    }
                     try {
                         enc.encode(pcm) { p2 -> emit(mapOf("e" to "dev", "b" to p2)) }
                     } catch (_: Exception) {
@@ -339,5 +383,6 @@ class AudioBridge(private val activity: Activity) : EventChannel.StreamHandler {
 
     companion object {
         private const val REQUEST_CODE = 4109
+        private const val MAX_PENDING = 8
     }
 }

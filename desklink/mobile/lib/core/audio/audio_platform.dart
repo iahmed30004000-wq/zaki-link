@@ -12,8 +12,14 @@ abstract class AudioDevice {
   /// the microphone was taken away (a phone call, another app)
   void Function()? onMicFail;
 
+  /// the capture of this phone's own sound ended by itself (the screen sharing it rides on stopped)
+  void Function()? onCaptureFail;
+
   /// can this phone encode and decode Opus?
   Future<bool> supported();
+
+  /// can it also give its OWN sound (Android 10 and later)?
+  Future<bool> captureSupported();
 
   /// the microphone permission: asks Android only when it is not granted yet
   Future<bool> permission();
@@ -42,6 +48,8 @@ class ChannelAudioDevice implements AudioDevice {
   void Function(Uint8List opus)? onDevice;
   @override
   void Function()? onMicFail;
+  @override
+  void Function()? onCaptureFail;
 
   Future<bool> _bool(String name, [Map<String, dynamic>? args]) async {
     try {
@@ -63,6 +71,8 @@ class ChannelAudioDevice implements AudioDevice {
           if (b is Uint8List) onDevice?.call(b);
         case 'micfail':
           onMicFail?.call();
+        case 'capfail':
+          onCaptureFail?.call();
       }
     }, onError: (_) {});
   }
@@ -75,6 +85,8 @@ class ChannelAudioDevice implements AudioDevice {
 
   @override
   Future<bool> supported() => _bool('supported');
+  @override
+  Future<bool> captureSupported() => _bool('captureSupported');
   @override
   Future<bool> permission() => _bool('permission');
   @override

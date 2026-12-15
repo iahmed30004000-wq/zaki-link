@@ -58,6 +58,7 @@ class AudioHub extends ChangeNotifier {
     device.onMic = _onMic;
     device.onDevice = _onDevice;
     device.onMicFail = _onMicFail;
+    device.onCaptureFail = _onCaptureFail;
     device.listen();
     try {
       _ok = await device.supported();
@@ -195,6 +196,21 @@ class AudioHub extends ChangeNotifier {
     if (any) _say('voice_err_other', error: true);
   }
 
+  /// The app left the screen: a call is over (the microphone is only ever open while the app is in front), what was ringing is declined.
+  /// The sound of this phone and the sound we listen to are not the microphone and go on.
+  void onBackground() {
+    var any = false;
+    for (final c in _calls.values) {
+      if (c.state == VoiceState.ringing) {
+        c.reject();
+      } else if (c.state != VoiceState.off) {
+        c.stop();
+        any = true;
+      }
+    }
+    if (any) _say('voice_bg_ended');
+  }
+
   // ---------------------------------------------------------------- the sound of the other device (we listen)
   bool listening(int peer) => _listening.contains(peer);
 
@@ -233,7 +249,7 @@ class AudioHub extends ChangeNotifier {
   /// The person's switch. Switching on asks Android for the microphone/recording permission right then, never later in secret.
   Future<bool> setShare(bool on) async {
     if (on) {
-      if (!_ok) {
+      if (!_ok || !await device.captureSupported()) {
         _say('sound_unsupported', error: true);
         return false;
       }
@@ -274,6 +290,19 @@ class AudioHub extends ChangeNotifier {
     }
     _sharing.add(from);
     _watch();
+    _changed();
+  }
+
+  /// The capture ended by itself: nobody is left «sharing» in silence; the viewers are told and the switch goes back off.
+  void _onCaptureFail() {
+    if (_sharing.isEmpty) return;
+    for (final p in _sharing) {
+      _send({'t': 'audio', 'to': p, 'state': 'err'});
+    }
+    _sharing.clear();
+    shareSound = false;
+    unawaited(device.captureStop());
+    _say('sound_unavailable', error: true);
     _changed();
   }
 

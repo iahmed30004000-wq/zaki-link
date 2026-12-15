@@ -8,6 +8,7 @@ class FakeAudioDevice implements AudioDevice {
   bool permissionAnswer = true; // what the person says to Android's microphone question
   bool micOpens = true;
   bool captureOpens = true;
+  bool canCapture = true; // Android 10 or later
   int permissionAsks = 0;
   bool mic = false, voice = false, sound = false, capture = false, muteOn = false;
   bool listening = false;
@@ -20,6 +21,8 @@ class FakeAudioDevice implements AudioDevice {
   void Function(Uint8List opus)? onDevice;
   @override
   void Function()? onMicFail;
+  @override
+  void Function()? onCaptureFail;
 
   @override
   void listen() => listening = true;
@@ -27,6 +30,8 @@ class FakeAudioDevice implements AudioDevice {
   void dispose() => calls.add('dispose');
   @override
   Future<bool> supported() async => canDo;
+  @override
+  Future<bool> captureSupported() async => canCapture;
   @override
   Future<bool> permission() async {
     permissionAsks++;
