@@ -1258,14 +1258,6 @@ void main() {
     expect(normalizeServer('wss://host/path?x=1'), isNull);
     expect(normalizeServer(''), isNull);
   });
-}
-
-class _MemClip implements ClipboardIO {
-  String? text;
-  @override
-  Future<String?> readText() async => text;
-  @override
-  Future<void> writeText(String t) async => text = t;
 
   test('sound while the phone looks at a PC: the ask goes out, kind 3 plays only after it, voice rings and needs our yes, the end closes everything', () async {
     final dev = FakeAudioDevice();
@@ -1322,4 +1314,12 @@ class _MemClip implements ClipboardIO {
     v.endSession();
     await until(() => !dev.mic, what: 'the microphone closing with the session');
   }, skip: skip);
+}
+
+class _MemClip implements ClipboardIO {
+  String? text;
+  @override
+  Future<String?> readText() async => text;
+  @override
+  Future<void> writeText(String t) async => text = t;
 }
