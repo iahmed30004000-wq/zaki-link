@@ -67,6 +67,7 @@ class HostSession {
   int lastAck;
   int sent = 0; // pictures sent
   int lastSentAt = 0;
+  bool hello = false;
   bool get control => grant == HostGrant.control;
 }
 
@@ -99,7 +100,10 @@ class HostCore {
 
   static const int handshakeMs = 120000;
   static const int viewerGoneMs = 45000;
-  static const int maxFails = 5;
+  static const int helloMs = 30000; // an accepted viewer that never says hello is not really there
+  static const int maxFails = 5; // wrong passwords from ONE device before that device is shut out for a minute
+  static const int maxFailsAll = 25; // from everybody together before the phone stops answering for a minute
+  static const int maxPending = 8; // handshakes open at once
   static const int lockMs = 60000;
   static const int maxViewers = 1; // one person at a time on a phone
   static const Map<String, Object?> caps = {'v': 2, 'h264': false, 'rtc': false, 'fa': true, 'aq': false, 'rec': false, 'rc': true};
@@ -117,6 +121,8 @@ class HostCore {
   final Map<int, HostSession> _sessions = {};
   int? _asking;
   int _fails = 0;
+  final Map<int, int> _failsBy = {};
+  final Map<int, int> _lockBy = {};
   int _lockUntil = 0;
   Uint8List? _last;
   bool _wantFrame = false;
@@ -134,6 +140,14 @@ class HostCore {
   /// is this peer a viewer of ours (so a message from it is for us, not for the phone's own viewer)?
   bool owns(int peer) => _pending.containsKey(peer) || _sessions.containsKey(peer);
 
+  bool _lockedBy(int from) {
+    final u = _lockBy[from];
+    if (u == null) return false;
+    if (_now() < u) return true;
+    _lockBy.remove(from);
+    return false;
+  }
+
   void _changed() => onChanged?.call();
 
   String _hex(Uint8List b) => b.map((x) => x.toRadixString(16).padLeft(2, '0')).join();
@@ -142,7 +156,8 @@ class HostCore {
   /// A viewer wants in (the relay says `incoming`).
   void onIncoming(int from) {
     if (!enabled) return _reject(from, 'denied');
-    if (locked) return _reject(from, 'locked');
+    if (locked || _lockedBy(from)) return _reject(from, 'locked');
+    if (!_pending.containsKey(from) && _pending.length >= maxPending) return _reject(from, 'busy'); // a flood of knocks cannot fill the table
     if (_sessions.containsKey(from)) _endSession(from, 'replaced', notify: false); // the same device asks again: the old picture is dead
     if (_sessions.length >= maxViewers || isViewerPeer(from)) return _reject(from, 'busy'); // one at a time; not the device this phone is itself looking at (the relay keeps one session per pair of devices)
     final nonce = _hex(_rand(16));
@@ -170,17 +185,24 @@ class HostCore {
     final p = _pending[from];
     if (p == null || p.authed || macObj is! String) return;
     if (!enabled) return _reject(from, 'denied');
-    if (locked) return _reject(from, 'locked');
+    if (locked || _lockedBy(from)) return _reject(from, 'locked');
     final expect = hmacHex(normPw(password), p.nonce);
     if (password.isEmpty || !_sameMac(expect, macObj)) {
-      if (++_fails >= maxFails) {
+      if (_failsBy.length > 200) _failsBy.clear();
+      final n = (_failsBy[from] ?? 0) + 1;
+      _failsBy[from] = n;
+      if (n >= maxFails) {
+        _lockBy[from] = _now() + lockMs; // only the one who kept guessing is shut out
+        _failsBy.remove(from);
+      }
+      if (++_fails >= maxFailsAll) {
         _lockUntil = _now() + lockMs;
         _fails = 0;
       }
       return _reject(from, 'bad_password');
     }
-    _fails = 0;
-    if (_asking != null) return _reject(from, 'busy'); // one question at a time
+    _failsBy.remove(from);
+    if (_asking != null || _sessions.isNotEmpty) return _reject(from, 'busy'); // one question at a time, one person inside at a time
     p.authed = true;
     _asking = from;
     _changed();
@@ -200,6 +222,8 @@ class HostCore {
 
   void _accept(int from, HostGrant grant) {
     _pending.remove(from);
+    if (_sessions.isNotEmpty) return _reject(from, 'busy');
+    _last = null;
     final s = HostSession(from, grant, _now);
     _sessions[from] = s;
     final sz = platform.screenSize;
@@ -249,6 +273,7 @@ class HostCore {
         final s = _sessions[from];
         if (s == null) return;
         final c = m['caps'];
+        s.hello = true;
         s.fa = c is Map && c['fa'] == true;
         final n = m['name'];
         if (n is String) s.name = n.length > 60 ? n.substring(0, 60) : n;
@@ -261,7 +286,7 @@ class HostCore {
       case 'clip':
         final s = _sessions[from];
         final t = m['text'];
-        if (s == null || !s.control || t is! String || t.length > 200000) return;
+        if (s == null || !s.control || t is! String || t.length > 20000) return;
         s.input.setClip(t);
         platform.input([
           {'op': 'clip', 's': t},
@@ -386,6 +411,7 @@ class HostCore {
     final s = _sessions.remove(id);
     if (s == null) return;
     s.input.release();
+    if (s.control) platform.input([{'op': 'clipClear'}]); // what the other side put on the clipboard does not stay behind
     if (notify) send({'t': 'bye', 'to': id, 'reason': reason});
     if (_sessions.isEmpty) {
       platform.stopFrames();
@@ -431,6 +457,10 @@ class HostCore {
       if (t - e.value.at > handshakeMs && _asking != e.key) _reject(e.key, 'timeout');
     }
     for (final s in _sessions.values.toList()) {
+      if (!s.hello && t - s.started > helloMs && !s.peerDown) {
+        _endSession(s.id, 'timeout', notify: true);
+        continue;
+      }
       if (s.fa && s.sent > 0 && t - s.lastAck > viewerGoneMs && !s.peerDown) _endSession(s.id, 'timeout', notify: true);
     }
   }

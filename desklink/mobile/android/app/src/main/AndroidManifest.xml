@@ -48,7 +48,7 @@
             android:exported="false"
             android:foregroundServiceType="mediaProjection"/>
         <!-- Touches and typing for a viewer the phone's owner allowed WITH control. Off until the person turns it on in Android's
-             accessibility settings; it listens to nothing (res/xml/accessibility_service.xml). -->
+             accessibility settings; it reads only the field being typed into (res/xml/accessibility_service.xml). -->
         <service
             android:name=".ZakiAccessibilityService"
             android:exported="true"

@@ -19,6 +19,8 @@ class HostPage extends StatefulWidget {
 }
 
 class _HostPageState extends State<HostPage> with WidgetsBindingObserver {
+  bool _show = false;
+
   ViewerController get c => widget.controller;
   HostController get h => c.host!;
 
@@ -116,9 +118,17 @@ class _HostPageState extends State<HostPage> with WidgetsBindingObserver {
                   ),
                   _Line(
                     label: t('host_pw'),
-                    value: h.password,
+                    // hidden while somebody is looking: what is on this screen is on theirs too
+                    value: _show && !h.inSession ? h.password : '••••••••••••',
                     k: 'host-pw',
-                    trailing: IconButton(
+                    trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+                      IconButton(
+                        key: const ValueKey('host-show-pw'),
+                        tooltip: t(_show ? 'hide_password' : 'show_password'),
+                        icon: Icon(_show ? Icons.visibility_off : Icons.visibility),
+                        onPressed: h.inSession ? null : () => setState(() => _show = !_show),
+                      ),
+                      IconButton(
                       key: const ValueKey('host-new-pw'),
                       tooltip: t('host_new_pw'),
                       icon: const Icon(Icons.refresh),
@@ -127,13 +137,16 @@ class _HostPageState extends State<HostPage> with WidgetsBindingObserver {
                         if (mounted) _say('host_new_pw_done');
                       },
                     ),
+                    ]),
                   ),
                   const SizedBox(height: 8),
                   OutlinedButton.icon(
                     key: const ValueKey('host-copy'),
                     icon: const Icon(Icons.copy),
                     label: Text(t('host_copy')),
-                    onPressed: () async {
+                    onPressed: h.inSession
+                        ? null
+                        : () async {
                       await Clipboard.setData(ClipboardData(text: copyText(h.alias, h.password)));
                       if (mounted) _say('host_copied');
                     },
@@ -247,12 +260,15 @@ class HostAskLayer extends StatelessWidget {
                           children: [
                             Text(t('host_ask_title'), style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
                             const SizedBox(height: 8),
+                            Text(t('host_ask_who', {'id': fmtId(q.viewer)}), key: const ValueKey('host-ask-who'), style: const TextStyle(fontWeight: FontWeight.w600)),
+                            const SizedBox(height: 4),
                             Text(t('host_ask_body')),
                             const SizedBox(height: 16),
                             FilledButton(key: const ValueKey('host-ask-view'), onPressed: () => h.answer(HostGrant.view), child: Text(t('host_ask_view'))),
                             if (q.canControl) ...[
                               const SizedBox(height: 8),
                               FilledButton(key: const ValueKey('host-ask-control'), onPressed: () => h.answer(HostGrant.control), child: Text(t('host_ask_control'))),
+                              Padding(padding: const EdgeInsets.only(top: 4), child: Text(t('host_ask_warn'), style: const TextStyle(fontSize: 12, color: kMutedColor))),
                             ],
                             const SizedBox(height: 8),
                             OutlinedButton(key: const ValueKey('host-ask-deny'), onPressed: () => h.answer(HostGrant.deny), child: Text(t('host_ask_deny'))),

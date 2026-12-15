@@ -121,19 +121,72 @@ void main() {
     expect(HostCore(send: (_) {}, sendBinary: (_) {}, platform: FakePlatform(), consent: (_) async => HostGrant.deny).enabled, false);
   });
 
-  test('a wrong password is refused; five wrong ones lock for a minute, then it opens again', () async {
+  test('a wrong password is refused; five wrong ones from ONE device shut that device out for a minute, the others can still come', () async {
     final r = Rig();
     for (var i = 0; i < 5; i++) {
       r.core.onIncoming(7);
       r.core.onText({'t': 'auth', 'from': 7, 'mac': 'bad'});
       expect(r.last('reject')['reason'], 'bad_password');
     }
+    r.core.onIncoming(7);
+    expect(r.last('reject')['reason'], 'locked');
+    await r.join(8); // a stranger guessing cannot lock the real person out
+    expect(r.last('accept')['to'], 8);
+    r.core.endSession(8);
+    r.now += 61000;
+    await r.join(7);
+    expect(r.last('accept')['to'], 7);
+  });
+
+  test('guesses from many devices together stop the phone answering for a minute', () async {
+    final r = Rig();
+    for (var i = 0; i < 25; i++) {
+      r.core.onIncoming(100 + i);
+      r.core.onText({'t': 'auth', 'from': 100 + i, 'mac': 'bad'});
+    }
     r.core.onIncoming(8);
     expect(r.last('reject')['reason'], 'locked');
-    expect(r.core.locked, true);
     r.now += 61000;
-    await r.join(9);
-    expect(r.last('accept')['to'], 9);
+    await r.join(8);
+    expect(r.last('accept')['to'], 8);
+  });
+
+  test('a flood of knocks cannot fill the table: at most 8 handshakes open', () {
+    final r = Rig();
+    for (var i = 0; i < 20; i++) {
+      r.core.onIncoming(200 + i);
+    }
+    expect(r.sent.where((m) => m['t'] == 'challenge').length, 8);
+    expect(r.last('reject')['reason'], 'busy');
+  });
+
+  test('two strangers who both know the password: the second is refused while the first is inside', () async {
+    final r = Rig()..gate = Completer<HostGrant>();
+    r.core.onIncoming(7);
+    r.core.onIncoming(8);
+    final n7 = r.sent.firstWhere((m) => m['t'] == 'challenge' && m['to'] == 7)['nonce'] as String;
+    final n8 = r.sent.firstWhere((m) => m['t'] == 'challenge' && m['to'] == 8)['nonce'] as String;
+    r.core.onText({'t': 'auth', 'from': 7, 'mac': hmacHex('ABCD2345', n7)});
+    r.core.onText({'t': 'auth', 'from': 8, 'mac': hmacHex('ABCD2345', n8)});
+    expect(r.last('reject')['to'], 8, reason: 'only one question at a time');
+    r.gate!.complete(HostGrant.control);
+    await r.settle();
+    expect(r.core.sessions.map((s) => s.id), [7]);
+  });
+
+  test('an accepted viewer that never says hello is let go after 30 s', () async {
+    final r = Rig();
+    await r.join(7);
+    r.now += 31000;
+    r.core.tick();
+    expect(r.core.hasSession, false);
+  });
+
+  test('ending a session with control clears the clipboard the other side filled', () async {
+    final r = Rig();
+    await r.join(7);
+    r.core.endSession(7);
+    expect(r.platform.cmds.any((c) => c['op'] == 'clipClear'), true);
   });
 
   test('a second viewer is told «busy»; one question at a time', () async {

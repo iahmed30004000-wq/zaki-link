@@ -120,8 +120,8 @@ void main() {
     await other.close();
   });
 
-  test('the password is 8 letters or digits that cannot be mixed up, and the switch starts OFF', () {
-    expect(host.password, matches(RegExp('^[$kHostPasswordChars]{8}\$')));
+  test('the password is 12 letters or digits that cannot be mixed up, and the switch starts OFF', () {
+    expect(host.password, matches(RegExp('^[$kHostPasswordChars]{12}\$')));
     expect(host.on, isFalse);
     expect(device.captureRequests, 0, reason: 'Android is not asked anything until the switch is turned on');
   }, skip: skip);

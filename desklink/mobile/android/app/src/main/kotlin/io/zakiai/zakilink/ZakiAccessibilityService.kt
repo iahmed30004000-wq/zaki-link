@@ -14,8 +14,9 @@ import android.view.accessibility.AccessibilityNodeInfo
 
 /**
  * Touches and typing for the phone as a HOST (lib/core/host/host_input.dart decides what a mouse or a key means; this only does it).
- * It listens to nothing and does nothing by itself: the app calls [run] only for a viewer the phone's owner allowed WITH control.
- * A password field is never typed into from outside.
+ * It does nothing by itself: the app calls [run] only for a viewer the phone's owner allowed WITH control. It reads only the field that has
+ * the keyboard focus (to type into it), never the rest of the screen. A password field is never typed into from outside (best effort: a field
+ * that does not say it is a password can still be tapped on the on-screen keyboard, which is why «control» is asked about on its own).
  */
 class ZakiAccessibilityService : AccessibilityService() {
     override fun onServiceConnected() {
@@ -69,8 +70,9 @@ class ZakiAccessibilityService : AccessibilityService() {
             }
             "text" -> (c["s"] as? String)?.let { insert(it.take(200)) }
             "key" -> key(c["k"] as? String ?: "")
-            "paste" -> focused()?.takeIf { !it.isPassword }?.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+            "paste" -> focused()?.takeIf { !it.isPassword && it.isEditable }?.performAction(AccessibilityNodeInfo.ACTION_PASTE)
             "clip" -> (c["s"] as? String)?.let { setClip(it) }
+            "clipClear" -> clearClip()
         }
     }
 
@@ -150,9 +152,14 @@ class ZakiAccessibilityService : AccessibilityService() {
         }
     }
 
+    private fun clearClip() {
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) cm.clearPrimaryClip() else cm.setPrimaryClip(ClipData.newPlainText("", ""))
+    }
+
     private fun setClip(s: String) {
         val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        val clip = ClipData.newPlainText("zaki", s.take(200000))
+        val clip = ClipData.newPlainText("zaki", s.take(20000))
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             clip.description.extras = PersistableBundle().apply { putBoolean("android.content.extra.IS_SENSITIVE", true) }
         }

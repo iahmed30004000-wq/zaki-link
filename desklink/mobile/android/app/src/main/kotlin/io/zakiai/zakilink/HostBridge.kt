@@ -85,8 +85,10 @@ class HostBridge(private val activity: Activity) : EventChannel.StreamHandler {
             "input" -> {
                 @Suppress("UNCHECKED_CAST")
                 val cmds = call.argument<List<Map<String, Any?>>>("cmds") ?: emptyList()
-                ZakiAccessibilityService.instance?.run(cmds)
-                result.success(ZakiAccessibilityService.instance != null)
+                // touches only while the screen is shared (a session is live): the app's own gate is repeated here
+                val ok = HostCapture.active && ZakiAccessibilityService.instance != null
+                if (ok) ZakiAccessibilityService.instance?.run(cmds)
+                result.success(ok)
             }
             else -> result.notImplemented()
         }

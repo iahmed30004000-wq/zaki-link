@@ -17,7 +17,7 @@ import 'host_platform.dart';
 
 /// no 0 / O / 1 / I / L: a password read aloud or typed from a screen is never mistaken
 const String kHostPasswordChars = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
-const int kHostPasswordLength = 8;
+const int kHostPasswordLength = 12; // 31^12 is about 60 bits: guessing it from what the relay sees is out of reach
 const int kHostAskSeconds = 60;
 
 String newHostPassword([Random? rnd]) {
@@ -157,6 +157,11 @@ class HostController extends ChangeNotifier {
         return false;
       }
       await device.refresh();
+      if (!device.captureOn) {
+        // the recording ended while we were setting up: never open without it
+        error = 'host_err_capture';
+        return false;
+      }
       core.enabled = true;
       core.deviceName = alias;
       on = true;
