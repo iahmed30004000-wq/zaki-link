@@ -1,0 +1,343 @@
+package io.zakiai.zakilink
+
+import android.Manifest
+import android.app.Activity
+import android.content.pm.PackageManager
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioPlaybackCaptureConfiguration
+import android.media.AudioRecord
+import android.media.AudioTrack
+import android.media.MediaRecorder
+import android.media.audiofx.AcousticEchoCanceler
+import android.media.audiofx.NoiseSuppressor
+import android.os.Build
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.Looper
+import io.flutter.plugin.common.EventChannel
+import io.flutter.plugin.common.MethodCall
+import io.flutter.plugin.common.MethodChannel
+
+/**
+ * Sound for lib/core/audio/: the voice call (microphone <-> Opus <-> speaker) and the device sound (what this phone plays, for the person
+ * looking at it; or what the other device plays, for us). Nothing here opens by itself: the app calls it only after the person said yes
+ * (a call is answered, sound is switched on), and the microphone permission is asked from Android only at that moment.
+ * Only while the app is on screen: no microphone service runs in the background.
+ */
+class AudioBridge(private val activity: Activity) : EventChannel.StreamHandler {
+    private var sink: EventChannel.EventSink? = null
+    private val main = Handler(Looper.getMainLooper())
+    private val thread = HandlerThread("zl-audio").also { it.start() }
+    private val h = Handler(thread.looper)
+    private var permission: MethodChannel.Result? = null
+
+    // voice
+    @Volatile private var mic: AudioRecord? = null
+    @Volatile private var micOn = false
+    @Volatile private var muted = false
+    private var micEnc: OpusEnc? = null
+    private var aec: AcousticEchoCanceler? = null
+    private var ns: NoiseSuppressor? = null
+    private var voiceDec: OpusDec? = null
+    private var voiceOut: AudioTrack? = null
+
+    // device sound, to listen to
+    private var soundDec: OpusDec? = null
+    private var soundOut: AudioTrack? = null
+
+    // device sound, to give (this phone is the host)
+    @Volatile private var cap: AudioRecord? = null
+    @Volatile private var capOn = false
+    private var capEnc: OpusEnc? = null
+
+    override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
+        sink = events
+    }
+
+    override fun onCancel(arguments: Any?) {
+        sink = null
+    }
+
+    private fun emit(m: Map<String, Any>) {
+        main.post { sink?.success(m) }
+    }
+
+    fun handle(call: MethodCall, result: MethodChannel.Result) {
+        when (call.method) {
+            "supported" -> result.success(OpusCodec.available)
+            "permission" -> permission(result)
+            "micStart" -> result.success(startMic())
+            "micStop" -> {
+                stopMic()
+                result.success(true)
+            }
+            "mute" -> {
+                muted = call.argument<Boolean>("on") ?: false
+                result.success(true)
+            }
+            "voiceStart" -> result.success(startVoice())
+            "voiceStop" -> {
+                stopVoice()
+                result.success(true)
+            }
+            "soundStart" -> result.success(startSound())
+            "soundStop" -> {
+                stopSound()
+                result.success(true)
+            }
+            "play" -> {
+                val b = call.argument<ByteArray>("b")
+                val sound = call.argument<Boolean>("sound") ?: false
+                if (b != null && b.size in 1..1500) h.post { play(sound, b) }
+                result.success(true)
+            }
+            "captureStart" -> result.success(startCapture())
+            "captureStop" -> {
+                stopCapture()
+                result.success(true)
+            }
+            else -> result.notImplemented()
+        }
+    }
+
+    // ------------------------------------------------------------ permission
+    private fun permission(result: MethodChannel.Result) {
+        if (activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) return result.success(true)
+        if (permission != null) return result.success(false)
+        permission = result
+        activity.requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQUEST_CODE)
+    }
+
+    fun onRequestPermissionsResult(requestCode: Int, grantResults: IntArray): Boolean {
+        if (requestCode != REQUEST_CODE) return false
+        permission?.success(grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED)
+        permission = null
+        return true
+    }
+
+    private fun granted() = activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+
+    // ------------------------------------------------------------ the microphone (voice call)
+    @Synchronized
+    private fun startMic(): Boolean {
+        if (micOn) return true
+        if (!granted() || !OpusCodec.available) return false
+        return try {
+            val min = AudioRecord.getMinBufferSize(OpusCodec.RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
+            val r = AudioRecord(
+                MediaRecorder.AudioSource.VOICE_COMMUNICATION, OpusCodec.RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT,
+                maxOf(min, OpusCodec.FRAME * 2 * 4)
+            )
+            if (r.state != AudioRecord.STATE_INITIALIZED) {
+                r.release()
+                return false
+            }
+            if (AcousticEchoCanceler.isAvailable()) aec = AcousticEchoCanceler.create(r.audioSessionId)?.also { it.enabled = true }
+            if (NoiseSuppressor.isAvailable()) ns = NoiseSuppressor.create(r.audioSessionId)?.also { it.enabled = true }
+            val enc = OpusEnc(1, 32000)
+            micEnc = enc
+            mic = r
+            micOn = true
+            r.startRecording()
+            Thread({
+                val pcm = ByteArray(OpusCodec.FRAME * 2)
+                while (micOn) {
+                    var n = 0
+                    while (n < pcm.size && micOn) {
+                        val k = r.read(pcm, n, pcm.size - n)
+                        if (k <= 0) break
+                        n += k
+                    }
+                    if (n < pcm.size) {
+                        if (micOn) {
+                            // the microphone was taken away (a phone call, another app): the app is told and the call ends
+                            micOn = false
+                            emit(mapOf("e" to "micfail"))
+                        }
+                        break
+                    }
+                    if (muted) continue
+                    try {
+                        enc.encode(pcm) { p -> emit(mapOf("e" to "mic", "b" to p)) }
+                    } catch (_: Exception) {
+                    }
+                }
+            }, "zl-mic").start()
+            true
+        } catch (_: Throwable) {
+            stopMic()
+            false
+        }
+    }
+
+    @Synchronized
+    private fun stopMic() {
+        micOn = false
+        muted = false
+        try {
+            mic?.stop()
+        } catch (_: Exception) {
+        }
+        mic?.release()
+        mic = null
+        aec?.release()
+        aec = null
+        ns?.release()
+        ns = null
+        micEnc?.close()
+        micEnc = null
+    }
+
+    // ------------------------------------------------------------ playing what arrives
+    private fun track(stereo: Boolean, voice: Boolean): AudioTrack {
+        val mask = if (stereo) AudioFormat.CHANNEL_OUT_STEREO else AudioFormat.CHANNEL_OUT_MONO
+        val min = AudioTrack.getMinBufferSize(OpusCodec.RATE, mask, AudioFormat.ENCODING_PCM_16BIT)
+        val t = AudioTrack.Builder()
+            .setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(if (voice) AudioAttributes.USAGE_VOICE_COMMUNICATION else AudioAttributes.USAGE_MEDIA)
+                    .setContentType(if (voice) AudioAttributes.CONTENT_TYPE_SPEECH else AudioAttributes.CONTENT_TYPE_MUSIC)
+                    .build()
+            )
+            .setAudioFormat(AudioFormat.Builder().setSampleRate(OpusCodec.RATE).setChannelMask(mask).setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
+            .setBufferSizeInBytes(maxOf(min, OpusCodec.FRAME * 2 * (if (stereo) 2 else 1) * 6))
+            .setTransferMode(AudioTrack.MODE_STREAM)
+            .also { if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) it.setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY) }
+            .build()
+        t.play()
+        return t
+    }
+
+    private fun startVoice(): Boolean = try {
+        if (!OpusCodec.available) false else {
+            if (voiceDec == null) voiceDec = OpusDec(1)
+            if (voiceOut == null) voiceOut = track(stereo = false, voice = true)
+            true
+        }
+    } catch (_: Throwable) {
+        stopVoice()
+        false
+    }
+
+    private fun stopVoice() {
+        h.post {
+            voiceDec?.close()
+            voiceDec = null
+            try {
+                voiceOut?.stop()
+            } catch (_: Exception) {
+            }
+            voiceOut?.release()
+            voiceOut = null
+        }
+    }
+
+    private fun startSound(): Boolean = try {
+        if (!OpusCodec.available) false else {
+            if (soundDec == null) soundDec = OpusDec(2)
+            if (soundOut == null) soundOut = track(stereo = true, voice = false)
+            true
+        }
+    } catch (_: Throwable) {
+        stopSound()
+        false
+    }
+
+    private fun stopSound() {
+        h.post {
+            soundDec?.close()
+            soundDec = null
+            try {
+                soundOut?.stop()
+            } catch (_: Exception) {
+            }
+            soundOut?.release()
+            soundOut = null
+        }
+    }
+
+    private fun play(sound: Boolean, opus: ByteArray) {
+        val dec = (if (sound) soundDec else voiceDec) ?: return
+        val out = (if (sound) soundOut else voiceOut) ?: return
+        try {
+            dec.decode(opus) { pcm ->
+                // late sound is worse than none: if the buffer is full the piece is dropped, never queued
+                out.write(pcm, 0, pcm.size, AudioTrack.WRITE_NON_BLOCKING)
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    // ------------------------------------------------------------ what this phone plays (host)
+    @Synchronized
+    private fun startCapture(): Boolean {
+        if (capOn) return true
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || !granted() || !OpusCodec.available) return false
+        val p = HostCapture.projectionOrNull() ?: return false
+        return try {
+            val cfg = AudioPlaybackCaptureConfiguration.Builder(p)
+                .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
+                .addMatchingUsage(AudioAttributes.USAGE_GAME)
+                .addMatchingUsage(AudioAttributes.USAGE_UNKNOWN)
+                .build()
+            val fmt = AudioFormat.Builder().setSampleRate(OpusCodec.RATE).setChannelMask(AudioFormat.CHANNEL_IN_STEREO).setEncoding(AudioFormat.ENCODING_PCM_16BIT).build()
+            val r = AudioRecord.Builder().setAudioFormat(fmt).setAudioPlaybackCaptureConfig(cfg).setBufferSizeInBytes(OpusCodec.FRAME * 4 * 6).build()
+            if (r.state != AudioRecord.STATE_INITIALIZED) {
+                r.release()
+                return false
+            }
+            val enc = OpusEnc(2, 96000)
+            capEnc = enc
+            cap = r
+            capOn = true
+            r.startRecording()
+            Thread({
+                val pcm = ByteArray(OpusCodec.FRAME * 4)
+                while (capOn) {
+                    var n = 0
+                    while (n < pcm.size && capOn) {
+                        val k = r.read(pcm, n, pcm.size - n)
+                        if (k <= 0) break
+                        n += k
+                    }
+                    if (n < pcm.size) break
+                    try {
+                        enc.encode(pcm) { p2 -> emit(mapOf("e" to "dev", "b" to p2)) }
+                    } catch (_: Exception) {
+                    }
+                }
+            }, "zl-capture-audio").start()
+            true
+        } catch (_: Throwable) {
+            stopCapture()
+            false
+        }
+    }
+
+    @Synchronized
+    private fun stopCapture() {
+        capOn = false
+        try {
+            cap?.stop()
+        } catch (_: Exception) {
+        }
+        cap?.release()
+        cap = null
+        capEnc?.close()
+        capEnc = null
+    }
+
+    /** the app screen is closed: nothing keeps recording or playing */
+    fun shutdown() {
+        stopMic()
+        stopCapture()
+        stopVoice()
+        stopSound()
+        h.postDelayed({ thread.quitSafely() }, 500)
+    }
+
+    companion object {
+        private const val REQUEST_CODE = 4109
+    }
+}

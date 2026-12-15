@@ -14,6 +14,7 @@ import 'account_gate.dart';
 import 'app_update.dart';
 import 'device_book.dart';
 import 'file_transfer.dart';
+import 'audio/audio_hub.dart';
 import 'host/host_controller.dart';
 import 'gestures.dart';
 import 'identity_store.dart';
@@ -118,6 +119,7 @@ class ViewerController extends ChangeNotifier {
 
   /// The phone as a HOST (step 9): null = this build has none (tests); the person switches it on in its own page, OFF at every start.
   final HostController? host;
+  final AudioHub? audio; // the voice call and the device sound (null = this phone declines both, as before)
   ViewerController({
     required this.settings,
     required this.identities,
@@ -138,6 +140,7 @@ class ViewerController extends ChangeNotifier {
     DateTime Function()? now,
     this.updates,
     this.host,
+    this.audio,
   }) : devices = devices ?? DeviceBook(prefs),
        _clipPoll = clipPoll ?? Duration(milliseconds: kLink.clipPollMs),
        _now = now ?? DateTime.now,
@@ -199,6 +202,17 @@ class ViewerController extends ChangeNotifier {
         aliasChanged: () => _send({'t': 'alias', 'alias': h.registerAlias}),
       );
       h.core.isViewerPeer = (id) => sess?.id == id || pending?.to == id;
+      h.core.onEnded = (id) => audio?.endPeer(id); // a viewer of ours left: its call and its sound stop with it
+    }
+    final a = audio;
+    if (a != null) {
+      a.bind(
+        send: _send,
+        sendBinary: (b) => _link?.sendBinary(b),
+        isPeer: (id) => sess?.id == id || (host?.core.hasSession(id) ?? false), // a stranger still knocking is not a peer
+        say: (key, {bool error = false}) => _notice(Notice(t(key), error: error)),
+      );
+      a.addListener(notifyListeners);
     }
   }
 
@@ -505,6 +519,8 @@ class ViewerController extends ChangeNotifier {
     frame?.dispose();
     frame = null;
     files.dispose();
+    audio?.removeListener(notifyListeners);
+    audio?.dispose();
     host?.dispose();
     unawaited(_notices.close());
     super.dispose();
@@ -606,6 +622,10 @@ class ViewerController extends ChangeNotifier {
       case 'file':
         final s = sess;
         if (s != null && m['from'] == s.id) files.onMessage(m);
+      case 'voice':
+        audio?.onVoice(m);
+      case 'audio':
+        audio?.onAudioState(m);
       case 'chat':
         _onChat(m);
       case 'roster':
@@ -640,7 +660,14 @@ class ViewerController extends ChangeNotifier {
         return false; // the phone's own viewer reads it too
       default:
         if (from >= 0 && h.core.owns(from)) {
-          h.core.onText(m);
+          final a = audio;
+          if (a != null && m['t'] == 'voice') {
+            a.onVoice(m);
+          } else if (a != null && m['t'] == 'ctrl' && m['op'] == 'audio') {
+            unawaited(a.onSoundAsk(m));
+          } else {
+            h.core.onText(m);
+          }
           return true;
         }
         return false;
@@ -648,8 +675,14 @@ class ViewerController extends ChangeNotifier {
   }
 
   void _onBinary(Uint8List buf) {
+    if (buf.length < 6) return;
+    // sound (3 = the other device's, 6 = its voice): the hub drops what was not asked for. Voice also comes from a viewer of this phone.
+    if (buf[4] == 3 || buf[4] == 6) {
+      audio?.onBinary(buf);
+      return;
+    }
     final s = sess;
-    if (buf.length < 6 || s == null) return;
+    if (s == null) return;
     final from = ByteData.sublistView(buf).getUint32(0);
     if (from != s.id) return;
     // pictures are acknowledged on arrival: the host only keeps a few on their way, so a slow line never piles up lag
@@ -658,7 +691,7 @@ class ViewerController extends ChangeNotifier {
       _onVideo(s, buf);
     }
     if (buf[4] == 2) files.onChunk(buf);
-    // kinds 3 (audio), 4 (clipboard image), 5 (H.264), 6 (voice) are not used (caps say so)
+    // kinds 4 (clipboard image) and 5 (H.264) are not used (caps say so)
   }
 
   void _onRegistered(Map<String, dynamic> m) {
@@ -1061,6 +1094,7 @@ class ViewerController extends ChangeNotifier {
     final s = sess;
     if (s == null) return;
     files.cancelAll(notify: notify);
+    audio?.endPeer(s.id);
     if (notify) {
       _releaseAll(sendRelease: true);
       // "lock the PC when I end the session": asked BEFORE the bye, only for a session the person ends himself and only with

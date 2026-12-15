@@ -2,6 +2,7 @@
 // (touch mode, keyboard, special keys, screens, screenshot, clipboard, settings, end), plus a notice line and the panels.
 import 'package:material_ui/material_ui.dart';
 
+import '../core/audio/voice_call.dart';
 import '../core/gestures.dart';
 import '../core/viewer.dart';
 import '../l10n/ar.dart';
@@ -176,6 +177,40 @@ class _SessionPageState extends State<SessionPage> {
         badge: c.chatUnread,
         onTap: act(() => showChatSheet(context, c)),
       ),
+      // sound and voice: both ask the other side and never open in secret (the voice call needs its yes)
+      if (c.audio case final a?) ...[
+        if (c.sess != null)
+          MenuEntry(
+            id: 'sound',
+            icon: a.listening(c.sess!.id) ? Icons.volume_up : Icons.volume_off,
+            label: t('m_sound'),
+            detail: t(a.listening(c.sess!.id) ? 'm_sound_on' : 'm_sound_off'),
+            active: a.listening(c.sess!.id),
+            onTap: act(() => a.setSound(c.sess!.id, !a.listening(c.sess!.id))),
+          ),
+        if (c.sess != null)
+          MenuEntry(
+            id: 'voice',
+            icon: a.stateOf(c.sess!.id) == VoiceState.on ? Icons.call_end : Icons.call,
+            label: t(switch (a.stateOf(c.sess!.id)) {
+              VoiceState.on => 'm_voice_end',
+              VoiceState.asking => 'm_voice_wait',
+              VoiceState.ringing => 'm_voice_ring',
+              VoiceState.off => 'm_voice',
+            }),
+            active: a.stateOf(c.sess!.id) != VoiceState.off,
+            danger: a.stateOf(c.sess!.id) == VoiceState.on,
+            onTap: act(() => a.toggleCall(c.sess!.id)),
+          ),
+        if (a.livePeer != null)
+          MenuEntry(
+            id: 'mute',
+            icon: a.muted ? Icons.mic_off : Icons.mic,
+            label: t(a.muted ? 'm_unmute' : 'm_mute'),
+            active: a.muted,
+            onTap: act(a.toggleMute),
+          ),
+      ],
       // always there: when files cannot move right now the sheet says why (and what to do) instead of the entry vanishing
       MenuEntry(
         id: 'files',

@@ -18,6 +18,7 @@ class MainActivity : FlutterActivity() {
     private val files = FileBridge(this)
     private val notify = NotifyBridge(this)
     private val host = HostBridge(this)
+    private val audio = AudioBridge(this)
 
     @Suppress("DEPRECATION")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
@@ -27,11 +28,13 @@ class MainActivity : FlutterActivity() {
 
     override fun onDestroy() {
         host.shutdown()
+        audio.shutdown()
         super.onDestroy()
     }
 
     @Suppress("DEPRECATION")
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        if (audio.onRequestPermissionsResult(requestCode, grantResults)) return
         if (!notify.onRequestPermissionsResult(requestCode, grantResults)) super.onRequestPermissionsResult(requestCode, permissions, grantResults)
     }
 
@@ -44,6 +47,9 @@ class MainActivity : FlutterActivity() {
         // The phone as a host (lib/core/host/): looking at and touching THIS phone from another device, only after its owner allowed it.
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "io.zakiai.zakilink/host").setMethodCallHandler(host::handle)
         EventChannel(flutterEngine.dartExecutor.binaryMessenger, "io.zakiai.zakilink/host_events").setStreamHandler(host)
+        // Sound (lib/core/audio/): the voice call and the device sound, only after the person said yes.
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "io.zakiai.zakilink/audio").setMethodCallHandler(audio::handle)
+        EventChannel(flutterEngine.dartExecutor.binaryMessenger, "io.zakiai.zakilink/audio_events").setStreamHandler(audio)
         // The app's own update (lib/core/app_update.dart): the folder the downloaded APK is kept in, and the hand-over to Android's installer.
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "io.zakiai.zakilink/update").setMethodCallHandler { call, result ->
             when (call.method) {
