@@ -424,7 +424,7 @@ function startConnect(rawId, opts = {}) {
     if (alias === S.alias) return toast(t('err_self'), true);
     if (!S.online) return toast(t('err_not_connected'), true);
     if (S.lookups.has(alias)) return;
-    const timer = setTimeout(() => { S.lookups.delete(alias); toast(t('err_timeout'), true); }, 8000);
+    const timer = setTimeout(() => { S.lookups.delete(alias); setConnecting(false); toast(t('err_timeout'), true); }, 8000);
     S.lookups.set(alias, { opts, timer });
     setConnecting(true);
     return send({ t: 'lookup', alias });
@@ -440,7 +440,7 @@ function startConnect(rawId, opts = {}) {
   if (S.pending) return;
   // opts.pw: saved password of a contact -> no password dialog (quick connect)
   if (!opts.auto) clearTimeout(S.retryTimer);   // the person decided something else: stop retrying by ourselves
-  S.pending = { to: id, nonce: null, pw: opts.pw || null, pwUsed: false, save: false, savePw: false, typedPw: null,
+  S.pending = { to: id, viaAlias: opts.viaAlias || null, nonce: null, pw: opts.pw || null, pwUsed: false, save: false, savePw: false, typedPw: null,
                 usedPw: opts.pw || null, fromRecall: !!opts.recall, auto: opts.auto || null, quiet: !!opts.quiet,
                 timer: setTimeout(() => { if (!retryAuto()) failPending(t('err_timeout')); }, 90000) };
   markBusy();
@@ -452,8 +452,9 @@ function onFound(m) {
   const w = S.lookups.get(m.alias); if (!w) return;
   clearTimeout(w.timer); S.lookups.delete(m.alias);
   setConnecting(false);
+  if (!Number.isInteger(m.id) || m.id < 100000000 || m.id > 999999999) return toast(t('err_unknown_user'), true);
   if (!m.online) return toast(t('err_offline'), true);
-  startConnect(String(m.id), w.opts);
+  startConnect(String(m.id), { ...w.opts, viaAlias: m.alias });
 }
 function onNotFound(m) {
   const key = typeof m.alias === 'string' ? m.alias.trim().toLowerCase() : '';
@@ -471,7 +472,7 @@ function onAliasAnswer(m, answer = false) {
   const why = m.alias_error || m.error;
   if (why) {
     const chosen = S.aliasChosen || asked;
-    if (!had) {   // the relay holds no name for us: take a fresh generated one, quietly
+    if (!had && why === 'taken') {   // the relay holds no name for us and ours was taken: take a fresh generated one, quietly
       S.alias = ZLAccount.randomAlias(rand); S.aliasChosen = false; store.set('alias', S.alias); store.set('aliasChosen', false);
       send({ t: 'alias', alias: S.alias });
     }
@@ -516,7 +517,8 @@ function onChallenge(m) {
     });
     return;
   }
-  $('#password-body').textContent = t('password_body', { id: fmtId(m.from) });
+  // when the person typed a name, the dialog shows which number it turned out to be: a look-alike name is seen here
+  $('#password-body').textContent = S.pending?.viaAlias ? t('password_body_alias', { name: S.pending.viaAlias, id: fmtId(m.from) }) : t('password_body', { id: fmtId(m.from) });
   const input = $('#pw-input');
   input.value = '';
   const known = contacts().find((c) => c.id === m.from);

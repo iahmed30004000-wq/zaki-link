@@ -107,16 +107,19 @@ function saveAliases() {
   aliasTimer = setTimeout(writeAliases, 500);
 }
 // 3..24 letters (Latin, digits, Arabic), dots, dashes, underscores; at least one non-digit so a name can never be mistaken for an id
-const ALIAS_RE = /^[a-z0-9\u0621-\u064A][a-z0-9\u0621-\u064A._-]{2,23}$/;
+const ALIAS_RE = /^[a-z\u0621-\u064A][a-z0-9\u0621-\u064A._-]{2,23}$/;
 function normalizeAlias(v) {
   if (typeof v !== 'string' || v.length > 100) return null;
   const a = v.trim().toLowerCase();
   return ALIAS_RE.test(a) && !/^\d+$/.test(a) ? a : null;
 }
 const aliasOf = (id) => aliasById.get(id) || null;
+// two names that differ only in . _ - or in the hamza forms of alef look the same to a person: only the first one may exist
+const skeleton = (a) => a.replace(/[._-]/g, '').replace(/[\u0623\u0625\u0622\u0671]/g, '\u0627');
+const aliasBySkeleton = new Map();   // look-alike key -> id
 try {
   for (const [a, id] of Object.entries(JSON.parse(fs.readFileSync(ALIASES_FILE, 'utf8')))) {
-    if (typeof id === 'number' && Number.isInteger(id) && !aliasById.has(id) && normalizeAlias(a) === a) { aliases[a] = id; aliasById.set(id, a); }
+    if (typeof id === 'number' && Number.isInteger(id) && !aliasById.has(id) && normalizeAlias(a) === a) { aliases[a] = id; aliasById.set(id, a); aliasBySkeleton.set(skeleton(a), id); }
   }
 } catch { /* first run */ }
 
@@ -124,19 +127,22 @@ try {
 function setAlias(id, raw) {
   if (raw === '' || raw === null) {
     const had = aliasOf(id);
-    if (had) { delete aliases[had]; aliasById.delete(id); saveAliases(); }
+    if (had) { delete aliases[had]; aliasById.delete(id); aliasBySkeleton.delete(skeleton(had)); saveAliases(); }
     return null;
   }
   const a = normalizeAlias(raw);
   if (!a) return 'bad';
   const holder = aliases[a];
   if (holder !== undefined && holder !== id) return 'taken';
+  const lookalike = aliasBySkeleton.get(skeleton(a));
+  if (lookalike !== undefined && lookalike !== id) return 'taken';
   const had = aliasOf(id);
   if (had === a) return null;
-  if (had) delete aliases[had];
+  if (had) { delete aliases[had]; aliasBySkeleton.delete(skeleton(had)); }
   if (!had && aliasById.size >= MAX_ALIASES) return 'full';
   aliases[a] = id;
   aliasById.set(id, a);
+  aliasBySkeleton.set(skeleton(a), id);
   saveAliases();
   return null;
 }

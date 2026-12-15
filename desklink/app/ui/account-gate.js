@@ -8,7 +8,7 @@
  *  - copyText / parseCredentials : the «copy» button puts the name and the password together; pasting them back fills both
  *  - parseTarget                 : what the person typed in the connect box: a number, a user name, or a pasted name + password */
 (function (root) {
-  const ALIAS_RE = /^[a-z0-9ء-ي][a-z0-9ء-ي._-]{2,23}$/;
+  const ALIAS_RE = /^[a-z\u0621-\u064A][a-z0-9\u0621-\u064A._-]{2,23}$/;
   const ALIAS_ALPHABET = 'abcdefghjkmnpqrstuvwxyz23456789';
   const LABEL_USER = 'اسم المستخدم';
   const LABEL_PW = 'كلمة السر';
@@ -34,14 +34,14 @@
     return `${LABEL_USER}: ${alias}\n${LABEL_PW}: ${password}`;
   }
 
-  const digitsOnly = (s) => s.replace(/[\s ]+/g, '');
+  const digitsOnly = (s) => s.replace(/[\s\u00a0]+/g, '');
   const isId = (s) => /^\d{9}$/.test(digitsOnly(s));
   const normPw = (s) => s.replace(/\s+/g, '').toUpperCase();
 
   /** a user name (or number) together with a password, pasted from the copy button, from a message, or as «name password» */
   function parseCredentials(text) {
     if (typeof text !== 'string' || text.length > 300) return null;
-    const t = text.replace(/[‎‏‪-‮]/g, '').trim();
+    const t = text.replace(/[\u200e\u200f\u202a-\u202e]/g, '').trim();
     if (!t) return null;
     let user = null, pw = null;
     // labelled (the «copy» button's text), in either order, with or without the line break (a one-line box drops it)

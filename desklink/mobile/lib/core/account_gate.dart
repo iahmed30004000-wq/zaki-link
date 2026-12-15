@@ -5,7 +5,7 @@
 const String kLabelUser = 'اسم المستخدم';
 const String kLabelPw = 'كلمة السر';
 
-final RegExp _aliasRe = RegExp(r'^[a-z0-9ء-ي][a-z0-9ء-ي._-]{2,23}$');
+final RegExp _aliasRe = RegExp(r'^[a-z\u0621-\u064A][a-z0-9\u0621-\u064A._-]{2,23}$');
 final RegExp _allDigits = RegExp(r'^\d+$');
 
 /// 3..24 letters / digits / dot / dash / underscore, never digits only, lower case; null when it is not one.
@@ -15,7 +15,7 @@ String? normalizeAlias(String? v) {
   return _aliasRe.hasMatch(a) && !_allDigits.hasMatch(a) ? a : null;
 }
 
-String _squash(String s) => s.replaceAll(RegExp(r'[\s ]+'), '');
+String _squash(String s) => s.replaceAll(RegExp(r'[\s\u00a0]+'), '');
 bool _isId(String s) => RegExp(r'^\d{9}$').hasMatch(_squash(s));
 String _normPw(String s) => s.replaceAll(RegExp(r'\s+'), '').toUpperCase();
 
@@ -44,7 +44,7 @@ class AccountTarget {
 /// A name (or number) together with a password: the text of the «copy» button, or «name password».
 AccountTarget? parseCredentials(String? text) {
   if (text == null || text.length > 300) return null;
-  final t = text.replaceAll(RegExp('[‎‏‪-‮]'), '').trim();
+  final t = text.replaceAll(RegExp('[\u200e\u200f\u202a-\u202e]'), '').trim();
   if (t.isEmpty) return null;
   String? user;
   String? pw;

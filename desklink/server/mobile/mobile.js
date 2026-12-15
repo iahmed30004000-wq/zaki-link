@@ -180,6 +180,14 @@
   }
 
   /* ------------------------------------------------------------------ connect / handshake */
+  $('#in-id').addEventListener('paste', (e) => {
+    // «name password» pasted in one go: the password goes to its own (hidden) box, only the name stays in view
+    const c = P.parseTarget((e.clipboardData && e.clipboardData.getData('text')) || '');
+    if (!c || c.kind !== 'creds') return;
+    e.preventDefault();
+    $('#in-id').value = c.byId ? String(c.target).replace(/(\d{3})(?=\d)/g, '$1 ') : c.target;
+    $('#in-pw').value = c.password;
+  });
   $('#in-id').addEventListener('input', (e) => {
     // a number is shown in groups of three; a user name (or a pasted name + password) is left as typed
     const v = e.target.value;
@@ -224,6 +232,7 @@
   function onFound(m) {
     const w = lookups.get(m.alias); if (!w) return;
     clearTimeout(w.timer); lookups.delete(m.alias);
+    if (!Number.isInteger(m.id) || m.id < 100000000 || m.id > 999999999) { setConnecting(false); return showErr(t('err_unknown_user')); }
     if (!m.online) { setConnecting(false); return showErr(t('err_offline')); }
     if (S.pending || S.sess) { setConnecting(false); return; }
     connectTo(Number(m.id), w.pw);

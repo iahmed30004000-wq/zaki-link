@@ -2,7 +2,7 @@
   "_": "Shared by app/ui/account-gate.js (server/test/accountgate.js) and mobile/lib/core/account_gate.dart (mobile/test/account_gate_test.dart): both must give these answers.",
   "normalize": [
     ["Ahmad-PC", "ahmad-pc"], ["  zaki-ab12c ", "zaki-ab12c"], ["أحمد", "أحمد"], ["a.b_c-d", "a.b_c-d"],
-    ["ab", null], ["123456789", null], ["12345", null], ["has space", null], ["a/b", null], ["", null], [".dot", null]
+    ["ab", null], ["1234abc", null], ["9lives", null], ["123456789", null], ["12345", null], ["has space", null], ["a/b", null], ["", null], [".dot", null]
   ],
   "parse": [
     ["123 456 789", { "kind": "id", "id": 123456789 }],

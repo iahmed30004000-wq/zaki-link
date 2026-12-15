@@ -108,7 +108,7 @@ window.I18N = {
     allow_control: 'السماح بالتحكم بالماوس ولوحة المفاتيح', allow_files: 'السماح بنقل الملفات',
     accept: 'قبول', reject: 'رفض',
     enter_password: 'أدخل كلمة المرور', password: 'كلمة المرور',
-    password_body: 'للاتصال بالجهاز {id}',
+    password_body: 'للاتصال بالجهاز {id}', password_body_alias: 'للاتصال بـ «{name}» — الجهاز {id}',
     waiting_accept: 'بانتظار موافقة الطرف الآخر…', waiting_screen: 'بانتظار الشاشة…',
     disconnect: 'قطع الاتصال', fullscreen: 'ملء الشاشة',
     audio_toggle: 'صوت الجهاز البعيد (تشغيل / كتم)',

@@ -152,6 +152,19 @@ m = await c.until((x) => x.t === 'alias');
 assert.equal(m.error, 'taken');
 ok('names that look like object properties are plain names');
 
+// 14. look-alike names (only . _ - or the hamza forms differ) cannot be taken by somebody else
+d.send({ t: 'alias', alias: 'ahmad.pc' });
+assert.equal((await d.until((x) => x.t === 'alias')).error, 'taken', 'ahmad.pc looks like ahmad-pc');
+d.send({ t: 'alias', alias: 'ahmad_pc' });
+assert.equal((await d.until((x) => x.t === 'alias')).error, 'taken');
+c.send({ t: 'alias', alias: 'أحمد' });
+assert.equal((await c.until((x) => x.t === 'alias')).error, undefined);
+d.send({ t: 'alias', alias: 'احمد' });
+assert.equal((await d.until((x) => x.t === 'alias')).error, 'taken', 'plain alef looks like the hamza form');
+d.send({ t: 'alias', alias: 'إحمد' });
+assert.equal((await d.until((x) => x.t === 'alias')).error, 'taken', 'hamza forms of alef look the same');
+ok('names that only differ in . _ - or the hamza of alef are refused');
+
 for (const x of [a2, b2, c, d, raw, imposter]) x.ws.close();
 server.close();
 console.log('accounts: all passed');

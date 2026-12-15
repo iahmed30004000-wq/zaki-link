@@ -114,7 +114,7 @@
   }
 
   // ---- user names (6b): the same rules as the PC app (app/ui/account-gate.js); test/proto.js reads both against one set of vectors ----
-  const ALIAS_RE = /^[a-z0-9\u0621-\u064A][a-z0-9\u0621-\u064A._-]{2,23}$/;
+  const ALIAS_RE = /^[a-z\u0621-\u064A][a-z0-9\u0621-\u064A._-]{2,23}$/;
   function normalizeAlias(v) {
     if (typeof v !== 'string') return null;
     const a = v.trim().toLowerCase();

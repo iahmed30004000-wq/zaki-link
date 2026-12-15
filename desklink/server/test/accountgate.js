@@ -8,7 +8,7 @@ const ok = (m) => console.log('ok  ' + m);
 
 // the name rule (the relay applies the same one: test/accounts.js)
 for (const good of ['ahmad', 'Ahmad-PC', 'a.b_c-d', 'x1y', 'أحمد', 'جهاز-أحمد', 'zaki-ab12c', 'x'.repeat(24)]) assert.ok(G.aliasValid(good), good);
-for (const bad of ['ab', 'x'.repeat(25), '123456789', '12345', 'has space', 'a/b', '<b>', '.dot', '-dash', '', null, 42, undefined]) assert.ok(!G.aliasValid(bad), String(bad));
+for (const bad of ['1abc', '9lives', 'ab', 'x'.repeat(25), '123456789', '12345', 'has space', 'a/b', '<b>', '.dot', '-dash', '', null, 42, undefined]) assert.ok(!G.aliasValid(bad), String(bad));
 assert.equal(G.normalizeAlias('  Ahmad-PC '), 'ahmad-pc');
 ok('a name is 3..24 letters/digits/dot/dash/underscore, never digits only, stored lower case');
 
@@ -47,5 +47,13 @@ for (const [i, o] of V.normalize) assert.equal(G.normalizeAlias(i), o, 'normaliz
 for (const [i, o] of V.parse) assert.deepEqual(G.parseTarget(i), o, 'parse ' + JSON.stringify(i));
 assert.equal(G.copyText(V.copy.alias, V.copy.password), V.copy.text);
 ok('phone and PC agree on every shared vector');
+
+// no hidden direction-control characters in the sources (Trojan-Source): they are written as \u escapes
+const fsx = await import('node:fs');
+for (const f of ['../../app/ui/account-gate.js', '../../mobile/lib/core/account_gate.dart', '../mobile/proto.js', '../server.js']) {
+  const src = fsx.readFileSync(new URL(f, import.meta.url), 'utf8');
+  assert.ok(!/[\u200e\u200f\u202a-\u202e\u2066-\u2069\u00a0]/.test(src), 'no raw bidi / no-break space in ' + f);
+}
+ok('no raw bidi control characters in the name readers');
 
 console.log('accountgate: all passed');

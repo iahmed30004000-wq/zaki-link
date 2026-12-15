@@ -359,7 +359,7 @@ class _ConnectPageState extends State<ConnectPage> {
                     textAlign: TextAlign.center,
                     textDirection: TextDirection.ltr,
                     style: const TextStyle(fontSize: 22, letterSpacing: 2),
-                    inputFormatters: [LengthLimitingTextInputFormatter(120), IdFormatter()],
+                    inputFormatters: [LengthLimitingTextInputFormatter(300), IdFormatter()],
                     decoration: InputDecoration(
                       labelText: t('remote_id'),
                       border: const OutlineInputBorder(),
