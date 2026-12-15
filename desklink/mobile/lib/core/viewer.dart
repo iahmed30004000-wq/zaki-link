@@ -14,6 +14,7 @@ import 'account_gate.dart';
 import 'app_update.dart';
 import 'device_book.dart';
 import 'file_transfer.dart';
+import 'host/host_controller.dart';
 import 'gestures.dart';
 import 'identity_store.dart';
 import 'platform_io.dart';
@@ -114,6 +115,9 @@ class Pending {
 class ViewerController extends ChangeNotifier {
   /// The app's own update check (null in tests that do not need it).
   final UpdateService? updates;
+
+  /// The phone as a HOST (step 9): null = this build has none (tests); the person switches it on in its own page, OFF at every start.
+  final HostController? host;
   ViewerController({
     required this.settings,
     required this.identities,
@@ -133,6 +137,7 @@ class ViewerController extends ChangeNotifier {
     Duration? clipPoll,
     DateTime Function()? now,
     this.updates,
+    this.host,
   }) : devices = devices ?? DeviceBook(prefs),
        _clipPoll = clipPoll ?? Duration(milliseconds: kLink.clipPollMs),
        _now = now ?? DateTime.now,
@@ -186,6 +191,15 @@ class ViewerController extends ChangeNotifier {
       touching: () => DateTime.now().difference(_lastInputAt).inMilliseconds < 300,
     );
     settings.addListener(_onSettings);
+    final h = host;
+    if (h != null) {
+      h.bind(
+        send: _send,
+        sendBinary: (b) => _link?.sendBinary(b),
+        aliasChanged: () => _send({'t': 'alias', 'alias': h.registerAlias}),
+      );
+      h.core.isViewerPeer = (id) => sess?.id == id || pending?.to == id;
+    }
   }
 
   final AppSettings settings;
@@ -425,7 +439,7 @@ class ViewerController extends ChangeNotifier {
     _serverInUse = settings.server;
     final link = RelayLink(
       url: () => settings.server,
-      register: () => {'t': 'register', 'id': me.id, 'key': me.key},
+      register: () => {'t': 'register', 'id': me.id, 'key': me.key, if (host?.registerAlias != null) 'alias': host!.registerAlias},
       onText: _onText,
       onBinary: _onBinary,
       onState: (s) {
@@ -491,6 +505,7 @@ class ViewerController extends ChangeNotifier {
     frame?.dispose();
     frame = null;
     files.dispose();
+    host?.dispose();
     unawaited(_notices.close());
     super.dispose();
   }
@@ -536,6 +551,7 @@ class ViewerController extends ChangeNotifier {
 
   // ---------------------------------------------------------------- messages from the relay
   void _onText(Map<String, dynamic> m) {
+    if (_hostText(m)) return;
     switch (m['t']) {
       case 'registered':
         _onRegistered(m);
@@ -598,6 +614,36 @@ class ViewerController extends ChangeNotifier {
         _onCursors(m);
       default:
         break; // hello / audio: nothing to do
+    }
+  }
+
+  /// Messages for the phone-as-host: a stranger knocking, and everything a device we let in says. True = it was one of those.
+  bool _hostText(Map<String, dynamic> m) {
+    final h = host;
+    if (h == null) return false;
+    final from = m['from'] is num ? (m['from'] as num).toInt() : -1;
+    switch (m['t']) {
+      case 'incoming':
+        h.core.onIncoming(from);
+        return true;
+      case 'auth':
+      case 'hello':
+      case 'input':
+        h.core.onText(m);
+        return true;
+      case 'alias':
+        h.onAliasAnswer(m['error'] as String?);
+        return true;
+      case 'registered':
+        h.core.onRegistered(m['sessions'] is List ? (m['sessions'] as List).whereType<num>().map((e) => e.toInt()).toList() : <int>[]);
+        h.onAliasAnswer(m['alias_error'] as String?);
+        return false; // the phone's own viewer reads it too
+      default:
+        if (from >= 0 && h.core.owns(from)) {
+          h.core.onText(m);
+          return true;
+        }
+        return false;
     }
   }
 
@@ -725,6 +771,7 @@ class ViewerController extends ChangeNotifier {
     final key = pw.isEmpty ? _trust[id] : null; // a PC that trusts this phone needs no password; a typed password always wins
     if (pw.isEmpty && key == null) return _setError(t('err_no_password'));
     if (id == me.id) return _setError(t('err_self'));
+    if (host?.core.owns(id) ?? false) return _setError(t('err_busy')); // that device is looking at this phone right now
     if (!online) return _setError(t('err_not_connected'));
     if (pending != null || sess != null) return;
     final p = Pending(id, pw.isEmpty ? null : pw)..trust = key;

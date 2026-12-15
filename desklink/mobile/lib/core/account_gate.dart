@@ -3,6 +3,8 @@
 // The relay only maps a name to a number; the password check is the old one (HMAC of the host's nonce).
 
 // written as escapes: the app's rule is that Arabic text lives in l10n/ar.dart only (these two words are parsed here, not shown)
+import 'dart:math';
+
 const String kLabelUser = '\u0627\u0633\u0645 \u0627\u0644\u0645\u0633\u062A\u062E\u062F\u0645'; // user name
 const String kLabelPw = '\u0643\u0644\u0645\u0629 \u0627\u0644\u0633\u0631'; // password
 
@@ -88,3 +90,10 @@ AccountTarget? parseTarget(String? text) {
 
 /// The text a «copy» button puts on the clipboard.
 String copyText(String alias, String password) => '$kLabelUser: $alias\n$kLabelPw: $password';
+
+/// A fresh random user name for a device that has none («zaki-» and five letters or digits, none that look alike).
+String randomAlias([Random? rnd]) {
+  final r = rnd ?? Random.secure();
+  const chars = 'abcdefghjkmnpqrstuvwxyz23456789';
+  return 'zaki-${List<String>.generate(5, (_) => chars[r.nextInt(chars.length)]).join()}';
+}

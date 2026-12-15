@@ -10,6 +10,7 @@ import 'core/platform_io.dart';
 import 'core/viewer.dart';
 import 'l10n/ar.dart';
 import 'ui/connect_page.dart';
+import 'ui/host_page.dart';
 import 'ui/notice_layer.dart';
 import 'ui/session_page.dart';
 import 'ui/theme.dart';
@@ -93,7 +94,7 @@ class _ZakiAppState extends State<ZakiApp> with WidgetsBindingObserver {
       theme: buildTheme(fontFamily: widget.fontFamily),
       builder: (context, child) => Directionality(
         textDirection: TextDirection.rtl,
-        child: NoticeLayer(controller: c, child: child ?? const SizedBox()),
+        child: HostAskLayer(host: c.host, child: NoticeLayer(controller: c, child: child ?? const SizedBox())),
       ),
       home: ListenableBuilder(
         listenable: c,
