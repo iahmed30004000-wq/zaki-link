@@ -79,3 +79,9 @@ assert.equal(many.screens.length, 16); assert.equal(many.name.length, 60); asser
 assert.equal(P.parseAccept({}).monitor, 0); assert.equal(P.parseAccept({ perms: { control: 1 } }).perms.control, false);
 console.log('ok  accept validation');
 console.log('proto tests passed');
+
+// user names (6b): the phone page reads a name exactly as the PC app and the phone app do (one shared set of vectors)
+const V = JSON.parse(fs.readFileSync(path.join(dir, '..', '..', 'mobile', 'test', 'fixtures', 'account_vectors.json'), 'utf8'));
+for (const [i, o] of V.normalize) assert.equal(P.normalizeAlias(i), o, 'normalize ' + i);
+for (const [i, o] of V.parse) assert.deepEqual(plain(P.parseTarget(i)), o, 'parse ' + JSON.stringify(i));
+console.log('ok  the phone page reads user names like the PC app (shared vectors)');

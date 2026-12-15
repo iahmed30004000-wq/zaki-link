@@ -10,6 +10,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../config/defaults.dart';
 import '../l10n/ar.dart';
+import 'account_gate.dart';
 import 'app_update.dart';
 import 'device_book.dart';
 import 'file_transfer.dart';
@@ -216,6 +217,7 @@ class ViewerController extends ChangeNotifier {
   bool linkDown = false;
   bool inBackground = false;
   String connectingLabel = '';
+  final Map<String, _Lookup> _lookups = {}; // user name -> the connect waiting for the relay's answer
   String error = '';
   ui.Image? frame;
   int frameCount = 0;
@@ -479,6 +481,8 @@ class ViewerController extends ChangeNotifier {
     settings.removeListener(_onSettings);
     pending?.timer?.cancel();
     pending?.retry?.cancel();
+    for (final w in _lookups.values) { w.timer.cancel(); }
+    _lookups.clear();
     _downTimer?.cancel();
     _opTimer?.cancel();
     _moveTimer?.cancel();
@@ -541,6 +545,10 @@ class ViewerController extends ChangeNotifier {
         _onPeer(m);
       case 'error':
         _onServerError(m);
+      case 'found':
+        _onFound(m);
+      case 'notfound':
+        _onNotFound(m);
       case 'offline':
         final p = pending;
         if (p != null && p.returning) {
@@ -640,6 +648,28 @@ class ViewerController extends ChangeNotifier {
       { _onLinkDown(); } // an accepted session is kept by the relay for ~2 minutes
   }
 
+  /// The relay answered «who is this user name?».
+  void _onFound(Map<String, dynamic> m) {
+    final alias = '${m['alias']}';
+    final w = _lookups.remove(alias);
+    if (w == null) return;
+    w.timer.cancel();
+    connectingLabel = '';
+    final id = m['id'];
+    if (id is! int || !validRelayId(id)) return _setError(t('err_unknown_user'));
+    if (m['online'] != true) return _setError(t('err_offline'));
+    connect('$id', w.password);
+  }
+
+  void _onNotFound(Map<String, dynamic> m) {
+    final key = normalizeAlias('${m['alias']}') ?? '${m['alias']}';
+    final w = _lookups.remove(key);
+    if (w == null) return;
+    w.timer.cancel();
+    connectingLabel = '';
+    _setError(t('err_unknown_user'));
+  }
+
   void _onServerError(Map<String, dynamic> m) {
     final code = m['code'];
     if (code == 'id_taken') {
@@ -664,13 +694,33 @@ class ViewerController extends ChangeNotifier {
   }
 
   // ---------------------------------------------------------------- connect / handshake
-  /// [idText]: what the person typed (digits and spaces), [pwRaw]: the password as typed.
+  /// [idText]: what the person typed: a number (digits and spaces), a user name, or a name + password pasted from the other
+  /// device's «copy» button; [pwRaw]: the password as typed.
   void connect(String idText, String pwRaw) {
     _setError('');
-    final digits = idText.replaceAll(RegExp(r'\s+'), '');
-    if (!RegExp(r'^\d{9}$').hasMatch(digits))
-      { return _setError(t('err_invalid_id')); }
-    final id = int.parse(digits);
+    final target = parseTarget(idText);
+    if (target == null) {
+      // digits only: the old message about the 9 digits; anything else: a number or a name
+      return _setError(t(RegExp(r'^[\d\s]*$').hasMatch(idText) ? 'err_invalid_id' : 'err_invalid_target'));
+    }
+    if (target.kind == 'creds') pwRaw = target.password!; // a pasted password is the one meant
+    if (target.alias != null) {
+      // a user name: ask the relay which number it is, then connect to that number as usual
+      final alias = target.alias!;
+      if (!online) return _setError(t('err_not_connected'));
+      if (pending != null || sess != null || _lookups.containsKey(alias)) return;
+      _lookups[alias] = _Lookup(pwRaw, Timer(const Duration(seconds: 8), () {
+        if (_lookups.remove(alias) == null) return;
+        connectingLabel = '';
+        _setError(t('err_timeout'));
+      }));
+      connectingLabel = t('connecting');
+      notifyListeners();
+      _send({'t': 'lookup', 'alias': alias});
+      return;
+    }
+    final id = target.id!;
+    final digits = '$id';
     final pw = normPw(pwRaw);
     final key = pw.isEmpty ? _trust[id] : null; // a PC that trusts this phone needs no password; a typed password always wins
     if (pw.isEmpty && key == null) return _setError(t('err_no_password'));
@@ -1713,4 +1763,11 @@ class ViewerController extends ChangeNotifier {
       /* the phone refused: nothing to do */
     }
   }
+}
+
+/// A connect by user name that waits for the relay to say which number the name is.
+class _Lookup {
+  _Lookup(this.password, this.timer);
+  final String password;
+  final Timer timer;
 }

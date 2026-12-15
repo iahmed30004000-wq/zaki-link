@@ -1,0 +1,22 @@
+{
+  "_": "Shared by app/ui/account-gate.js (server/test/accountgate.js) and mobile/lib/core/account_gate.dart (mobile/test/account_gate_test.dart): both must give these answers.",
+  "normalize": [
+    ["Ahmad-PC", "ahmad-pc"], ["  zaki-ab12c ", "zaki-ab12c"], ["أحمد", "أحمد"], ["a.b_c-d", "a.b_c-d"],
+    ["ab", null], ["123456789", null], ["12345", null], ["has space", null], ["a/b", null], ["", null], [".dot", null]
+  ],
+  "parse": [
+    ["123 456 789", { "kind": "id", "id": 123456789 }],
+    ["123456789", { "kind": "id", "id": 123456789 }],
+    ["Ahmad-PC", { "kind": "alias", "alias": "ahmad-pc" }],
+    ["اسم المستخدم: ahmad-pc\nكلمة السر: AB12CD34", { "kind": "creds", "target": "ahmad-pc", "password": "AB12CD34", "byId": false }],
+    ["اسم المستخدم: ahmad-pc كلمة السر: ab12 cd34", { "kind": "creds", "target": "ahmad-pc", "password": "AB12CD34", "byId": false }],
+    ["اسم المستخدم: ahmad-pcكلمة السر: AB12CD34", { "kind": "creds", "target": "ahmad-pc", "password": "AB12CD34", "byId": false }],
+    ["كلمة السر: AB12CD34\nاسم المستخدم: ahmad-pc", { "kind": "creds", "target": "ahmad-pc", "password": "AB12CD34", "byId": false }],
+    ["ahmad-pc AB12CD34", { "kind": "creds", "target": "ahmad-pc", "password": "AB12CD34", "byId": false }],
+    ["123456789 AB12CD34", { "kind": "creds", "target": 123456789, "password": "AB12CD34", "byId": true }],
+    ["123 456 789   ab12cd34", { "kind": "creds", "target": 123456789, "password": "AB12CD34", "byId": true }],
+    ["", null], ["   ", null], ["12 34", null], ["a b", null], ["ahmad-pc !!", null],
+    ["اسم المستخدم: ab\nكلمة السر: AB12CD34", null], ["اسم المستخدم: ahmad-pc", null]
+  ],
+  "copy": { "alias": "ahmad-pc", "password": "AB12CD34", "text": "اسم المستخدم: ahmad-pc\nكلمة السر: AB12CD34" }
+}

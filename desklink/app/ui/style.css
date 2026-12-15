@@ -244,3 +244,9 @@ dialog .input { margin-block-end: 12px; }
 .rec-viewer[hidden] { display: none; }
 .rec-opts { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; margin-block: 4px 10px; }
 .rec-opts input[type=number] { inline-size: 90px; }
+
+/* user name (6b) */
+#user-form { display: flex; gap: 8px; align-items: center; margin: 8px 0; }
+#user-form[hidden] { display: none; }
+#user-form .input { flex: 1; min-width: 0; }
+#btn-copy-cred { margin-top: 8px; }

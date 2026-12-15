@@ -113,12 +113,56 @@
     };
   }
 
+  // ---- user names (6b): the same rules as the PC app (app/ui/account-gate.js); test/proto.js reads both against one set of vectors ----
+  const ALIAS_RE = /^[a-z0-9\u0621-\u064A][a-z0-9\u0621-\u064A._-]{2,23}$/;
+  function normalizeAlias(v) {
+    if (typeof v !== 'string') return null;
+    const a = v.trim().toLowerCase();
+    return ALIAS_RE.test(a) && !/^\d+$/.test(a) ? a : null;
+  }
+  const digitsOnly = (s) => s.replace(/[\s\u00a0]+/g, '');
+  const isId = (s) => /^\d{9}$/.test(digitsOnly(s));
+  function parseCredentials(text) {
+    if (typeof text !== 'string' || text.length > 300) return null;
+    const t = text.replace(/[\u200e\u200f\u202a-\u202e]/g, '').trim();
+    if (!t) return null;
+    let user = null, pw = null;
+    const mu = /اسم المستخدم\s*[:：]\s*([\s\S]*?)\s*(?=كلمة السر|$)/.exec(t);
+    const mp = /كلمة السر\s*[:：]\s*([\s\S]*?)\s*(?=اسم المستخدم|$)/.exec(t);
+    if (mu && mp) { user = mu[1].trim(); pw = mp[1].trim(); }
+    if (user === null || pw === null) {
+      const spaced = /^(\d{3}\s\d{3}\s\d{3})\s+(\S+(?:\s\S+)?)$/.exec(t);
+      if (spaced) { user = spaced[1]; pw = spaced[2]; } else {
+        const parts = t.split(/\s+/);
+        if (parts.length !== 2) return null;
+        user = parts[0]; pw = parts[1];
+      }
+    }
+    const target = isId(user) ? digitsOnly(user) : normalizeAlias(user);
+    const password = normPw(pw);
+    if (!target || !/^[A-Z0-9]{4,32}$/.test(password)) return null;
+    return { target, password };
+  }
+  /** {kind:'id', id} | {kind:'alias', alias} | {kind:'creds', target, password, byId} | null */
+  function parseTarget(text) {
+    if (typeof text !== 'string') return null;
+    const t = text.trim();
+    if (!t) return null;
+    if (isId(t)) return { kind: 'id', id: Number(digitsOnly(t)) };
+    const a = normalizeAlias(t);
+    if (a) return { kind: 'alias', alias: a };
+    const c = parseCredentials(t);
+    if (!c) return null;
+    return /^\d{9}$/.test(c.target) ? { kind: 'creds', target: Number(c.target), password: c.password, byId: true } : { kind: 'creds', target: c.target, password: c.password, byId: false };
+  }
+
   const PRESETS = {
     speed: { fps: 15, quality: 40, scale: 0.5 },
     balanced: { fps: 24, quality: 55, scale: 0.75 },
   };
 
   const api = { UPDATE_TRIES: 12, UPDATE_RETRY_MS: 10_000, shouldRetryUpdate, normPw, hmacHex, CHAR_CODES, isAscii, textToKeys, jpegSize, frameSizeOk, rejectKey, REJECT_KEYS, parseAccept, PRESETS,
+    normalizeAlias, parseTarget, parseCredentials,
     MAX_SIDE, MAX_PIXELS, MAX_SCREENS, CLIP_MAX, CHAT_MAX, KEY_CODE_MAX };
   root.ZProto = api;
 })(typeof window !== 'undefined' ? window : globalThis);

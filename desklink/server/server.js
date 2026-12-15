@@ -20,6 +20,10 @@
 //                   to the sender's id before forwarding
 //                   kind 1 = video frame (JPEG), 2 = file chunk, 3 = audio (Opus), 6 = voice chat (mic, Opus), 7 = piece of a big transfer,
 //                   4 = clipboard image, 5 = video frame (H.264, flags byte bit0 = key frame)
+//   user names    : a device may also claim a short user name (`register` { alias }) so people can type a name instead of the
+//                   9 digits. The relay only maps name -> id (it still never sees a password); `{t:'lookup', alias}` answers
+//                   `{t:'found', alias, id, online}` or `{t:'notfound', alias}`. Everything is optional: a client that never
+//                   sends an alias works exactly as before.
 //   rtc signaling : {t:'rtc', op:'offer'|'answer'|'ice'|'end', ...} is forwarded like any other
 //                   text message once the session is active (size + rate limited here). The
 //                   relay never looks inside: P2P (WebRTC data channels) is negotiated end to end.
@@ -35,6 +39,7 @@ const PORT = Number(process.env.PORT || 8080);
 const HOST = process.env.HOST || '0.0.0.0';
 const DATA_DIR = process.env.DATA_DIR || path.join(path.dirname(fileURLToPath(import.meta.url)), 'data');
 const KEYS_FILE = path.join(DATA_DIR, 'keys.json');
+const ALIASES_FILE = path.join(DATA_DIR, 'aliases.json');
 const MAX_PAYLOAD = 2 * 1024 * 1024;
 const GRACE_MS = Number(process.env.GRACE_MS || 120_000);       // how long a dropped peer may come back
 const PENDING_MS = Number(process.env.PENDING_MS || 120_000);   // handshake must finish within this
@@ -43,6 +48,7 @@ const DRAINED_BUFFER = 128 * 1024;                              // ...and ask fo
 const MAX_AUDIO_BUFFER = 256 * 1024;
 const MAX_CLIENTS = Number(process.env.MAX_CLIENTS || 20_000);
 const MAX_PENDING_PER_VIEWER = 5;
+const MAX_LOOKUPS_PER_MIN = 20;                                 // user-name lookups per socket per minute
 const MAX_RTC_BYTES = 16 * 1024;                                // an SDP/ICE signaling message is a few KB at most
 const RTC_RATE = 60;                                            // rtc messages per session and sender per 10 s
 const RTC_WINDOW_MS = 10_000;
@@ -82,6 +88,44 @@ function saveKeys() {
   saveTimer = setTimeout(() => {
     fs.writeFile(KEYS_FILE, JSON.stringify(keys), () => {});
   }, 500);
+}
+
+// User names (aliases): name -> id, kept beside the keys. Only the device that owns the id (it proved the key) can claim one.
+let aliases = {};
+try { aliases = JSON.parse(fs.readFileSync(ALIASES_FILE, 'utf8')); } catch { /* first run */ }
+let aliasTimer = null;
+function saveAliases() {
+  clearTimeout(aliasTimer);
+  aliasTimer = setTimeout(() => { fs.writeFile(ALIASES_FILE, JSON.stringify(aliases), () => {}); }, 500);
+}
+// 3..24 letters (Latin, digits, Arabic), dots, dashes, underscores; at least one non-digit so a name can never be mistaken for an id
+const ALIAS_RE = /^[a-z0-9\u0621-\u064A][a-z0-9\u0621-\u064A._-]{2,23}$/;
+function normalizeAlias(v) {
+  if (typeof v !== 'string') return null;
+  const a = v.trim().toLowerCase();
+  return ALIAS_RE.test(a) && !/^\d+$/.test(a) ? a : null;
+}
+function aliasOf(id) {
+  for (const [a, owner] of Object.entries(aliases)) if (owner === id) return a;
+  return null;
+}
+/** claim / change / release the name of `id`; returns an error code or null */
+function setAlias(id, raw) {
+  if (raw === '' || raw === null) {
+    const had = aliasOf(id);
+    if (had) { delete aliases[had]; saveAliases(); }
+    return null;
+  }
+  const a = normalizeAlias(raw);
+  if (!a) return 'bad';
+  const holder = aliases[a];
+  if (holder !== undefined && holder !== id) return 'taken';
+  const had = aliasOf(id);
+  if (had === a) return null;
+  if (had) delete aliases[had];
+  aliases[a] = id;
+  saveAliases();
+  return null;
 }
 
 /** @type {Map<number, import('ws').WebSocket>} */
@@ -176,6 +220,7 @@ wss.on('connection', (ws) => {
   ws.id = null;
   ws.isAlive = true;
   ws.connectTimes = [];
+  ws.lookupTimes = [];
   ws.on('pong', () => { ws.isAlive = true; });
 
   ws.on('message', (data, isBinary) => {
@@ -212,6 +257,8 @@ function handleText(ws, raw) {
   if (ws.id === null) return sendJson(ws, { t: 'error', code: 'not_registered' });
   if (m.t === 'ping') return sendJson(ws, { t: 'pong' });
   if (m.t === 'connect') return connect(ws, m);
+  if (m.t === 'lookup') return lookup(ws, m);
+  if (m.t === 'alias') return changeAlias(ws, m);
 
   const to = Number(m.to);
   if (!Number.isInteger(to)) return;
@@ -287,7 +334,39 @@ function register(ws, m) {
       if (s.down.size === 0) { clearTimeout(s.timer); s.timer = null; }
     }
   }
-  sendJson(ws, ICE_SERVERS.length ? { t: 'registered', id, sessions: live, ice: ICE_SERVERS } : { t: 'registered', id, sessions: live });
+  const reply = { t: 'registered', id, sessions: live };
+  if (ICE_SERVERS.length) reply.ice = ICE_SERVERS;
+  if (m.alias !== undefined) {
+    const err = setAlias(id, m.alias);
+    if (err) reply.alias_error = err;
+  }
+  const mine = aliasOf(id);
+  if (mine) reply.alias = mine;
+  sendJson(ws, reply);
+}
+
+// a registered device changes or releases its own user name later: {t:'alias', alias} -> {t:'alias', alias|null, error?}
+function changeAlias(ws, m) {
+  const now = Date.now();
+  ws.lookupTimes = ws.lookupTimes.filter((x) => now - x < 60_000);
+  if (ws.lookupTimes.length >= MAX_LOOKUPS_PER_MIN) return sendJson(ws, { t: 'error', code: 'rate_limited' });
+  ws.lookupTimes.push(now);
+  const err = setAlias(ws.id, m.alias);
+  const reply = { t: 'alias', alias: aliasOf(ws.id) };
+  if (err) reply.error = err;
+  sendJson(ws, reply);
+}
+
+// «who is this user name?» - an answer only to a registered device, rate limited, and it says nothing a connect attempt would not.
+function lookup(ws, m) {
+  const now = Date.now();
+  ws.lookupTimes = ws.lookupTimes.filter((x) => now - x < 60_000);
+  if (ws.lookupTimes.length >= MAX_LOOKUPS_PER_MIN) return sendJson(ws, { t: 'error', code: 'rate_limited' });
+  ws.lookupTimes.push(now);
+  const a = normalizeAlias(m.alias);
+  const id = a ? aliases[a] : undefined;
+  if (id === undefined) return sendJson(ws, { t: 'notfound', alias: typeof m.alias === 'string' ? m.alias.slice(0, 40) : '' });
+  sendJson(ws, { t: 'found', alias: a, id, online: online.has(id) });
 }
 
 function connect(ws, m) {
@@ -370,7 +449,9 @@ server.listen(PORT, HOST, () => {
 // reconnect, then exit. Clients reconnect on their own.
 function shutdown(code = 0) {
   clearTimeout(saveTimer);
+  clearTimeout(aliasTimer);
   try { fs.writeFileSync(KEYS_FILE, JSON.stringify(keys)); } catch { /* read-only volume etc. */ }
+  try { fs.writeFileSync(ALIASES_FILE, JSON.stringify(aliases)); } catch { /* read-only volume etc. */ }
   for (const ws of wss.clients) { try { ws.close(1001, 'server restarting'); } catch { /* ignore */ } }
   server.close(() => process.exit(code));
   setTimeout(() => process.exit(code), 3000).unref();
