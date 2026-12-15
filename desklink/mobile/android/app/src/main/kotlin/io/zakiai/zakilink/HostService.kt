@@ -45,7 +45,7 @@ class HostService : Service() {
                         i.getParcelableExtra("data")
                     }
                     val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-                    val p = mpm.getMediaProjection(code, data ?: throw IllegalStateException("no data"))
+                    val p = mpm.getMediaProjection(code, data ?: throw IllegalStateException("no data")) ?: throw IllegalStateException("no projection")
                     HostCapture.attach(this, p)
                 } catch (_: Exception) {
                     // Android refused the foreground service or the projection: the app is told, nothing stays half-open

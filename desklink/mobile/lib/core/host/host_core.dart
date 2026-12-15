@@ -28,7 +28,7 @@ class HostCfg {
   final int quality; // JPEG quality 10..95
   final double scale; // 0.25..1
   @override
-  bool operator ==(Object o) => o is HostCfg && o.fps == fps && o.quality == quality && o.scale == scale;
+  bool operator ==(Object other) => other is HostCfg && other.fps == fps && other.quality == quality && other.scale == scale;
   @override
   int get hashCode => Object.hash(fps, quality, scale);
 }

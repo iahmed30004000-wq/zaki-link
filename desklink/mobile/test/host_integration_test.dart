@@ -46,7 +46,7 @@ class OtherDevice {
         binaries.add(Uint8List.fromList(d));
       }
     });
-    send({'t': 'register', 'id': id, 'key': 'k' * 32, if (alias != null) 'alias': alias});
+    send({'t': 'register', 'id': id, 'key': 'k' * 32, 'alias': ?alias});
     await until(() => texts.any((m) => m['t'] == 'registered'), what: 'registered');
   }
 

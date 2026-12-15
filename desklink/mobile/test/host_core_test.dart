@@ -257,7 +257,7 @@ void main() {
     r.core.onFrame(jpeg);
     expect(r.bin.length, 2, reason: 'window of two pictures, the third waits');
     r.core.onText({'t': 'ctrl', 'from': 7, 'op': 'fa', 'l': f.length});
-    expect(r.platform.calls.contains('request'), true, reason: 'a waiting picture is asked for when room appears');
+    expect(r.bin.length, 3, reason: 'the picture that had to wait goes out when room appears (the one already held, no new trip to Android)');
   });
 
   test('without acks (an old viewer) every picture goes out', () async {
