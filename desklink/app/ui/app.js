@@ -85,6 +85,8 @@ const PALETTE = ['#e8590c', '#1c7ed6', '#2f9e44', '#ae3ec9', '#f08c00', '#0ca678
 const S = {
   ws: null, online: false, wsState: 'off',
   id: store.get('id'), key: store.get('key'), pw: store.get('pw'),
+  alias: store.get('alias'), aliasChosen: store.get('aliasChosen', false),   // the user name (6b): a generated one until the person picks his own
+  lookups: new Map(),   // viewer: lowercase user name -> { opts, timer } waiting for the relay's answer
   server: store.get('server', DEFAULT_SERVER),
   rotate: store.get('rotate', true), remoteLock: store.get('remotelock', false),
   // remote restart / come back (return-gate.js): the PC's owner decides, ON by default, and can switch each off in Settings
@@ -142,6 +144,7 @@ const S = {
 
 if (!S.id || !S.key) { S.id = randomId(); S.key = hex(rand(16)); store.set('id', S.id); store.set('key', S.key); }
 if (!S.pw) { S.pw = randomPassword(); store.set('pw', S.pw); }
+if (!ZLAccount.aliasValid(S.alias)) { S.alias = ZLAccount.randomAlias(rand); S.aliasChosen = false; store.set('alias', S.alias); store.set('aliasChosen', false); }
 
 const HOST_TAB = 'host';
 const sessionsAs = (role) => [...S.sessions.values()].filter((s) => s.role === role);
@@ -227,7 +230,7 @@ function socketGone(reason) {
 }
 // `fresh`: the first registration of this app instance. The relay then drops whatever sessions an earlier
 // instance (restarted by an update, or crashed) left open under our number.
-const register = () => send({ t: 'register', id: S.id, key: S.key, ...(S.registeredOnce ? {} : { fresh: true }) });
+const register = () => send({ t: 'register', id: S.id, key: S.key, alias: S.alias, ...(S.registeredOnce ? {} : { fresh: true }) });
 function scheduleReconnect() {
   clearTimeout(S.reconnectTimer);
   const jitter = Math.random() * 300;
@@ -304,6 +307,7 @@ function onRegistered(m) {
   S.reconnectDelay = 1000; setWsState('on'); startPing();
   S.ice = Array.isArray(m.ice) ? m.ice.filter((e) => e && typeof e === 'object' && e.urls).slice(0, 4) : [];
   S.registeredOnce = true;
+  onAliasAnswer(m);
   logEvent('registered', `relay sessions=${(m.sessions || []).length} local=${S.sessions.size}`);
   const live = new Set(Array.isArray(m.sessions) ? m.sessions : []);
   // The relay still holds sessions this app knows nothing about: it was restarted while they were open.
@@ -337,6 +341,9 @@ function onText(m) {
     case 'pong': S.lastPong = Date.now(); if (S.pingAt) S.serverRtt = Math.round(performance.now() - S.pingAt); S.pingAt = 0; break;
     case 'error': onServerError(m); break;
     case 'offline': if (!retryAuto()) failPending(t('err_offline')); break;
+    case 'found': onFound(m); break;
+    case 'notfound': onNotFound(m); break;
+    case 'alias': onAliasAnswer(m, true); break;
     case 'incoming': onIncoming(m.from); break;
     case 'challenge': onChallenge(m); break;
     case 'auth': onAuth(m); break;
@@ -401,14 +408,28 @@ function onBinary(buf) {
 /* ------------------------------------------------------------------ identity UI */
 function renderIdentity() {
   $('#my-id').textContent = fmtId(S.id);
+  $('#my-user').textContent = S.alias;
   $('#my-pw').textContent = S.pw;
 }
 function newPassword() { S.pw = randomPassword(); store.set('pw', S.pw); renderIdentity(); }
 
 /* ------------------------------------------------------------------ viewer: connect */
 function startConnect(rawId, opts = {}) {
-  const id = Number(String(rawId).replace(/\s+/g, ''));
-  if (!/^\d{9}$/.test(String(id))) return toast(t('err_invalid_id'), true);
+  // the box takes a number, a user name, or a name + password pasted from somebody's «copy» button (6b)
+  const target = ZLAccount.parseTarget(String(rawId));
+  if (!target) return toast(t(/^[\d\s]*$/.test(String(rawId)) ? 'err_invalid_id' : 'err_invalid_target'), true);
+  if (target.kind === 'creds') { opts = { ...opts, pw: target.password }; }
+  if (target.kind === 'alias' || (target.kind === 'creds' && !target.byId)) {
+    const alias = target.kind === 'alias' ? target.alias : target.target;
+    if (alias === S.alias) return toast(t('err_self'), true);
+    if (!S.online) return toast(t('err_not_connected'), true);
+    if (S.lookups.has(alias)) return;
+    const timer = setTimeout(() => { S.lookups.delete(alias); setConnecting(false); toast(t('err_timeout'), true); }, 8000);
+    S.lookups.set(alias, { opts, timer });
+    setConnecting(true);
+    return send({ t: 'lookup', alias });
+  }
+  const id = target.kind === 'id' ? target.id : target.target;
   if (id === S.id) return toast(t('err_self'), true);
   if (S.updating) return toast(t('err_updating_self'), true);
   if (!S.online) return toast(t('err_not_connected'), true);
@@ -419,12 +440,54 @@ function startConnect(rawId, opts = {}) {
   if (S.pending) return;
   // opts.pw: saved password of a contact -> no password dialog (quick connect)
   if (!opts.auto) clearTimeout(S.retryTimer);   // the person decided something else: stop retrying by ourselves
-  S.pending = { to: id, nonce: null, pw: opts.pw || null, pwUsed: false, save: false, savePw: false, typedPw: null,
+  S.pending = { to: id, viaAlias: opts.viaAlias || null, nonce: null, pw: opts.pw || null, pwUsed: false, save: false, savePw: false, typedPw: null,
                 usedPw: opts.pw || null, fromRecall: !!opts.recall, auto: opts.auto || null, quiet: !!opts.quiet,
                 timer: setTimeout(() => { if (!retryAuto()) failPending(t('err_timeout')); }, 90000) };
   markBusy();
   setConnecting(true);
   send({ t: 'connect', to: id });
+}
+// the relay answered «who is this user name?»: go on with the ordinary connect to that number
+function onFound(m) {
+  const w = S.lookups.get(m.alias); if (!w) return;
+  clearTimeout(w.timer); S.lookups.delete(m.alias);
+  setConnecting(false);
+  if (!Number.isInteger(m.id) || m.id < 100000000 || m.id > 999999999) return toast(t('err_unknown_user'), true);
+  if (!m.online) return toast(t('err_offline'), true);
+  startConnect(String(m.id), { ...w.opts, viaAlias: m.alias });
+}
+function onNotFound(m) {
+  const key = typeof m.alias === 'string' ? m.alias.trim().toLowerCase() : '';
+  const w = S.lookups.get(key); if (!w) return;
+  clearTimeout(w.timer); S.lookups.delete(key);
+  setConnecting(false);
+  toast(t('err_unknown_user'), true);
+}
+// the relay's word about OUR name (in `registered`, or after we asked to change it)
+let aliasAsked = false;   // true while the person's own request to change the name is on its way
+function onAliasAnswer(m, answer = false) {
+  const asked = answer && aliasAsked; if (answer) aliasAsked = false;
+  const had = typeof m.alias === 'string' && m.alias !== '';
+  if (had && m.alias !== S.alias) { S.alias = m.alias; store.set('alias', S.alias); }
+  const why = m.alias_error || m.error;
+  if (why) {
+    const chosen = S.aliasChosen || asked;
+    if (!had && why === 'taken') {   // the relay holds no name for us and ours was taken: take a fresh generated one, quietly
+      S.alias = ZLAccount.randomAlias(rand); S.aliasChosen = false; store.set('alias', S.alias); store.set('aliasChosen', false);
+      send({ t: 'alias', alias: S.alias });
+    }
+    if (chosen) toast(t(why === 'taken' ? 'user_taken' : 'user_bad'), true);
+  } else if (asked) toast(t('user_saved'));
+  renderIdentity();
+}
+function changeAlias(raw) {
+  const a = ZLAccount.normalizeAlias(raw);
+  if (!a) return toast(t('user_bad'), true);
+  if (a === S.alias) return;
+  if (!S.online) return toast(t('err_not_connected'), true);
+  aliasAsked = true; S.aliasChosen = true; S.alias = a; store.set('alias', a); store.set('aliasChosen', true);
+  send({ t: 'alias', alias: a });
+  renderIdentity();
 }
 function setConnecting(on) {
   const b = $('#btn-connect');
@@ -454,7 +517,8 @@ function onChallenge(m) {
     });
     return;
   }
-  $('#password-body').textContent = t('password_body', { id: fmtId(m.from) });
+  // when the person typed a name, the dialog shows which number it turned out to be: a look-alike name is seen here
+  $('#password-body').textContent = S.pending?.viaAlias ? t('password_body_alias', { name: S.pending.viaAlias, id: fmtId(m.from) }) : t('password_body', { id: fmtId(m.from) });
   const input = $('#pw-input');
   input.value = '';
   const known = contacts().find((c) => c.id === m.from);
@@ -2736,10 +2800,37 @@ function renderContacts() {
 }
 
 /* ------------------------------------------------------------------ wiring */
-$('#connect-form').addEventListener('submit', (e) => { e.preventDefault(); startConnect($('#remote-id').value); });
+let pastedCred = null;   // a name + password pasted from somebody's «copy» button: { shown, password }
+$('#connect-form').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const v = $('#remote-id').value;
+  const pw = pastedCred && pastedCred.shown === v ? pastedCred.password : null;
+  pastedCred = null;
+  startConnect(v, pw ? { pw } : {});
+});
 $('#remote-id').addEventListener('input', (e) => {
-  const digits = e.target.value.replace(/\D/g, '').slice(0, 9);
-  e.target.value = fmtId(digits);
+  // a number is shown in groups of three; a user name is left exactly as typed
+  const v = e.target.value;
+  if (/^[\d\s]*$/.test(v)) e.target.value = fmtId(v.replace(/\D/g, '').slice(0, 9));
+  if (pastedCred && pastedCred.shown !== e.target.value) pastedCred = null;
+});
+$('#remote-id').addEventListener('paste', (e) => {
+  const c = ZLAccount.parseCredentials(e.clipboardData?.getData('text') || '');
+  if (!c) return;   // an ordinary number or name: the browser pastes it
+  e.preventDefault();
+  const shown = /^\d{9}$/.test(c.target) ? fmtId(c.target) : c.target;
+  $('#remote-id').value = shown;
+  pastedCred = { shown, password: c.password };
+  toast(t('cred_pasted'));
+});
+// the user name: edit it in place; «copy both» puts the name and the password on the clipboard together
+$('#btn-edit-user').addEventListener('click', () => {
+  $('#user-form').hidden = false; $('#user-input').value = S.alias; $('#user-input').focus(); $('#user-input').select();
+});
+$('#user-cancel').addEventListener('click', () => { $('#user-form').hidden = true; });
+$('#user-form').addEventListener('submit', (e) => { e.preventDefault(); changeAlias($('#user-input').value); $('#user-form').hidden = true; });
+$('#btn-copy-cred').addEventListener('click', async () => {
+  try { await navigator.clipboard.writeText(ZLAccount.copyText(S.alias, S.pw)); toast(t('cred_copied')); } catch { toast(t('copy_fail'), true); }
 });
 $('#btn-newpw').addEventListener('click', () => { newPassword(); toast(t('new_password')); });
 for (const b of document.querySelectorAll('[data-copy]')) {

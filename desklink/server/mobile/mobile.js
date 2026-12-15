@@ -136,6 +136,8 @@
       case 'peer': onPeer(m); break;
       case 'error': onServerError(m); break;
       case 'offline': failPending(t('err_offline')); break;
+      case 'found': onFound(m); break;
+      case 'notfound': onNotFound(m); break;
       case 'challenge': onChallenge(m); break;
       case 'accept': onAccept(m); break;
       case 'reject': if (S.pending && m.from === S.pending.to && !retryUpdating(S.pending, m.reason)) failPending(t(P.rejectKey(m.reason)), false); break;
@@ -178,27 +180,69 @@
   }
 
   /* ------------------------------------------------------------------ connect / handshake */
+  $('#in-id').addEventListener('paste', (e) => {
+    // «name password» pasted in one go: the password goes to its own (hidden) box, only the name stays in view
+    const c = P.parseTarget((e.clipboardData && e.clipboardData.getData('text')) || '');
+    if (!c || c.kind !== 'creds') return;
+    e.preventDefault();
+    $('#in-id').value = c.byId ? String(c.target).replace(/(\d{3})(?=\d)/g, '$1 ') : c.target;
+    $('#in-pw').value = c.password;
+  });
   $('#in-id').addEventListener('input', (e) => {
-    const d = e.target.value.replace(/\D/g, '').slice(0, 9);
-    e.target.value = d.replace(/(\d{3})(?=\d)/g, '$1 ');
+    // a number is shown in groups of three; a user name (or a pasted name + password) is left as typed
+    const v = e.target.value;
+    const c = P.parseTarget(v);
+    if (c && c.kind === 'creds' && /اسم المستخدم|كلمة السر/.test(v)) {   // «copy» button text pasted: fill both boxes
+      e.target.value = c.byId ? String(c.target).replace(/(\d{3})(?=\d)/g, '$1 ') : c.target;
+      $('#in-pw').value = c.password;
+      return;
+    }
+    if (/^[\d\s]*$/.test(v)) e.target.value = v.replace(/\D/g, '').slice(0, 9).replace(/(\d{3})(?=\d)/g, '$1 ');
   });
   $('#form').addEventListener('submit', (e) => { e.preventDefault(); startConnect(); });
   function setConnecting(on, label) {
     const b = $('#btn-connect');
     b.disabled = on; b.textContent = label || t(on ? 'connecting' : 'connect');
   }
+  const lookups = new Map();   // user name -> { pw, timer } waiting for the relay's answer
   function startConnect() {
     showErr('');
-    const id = Number($('#in-id').value.replace(/\s+/g, ''));
-    if (!/^\d{9}$/.test(String(id))) return showErr(t('err_invalid_id'));
-    const pw = P.normPw($('#in-pw').value);
+    const raw = $('#in-id').value;
+    const target = P.parseTarget(raw);
+    if (!target) return showErr(t(/^[\d\s]*$/.test(raw) ? 'err_invalid_id' : 'err_invalid_target'));
+    const pw = P.normPw(target.kind === 'creds' ? target.password : $('#in-pw').value);
     if (!pw) return showErr(t('err_no_password'));
-    if (id === S.id) return showErr(t('err_self'));
     if (!S.online) return showErr(t('err_not_connected'));
     if (S.pending || S.sess) return;
+    if (target.kind === 'alias' || (target.kind === 'creds' && !target.byId)) {
+      const alias = target.kind === 'alias' ? target.alias : target.target;
+      if (lookups.has(alias)) return;
+      lookups.set(alias, { pw, timer: setTimeout(() => { lookups.delete(alias); setConnecting(false); showErr(t('err_timeout')); }, 8000) });
+      setConnecting(true);
+      return send({ t: 'lookup', alias });
+    }
+    connectTo(target.kind === 'id' ? target.id : target.target, pw);
+  }
+  function connectTo(id, pw) {
+    if (id === S.id) return showErr(t('err_self'));
     S.pending = { to: id, pw, nonce: null, timer: setTimeout(() => failPending(t('err_timeout')), 90000) };
     setConnecting(true);
     send({ t: 'connect', to: id });
+  }
+  function onFound(m) {
+    const w = lookups.get(m.alias); if (!w) return;
+    clearTimeout(w.timer); lookups.delete(m.alias);
+    if (!Number.isInteger(m.id) || m.id < 100000000 || m.id > 999999999) { setConnecting(false); return showErr(t('err_unknown_user')); }
+    if (!m.online) { setConnecting(false); return showErr(t('err_offline')); }
+    if (S.pending || S.sess) { setConnecting(false); return; }
+    connectTo(Number(m.id), w.pw);
+  }
+  function onNotFound(m) {
+    const key = typeof m.alias === 'string' ? m.alias.trim().toLowerCase() : '';
+    const w = lookups.get(key); if (!w) return;
+    clearTimeout(w.timer); lookups.delete(key);
+    setConnecting(false);
+    showErr(t('err_unknown_user'));
   }
   // the host is installing an update: stay in "connecting", say so, and ask again in a few seconds (the password is already here)
   function retryUpdating(p, reason) {

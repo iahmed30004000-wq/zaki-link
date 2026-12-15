@@ -31,7 +31,8 @@ const shim = (cfg) => `(() => {
   try {
     const set = (k, v) => localStorage.setItem('dl.' + k, JSON.stringify(v));
     set('id', CFG.id); set('key', CFG.key); set('pw', CFG.pw); set('server', CFG.server);
-    if (!sessionStorage.getItem('zl.init')) { sessionStorage.setItem('zl.init', '1'); localStorage.removeItem('dl.autostart_decided'); localStorage.removeItem('zl.return'); localStorage.removeItem('zl.trust'); for (const k of ['trust', 'rec', 'recfps', 'recseg', 'reccap', 'mv', 'mvmax', 'mvptr', 'mvmode', 'mvlbl']) localStorage.removeItem('dl.' + k); }   // a clean install; a reload keeps what the app saved
+    if (!sessionStorage.getItem('zl.init')) { sessionStorage.setItem('zl.init', '1'); localStorage.removeItem('dl.alias'); localStorage.removeItem('dl.aliasChosen'); localStorage.removeItem('dl.autostart_decided'); localStorage.removeItem('zl.return'); localStorage.removeItem('zl.trust'); for (const k of ['trust', 'rec', 'recfps', 'recseg', 'reccap', 'mv', 'mvmax', 'mvptr', 'mvmode', 'mvlbl']) localStorage.removeItem('dl.' + k); }   // a clean install; a reload keeps what the app saved
+    if (CFG.alias) { set('alias', CFG.alias); set('aliasChosen', true); }   // a chosen user name (6b); without it the app makes its own
     if (CFG.autostartDecided) set('autostart_decided', true);   // this scenario is about the Settings switch itself, not the first-start default (see the return scenario)
     set('direct', CFG.direct); set('h264', CFG.h264); set('unattended', true); set('rotate', false);
   } catch { /* about:blank */ }
@@ -1119,6 +1120,47 @@ async function panelScenario() {
 }
 
 
+
+/* ---------------------------------------------------------------- user names (6b): every device has one, connect by name, copy both, change it */
+async function accountScenario() {
+  const L = (x) => `user names: ${x}`;
+  const common = { server: `ws://127.0.0.1:${RELAY}`, pw: 'TESTPW12', direct: false, h264: false, autostartDecided: true };
+  const host = await openPage(`http://localhost:${PORT}/index.html`, { ...common, id: 111111111, key: 'h'.repeat(32), name: 'HOSTPC', alias: 'Host-PC' });
+  const view = await openPage(`http://127.0.0.1:${PORT}/index.html`, { ...common, id: 222222222, key: 'v'.repeat(32), name: 'VIEWPC' });
+  try {
+    check(L('both pages online'), (await host.until('S.online')) && (await view.until('S.online')));
+    check(L('a device with no name made itself one'), (await view.ev('/^zaki-[a-z2-9]{5}$/.test(document.querySelector("#my-user").textContent)')) === true);
+    check(L('the chosen name is shown, lower case'), (await host.ev('document.querySelector("#my-user").textContent')) === 'host-pc');
+    // unknown name: told, nothing connects
+    await view.ev('startConnect("nobody-here"); 1');
+    check(L('an unknown name says so'), await view.until('document.querySelector("#toasts").textContent.includes("ما في جهاز بهذا الاسم")', 6000));
+    check(L('the connect button is free again'), (await view.ev('document.querySelector("#btn-connect").disabled')) === false);
+    // the copy button puts name and password together
+    await host.ev('window.__copied = null; Object.defineProperty(navigator, "clipboard", { value: { writeText: async (t) => { window.__copied = t; } }, configurable: true }); document.querySelector("#btn-copy-cred").click(); 1');
+    check(L('«copy» puts the name and the password on the clipboard together'), await host.until('window.__copied === "اسم المستخدم: host-pc\\nكلمة السر: TESTPW12"', 3000), await host.ev('window.__copied'));
+    // connect with what the copy button made (name + password pasted as one text)
+    const pasted = await host.ev('window.__copied');
+    await view.ev(`startConnect(${JSON.stringify(pasted)}); 1`);
+    check(L('name + password in one text: in, without asking for the password'), (await host.until('S.sessions.size === 1 && S.role === "host"')) && (await view.until('S.sessions.size === 1 && S.role === "viewer" && S.sessions.get(111111111).waiting === false')));
+    await view.ev('endSession(111111111, "closed"); 1');
+    await host.until('S.sessions.size === 0');
+    // by name only (any letter case): the password is asked, then in
+    await view.ev('startConnect("HOST-pc"); 1');
+    check(L('by name only: the password dialog opens'), await view.until('document.querySelector("#dlg-password").open', 8000));
+    // change the name; a taken one is refused and the old one stays
+    await view.ev('failPending("x"); 1');   // drop the pending connect to the host: a pair of devices holds one session at a time
+    await view.ev('document.querySelector("#btn-edit-user").click(); document.querySelector("#user-input").value = "host-pc"; document.querySelector("#user-form").requestSubmit(); 1');
+    check(L('a name somebody holds is refused'), await view.until('document.querySelector("#toasts").textContent.includes("مستعمل")', 5000));
+    check(L('and the old name stays'), (await view.ev('/^zaki-/.test(S.alias)')) === true, await view.ev('S.alias + " / " + document.querySelector("#my-user").textContent'));
+    await view.ev('document.querySelector("#btn-edit-user").click(); document.querySelector("#user-input").value = "View-PC"; document.querySelector("#user-form").requestSubmit(); 1');
+    check(L('a free name is taken'), await view.until('S.alias === "view-pc" && document.querySelector("#my-user").textContent === "view-pc"', 5000));
+    await sleep(500);
+    await host.ev('startConnect("view-pc"); 1');
+    check(L('the other device now finds it by the new name'), await host.until('document.querySelector("#dlg-password").open', 8000));
+    check(L('no page errors'), host.logs.length === 0 && view.logs.length === 0, [host.logs, view.logs]);
+  } finally { await host.close(); await view.close(); }
+}
+
 /* ---------------------------------------------------------------- more than one mouse: several viewers, pointers, who holds the control */
 async function multiScenario() {
   const L = (x) => `more than one mouse: ${x}`;
@@ -1356,6 +1398,7 @@ try {
   else if (process.env.ONLY === 'mvview') await mvViewerScenario();
   else if (process.env.ONLY === 'multi+mvview') { await multiScenario(); await mvViewerScenario(); }
   else if (process.env.ONLY === 'ptr') await ptrScenario();
+  else if (process.env.ONLY === 'account') await accountScenario();
   else if (process.env.ONLY === 'uac') await uacScenario();
   else if (process.env.ONLY === 'trust') await trustScenario();
   else if (process.env.ONLY === 'svc') await svcScenario();
@@ -1374,6 +1417,7 @@ try {
     await recViewerScenario();
     await connScenario();
     await panelScenario();
+    await accountScenario();
     await multiScenario();
     await mvViewerScenario();
     await ptrScenario();

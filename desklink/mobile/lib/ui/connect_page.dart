@@ -2,6 +2,7 @@
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../core/account_gate.dart';
 import '../core/device_book.dart';
 import '../core/protocol.dart';
 import '../core/relay.dart';
@@ -12,6 +13,9 @@ import 'settings_page.dart';
 import 'update_banner.dart';
 import 'theme.dart';
 
+final RegExp _digitsAndSpaces = RegExp(r'^[\d\s]*$');
+final RegExp _nonDigit = RegExp(r'\D');
+
 /// Shows 123456789 as "123 456 789" while the person types.
 class IdFormatter extends TextInputFormatter {
   @override
@@ -19,7 +23,9 @@ class IdFormatter extends TextInputFormatter {
     TextEditingValue old,
     TextEditingValue next,
   ) {
-    final d = next.text.replaceAll(RegExp(r'\D'), '');
+    // a user name (or a pasted name + password) is left exactly as typed; only a number is shown in groups of three
+    if (!_digitsAndSpaces.hasMatch(next.text)) return next;
+    final d = next.text.replaceAll(_nonDigit, '');
     final digits = d.length > 9 ? d.substring(0, 9) : d;
     final text = fmtId(digits);
     return TextEditingValue(
@@ -50,8 +56,20 @@ class _ConnectPageState extends State<ConnectPage> {
   void initState() {
     super.initState();
     _prefill();
+    _id.addListener(_onIdText);
     c.devices.addListener(_loadSaved);
     _loadSaved();
+  }
+
+  /// A name + password pasted from the other device's «copy» button fills both boxes.
+  void _onIdText() {
+    final text = _id.text;
+    if (!text.contains(kLabelUser) && !text.contains(kLabelPw)) return;
+    final cred = parseCredentials(text);
+    if (cred == null) return;
+    _id.text = cred.id != null ? fmtId('${cred.id}') : cred.alias!;
+    _pw.text = cred.password!;
+    setState(() => _hint = t('cred_pasted'));
   }
 
   Future<void> _loadSaved() async {
@@ -75,6 +93,7 @@ class _ConnectPageState extends State<ConnectPage> {
 
   @override
   void dispose() {
+    _id.removeListener(_onIdText);
     c.devices.removeListener(_loadSaved);
     _pwFocus.dispose();
     _id.dispose();
@@ -334,11 +353,13 @@ class _ConnectPageState extends State<ConnectPage> {
                     key: const ValueKey('in-id'),
                     controller: _id,
                     enabled: !busy,
-                    keyboardType: TextInputType.number,
+                    keyboardType: TextInputType.text,
+                    autocorrect: false,
+                    enableSuggestions: false,
                     textAlign: TextAlign.center,
                     textDirection: TextDirection.ltr,
                     style: const TextStyle(fontSize: 22, letterSpacing: 2),
-                    inputFormatters: [IdFormatter()],
+                    inputFormatters: [LengthLimitingTextInputFormatter(300), IdFormatter()],
                     decoration: InputDecoration(
                       labelText: t('remote_id'),
                       border: const OutlineInputBorder(),

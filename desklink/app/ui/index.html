@@ -15,6 +15,7 @@
   <script src="link-gate.js" defer></script>
   <script src="mv-gate.js" defer></script>
   <script src="return-gate.js" defer></script>
+  <script src="account-gate.js" defer></script>
   <script src="trust-gate.js" defer></script>
   <script src="blank-gate.js" defer></script>
   <script src="rec-gate.js" defer></script>
@@ -30,6 +31,7 @@
     <button type="button" class="btn small danger" id="rec-stop" data-i18n="rec_stop"></button>
   </div>
   <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <symbol id="i-edit" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M4 20h4L19 9l-4-4L4 16zM13 7l4 4"/></symbol>
     <symbol id="i-copy" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M9 9h10v10H9zM5 15V5h10"/></symbol>
     <symbol id="i-refresh" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/></symbol>
     <symbol id="i-gear" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1 7 17M17 7l2.1-2.1"/></g></symbol>
@@ -69,6 +71,21 @@
       <h2 id="t-my" data-i18n="my_desk"></h2>
 
       <div class="field">
+        <span class="label" id="l-user" data-i18n="your_user"></span>
+        <div class="bigrow">
+          <output id="my-user" class="big" aria-labelledby="l-user" dir="ltr">---</output>
+          <button type="button" class="icon-btn" data-copy="my-user" data-i18n-label="copy" data-i18n-title="copy"><svg><use href="#i-copy"/></svg></button>
+          <button type="button" class="icon-btn" id="btn-edit-user" data-i18n-label="user_edit" data-i18n-title="user_edit"><svg><use href="#i-edit"/></svg></button>
+        </div>
+        <form id="user-form" class="row" autocomplete="off" hidden>
+          <input id="user-input" class="input" dir="ltr" maxlength="24" autocapitalize="off" spellcheck="false" aria-labelledby="l-user">
+          <button type="submit" class="btn small primary" data-i18n="user_save"></button>
+          <button type="button" class="btn small" id="user-cancel" data-i18n="cancel"></button>
+        </form>
+        <button type="button" class="btn small" id="btn-copy-cred"><svg class="ico" aria-hidden="true"><use href="#i-copy"/></svg><span data-i18n="cred_copy"></span></button>
+      </div>
+
+      <div class="field">
         <span class="label" id="l-id" data-i18n="your_id"></span>
         <div class="bigrow">
           <output id="my-id" class="big" aria-labelledby="l-id" dir="ltr">--- --- ---</output>
@@ -93,7 +110,7 @@
       <form id="connect-form" autocomplete="off">
         <label class="label" for="remote-id" data-i18n="remote_id"></label>
         <div class="bigrow">
-          <input id="remote-id" class="big input" dir="ltr" inputmode="numeric" maxlength="11" placeholder="000 000 000" required>
+          <input id="remote-id" class="big input" dir="ltr" inputmode="text" maxlength="300" autocapitalize="off" spellcheck="false" placeholder="000 000 000" data-i18n-ph="remote_ph" required>
           <button type="submit" class="btn primary" id="btn-connect" data-i18n="connect"></button>
         </div>
       </form>
