@@ -10,16 +10,24 @@ import android.os.Environment
 import android.provider.MediaStore
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
 
 class MainActivity : FlutterActivity() {
     private val files = FileBridge(this)
     private val notify = NotifyBridge(this)
+    private val host = HostBridge(this)
 
     @Suppress("DEPRECATION")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (host.onActivityResult(requestCode, resultCode, data)) return
         if (!files.onActivityResult(requestCode, resultCode, data)) super.onActivityResult(requestCode, resultCode, data)
+    }
+
+    override fun onDestroy() {
+        host.shutdown()
+        super.onDestroy()
     }
 
     @Suppress("DEPRECATION")
@@ -33,6 +41,9 @@ class MainActivity : FlutterActivity() {
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "io.zakiai.zakilink/files").setMethodCallHandler(files::handle)
         // The chat notification while the app is away (lib/core/notify.dart): asks Android's permission only when the person switches it on.
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "io.zakiai.zakilink/notify").setMethodCallHandler(notify::handle)
+        // The phone as a host (lib/core/host/): looking at and touching THIS phone from another device, only after its owner allowed it.
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "io.zakiai.zakilink/host").setMethodCallHandler(host::handle)
+        EventChannel(flutterEngine.dartExecutor.binaryMessenger, "io.zakiai.zakilink/host_events").setStreamHandler(host)
         // The app's own update (lib/core/app_update.dart): the folder the downloaded APK is kept in, and the hand-over to Android's installer.
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "io.zakiai.zakilink/update").setMethodCallHandler { call, result ->
             when (call.method) {

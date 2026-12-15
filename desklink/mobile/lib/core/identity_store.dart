@@ -63,6 +63,7 @@ Identity newIdentity([Random? rnd]) {
 class IdentityStore {
   IdentityStore(this._s);
   final SecretStore _s;
+  static const _hostPwKey = 'host_pw', _hostAliasKey = 'host_alias';
   static const _idKey = 'relay_id', _secKey = 'relay_key', _pwPrefix = 'pw_', _retKey = 'return_token', _trustPrefix = 'trust_', _trustIdx = 'trust_ids';
 
   /// The stored identity, or a new one (which is stored at once).
@@ -127,6 +128,12 @@ class IdentityStore {
     final ids = await trustIds();
     if (ids.contains(host)) await _s.write(_trustIdx, jsonEncode(ids.where((e) => e != host).toList()));
   }
+
+  // ---- the phone as a HOST (step 9): its own password (what a person types to look at THIS phone) and its user name. Secure store, never preferences.
+  Future<String?> hostPassword() => _s.read(_hostPwKey);
+  Future<void> saveHostPassword(String pw) => _s.write(_hostPwKey, pw);
+  Future<String?> hostAlias() => _s.read(_hostAliasKey);
+  Future<void> saveHostAlias(String a) => _s.write(_hostAliasKey, a);
 
   Future<void> clearAllTrust() async {
     for (final id in await trustIds()) {

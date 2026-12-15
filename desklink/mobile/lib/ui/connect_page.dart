@@ -9,6 +9,7 @@ import '../core/relay.dart';
 import '../core/viewer.dart';
 import '../l10n/ar.dart';
 import 'device_name_dialog.dart';
+import 'host_page.dart';
 import 'settings_page.dart';
 import 'update_banner.dart';
 import 'theme.dart';
@@ -253,7 +254,7 @@ class _ConnectPageState extends State<ConnectPage> {
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
-      listenable: Listenable.merge([c, c.devices]),
+      listenable: Listenable.merge([c, c.devices, if (c.host != null) c.host!]),
       builder: (context, _) {
         final busy = c.connecting;
         final state = c.wsState;
@@ -288,6 +289,17 @@ class _ConnectPageState extends State<ConnectPage> {
               ],
             ),
             actions: [
+              if (c.host != null)
+                IconButton(
+                  key: const ValueKey('b-host'),
+                  tooltip: t('host_open'),
+                  icon: Icon(c.host!.on ? Icons.screen_share : Icons.screen_share_outlined),
+                  onPressed: () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => HostPage(controller: c),
+                    ),
+                  ),
+                ),
               IconButton(
                 key: const ValueKey('b-settings'),
                 tooltip: t('settings'),

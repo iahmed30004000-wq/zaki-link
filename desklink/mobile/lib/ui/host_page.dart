@@ -1,0 +1,288 @@
+// «Share this phone» (step 9): the switch, the phone's number / user name / password to give to the other person, whether touches are
+// possible, and who is looking right now. OFF every time the app starts. Everything that matters is a plain sentence.
+import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../core/account_gate.dart';
+import '../core/host/host_controller.dart';
+import '../core/host/host_core.dart';
+import '../core/protocol.dart';
+import '../core/viewer.dart';
+import '../l10n/ar.dart';
+import 'theme.dart';
+
+class HostPage extends StatefulWidget {
+  const HostPage({super.key, required this.controller});
+  final ViewerController controller;
+  @override
+  State<HostPage> createState() => _HostPageState();
+}
+
+class _HostPageState extends State<HostPage> with WidgetsBindingObserver {
+  bool _show = false;
+
+  ViewerController get c => widget.controller;
+  HostController get h => c.host!;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    h.refreshState();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // back from Android's accessibility settings: look again
+    if (state == AppLifecycleState.resumed) h.refreshState();
+  }
+
+  void _say(String key) => ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(t(key))));
+
+  Future<void> _editName() async {
+    final ctl = TextEditingController(text: h.alias);
+    final v = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(t('host_edit_user')),
+        content: TextField(
+          key: const ValueKey('host-user-field'),
+          controller: ctl,
+          autofocus: true,
+          maxLength: 24,
+          decoration: InputDecoration(helperText: t('host_user_hint')),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: Text(t('no'))),
+          FilledButton(onPressed: () => Navigator.pop(ctx, ctl.text), child: Text(t('yes'))),
+        ],
+      ),
+    );
+    ctl.dispose();
+    if (v == null) return;
+    final err = await h.setAlias(v);
+    if (err != null && mounted) _say(err);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: Listenable.merge([h, c]),
+      builder: (context, _) {
+        return Scaffold(
+          appBar: AppBar(backgroundColor: kBarColor, title: Text(t('host_title'))),
+          body: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 560),
+              child: ListView(
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
+                children: [
+                  Text(t('host_intro')),
+                  const SizedBox(height: 8),
+                  SwitchListTile(
+                    key: const ValueKey('host-switch'),
+                    title: Text(t('host_switch')),
+                    subtitle: Text(t(h.on ? 'host_on' : 'host_off')),
+                    value: h.on,
+                    onChanged: h.starting
+                        ? null
+                        : (v) async {
+                            if (v) {
+                              await h.turnOn();
+                            } else {
+                              await h.turnOff();
+                            }
+                          },
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 16),
+                    child: Text(t('host_switch_hint'), style: const TextStyle(fontSize: 12, color: kMutedColor)),
+                  ),
+                  if (h.error != null)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+                      child: Text(t(h.error!), key: const ValueKey('host-error'), style: const TextStyle(color: Color(0xFFE5675A))),
+                    ),
+                  const Divider(height: 28),
+                  _Line(label: t('host_number'), value: fmtId(c.me.id), k: 'host-number'),
+                  _Line(
+                    label: t('host_user'),
+                    value: h.alias,
+                    k: 'host-user',
+                    trailing: IconButton(key: const ValueKey('host-edit-user'), tooltip: t('host_edit_user'), icon: const Icon(Icons.edit), onPressed: _editName),
+                  ),
+                  _Line(
+                    label: t('host_pw'),
+                    // hidden while somebody is looking: what is on this screen is on theirs too
+                    value: _show && !h.inSession ? h.password : '••••••••••••',
+                    k: 'host-pw',
+                    trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+                      IconButton(
+                        key: const ValueKey('host-show-pw'),
+                        tooltip: t(_show ? 'hide_password' : 'show_password'),
+                        icon: Icon(_show ? Icons.visibility_off : Icons.visibility),
+                        onPressed: h.inSession ? null : () => setState(() => _show = !_show),
+                      ),
+                      IconButton(
+                      key: const ValueKey('host-new-pw'),
+                      tooltip: t('host_new_pw'),
+                      icon: const Icon(Icons.refresh),
+                      onPressed: () async {
+                        await h.renewPassword();
+                        if (mounted) _say('host_new_pw_done');
+                      },
+                    ),
+                    ]),
+                  ),
+                  const SizedBox(height: 8),
+                  OutlinedButton.icon(
+                    key: const ValueKey('host-copy'),
+                    icon: const Icon(Icons.copy),
+                    label: Text(t('host_copy')),
+                    onPressed: h.inSession
+                        ? null
+                        : () async {
+                      await Clipboard.setData(ClipboardData(text: copyText(h.alias, h.password)));
+                      if (mounted) _say('host_copied');
+                    },
+                  ),
+                  const Divider(height: 28),
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: Text(t('host_control')),
+                    subtitle: Text(t(h.accessibilityOn ? 'host_control_on' : 'host_control_off'), key: const ValueKey('host-control-state')),
+                    leading: Icon(h.accessibilityOn ? Icons.check_circle : Icons.info_outline, color: h.accessibilityOn ? const Color(0xFF1F9D55) : kMutedColor),
+                  ),
+                  if (!h.accessibilityOn)
+                    Align(
+                      alignment: AlignmentDirectional.centerStart,
+                      child: TextButton(
+                        key: const ValueKey('host-open-accessibility'),
+                        onPressed: h.device.openAccessibilitySettings,
+                        child: Text(t('host_control_open')),
+                      ),
+                    ),
+                  const Divider(height: 28),
+                  Text(t('host_sessions'), style: const TextStyle(fontWeight: FontWeight.w700)),
+                  const SizedBox(height: 6),
+                  if (h.core.sessions.isEmpty) Text(t('host_none'), style: const TextStyle(color: kMutedColor)),
+                  for (final s in h.core.sessions)
+                    ListTile(
+                      key: ValueKey('host-session-${s.id}'),
+                      contentPadding: EdgeInsets.zero,
+                      title: Text(s.name.isNotEmpty ? s.name : fmtId(s.id)),
+                      subtitle: Text(t(s.grant == HostGrant.control ? 'host_with_control' : 'host_view_only')),
+                      trailing: TextButton(
+                        key: ValueKey('host-end-${s.id}'),
+                        onPressed: () => h.endSession(s.id),
+                        child: Text(t('host_end')),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _Line extends StatelessWidget {
+  const _Line({required this.label, required this.value, required this.k, this.trailing});
+  final String label;
+  final String value;
+  final String k;
+  final Widget? trailing;
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      child: Row(
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(label, style: const TextStyle(fontSize: 12, color: kMutedColor)),
+                // numbers and Latin names read left to right even in the right-to-left screen
+                Directionality(
+                  textDirection: TextDirection.ltr,
+                  child: SelectableText(value, key: ValueKey(k), style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w600, letterSpacing: 1.5)),
+                ),
+              ],
+            ),
+          ),
+          if (trailing != null) trailing!,
+        ],
+      ),
+    );
+  }
+}
+
+/// The question on top of everything (any screen): somebody typed the right password; the person decides, every time.
+class HostAskLayer extends StatelessWidget {
+  const HostAskLayer({super.key, required this.host, required this.child});
+  final HostController? host;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final h = host;
+    if (h == null) return child;
+    return ListenableBuilder(
+      listenable: h,
+      builder: (context, _) {
+        final q = h.ask;
+        return Stack(
+          children: [
+            child,
+            if (q != null)
+              Positioned.fill(
+                child: Material(
+                  key: const ValueKey('host-ask'),
+                  color: const Color(0xCC000000),
+                  child: Center(
+                    child: Padding(
+                      padding: const EdgeInsets.all(24),
+                      child: Container(
+                        constraints: const BoxConstraints(maxWidth: 420),
+                        padding: const EdgeInsets.all(20),
+                        decoration: BoxDecoration(color: kBarColor, borderRadius: BorderRadius.circular(14)),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            Text(t('host_ask_title'), style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
+                            const SizedBox(height: 8),
+                            Text(t('host_ask_who', {'id': fmtId(q.viewer)}), key: const ValueKey('host-ask-who'), style: const TextStyle(fontWeight: FontWeight.w600)),
+                            const SizedBox(height: 4),
+                            Text(t('host_ask_body')),
+                            const SizedBox(height: 16),
+                            FilledButton(key: const ValueKey('host-ask-view'), onPressed: () => h.answer(HostGrant.view), child: Text(t('host_ask_view'))),
+                            if (q.canControl) ...[
+                              const SizedBox(height: 8),
+                              FilledButton(key: const ValueKey('host-ask-control'), onPressed: () => h.answer(HostGrant.control), child: Text(t('host_ask_control'))),
+                              Padding(padding: const EdgeInsets.only(top: 4), child: Text(t('host_ask_warn'), style: const TextStyle(fontSize: 12, color: kMutedColor))),
+                            ],
+                            const SizedBox(height: 8),
+                            OutlinedButton(key: const ValueKey('host-ask-deny'), onPressed: () => h.answer(HostGrant.deny), child: Text(t('host_ask_deny'))),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        );
+      },
+    );
+  }
+}
