@@ -48,6 +48,7 @@ const DRAINED_BUFFER = 128 * 1024;                              // ...and ask fo
 const MAX_AUDIO_BUFFER = 256 * 1024;
 const MAX_CLIENTS = Number(process.env.MAX_CLIENTS || 20_000);
 const MAX_PENDING_PER_VIEWER = 5;
+const MAX_ALIASES = Number(process.env.MAX_ALIASES || 50_000);   // user names kept at most (a full table answers `full`)
 const MAX_LOOKUPS_PER_MIN = 20;                                 // user-name lookups per socket per minute
 const MAX_RTC_BYTES = 16 * 1024;                                // an SDP/ICE signaling message is a few KB at most
 const RTC_RATE = 60;                                            // rtc messages per session and sender per 10 s
@@ -95,15 +96,15 @@ function saveKeys() {
 const aliases = Object.create(null);
 /** reverse map id -> name, so «what is this device's name?» is not a scan of every name */
 const aliasById = new Map();
-try {
-  for (const [a, id] of Object.entries(JSON.parse(fs.readFileSync(ALIASES_FILE, 'utf8')))) {
-    if (typeof id === 'number' && Number.isInteger(id) && !aliasById.has(id)) { aliases[a] = id; aliasById.set(id, a); }
-  }
-} catch { /* first run */ }
 let aliasTimer = null;
+// written to a temporary file and renamed, so a crash in the middle never leaves a half file
+function writeAliases() {
+  const tmp = ALIASES_FILE + '.tmp';
+  fs.writeFile(tmp, JSON.stringify(aliases), (e) => { if (!e) fs.rename(tmp, ALIASES_FILE, () => {}); });
+}
 function saveAliases() {
   clearTimeout(aliasTimer);
-  aliasTimer = setTimeout(() => { fs.writeFile(ALIASES_FILE, JSON.stringify(aliases), () => {}); }, 500);
+  aliasTimer = setTimeout(writeAliases, 500);
 }
 // 3..24 letters (Latin, digits, Arabic), dots, dashes, underscores; at least one non-digit so a name can never be mistaken for an id
 const ALIAS_RE = /^[a-z0-9\u0621-\u064A][a-z0-9\u0621-\u064A._-]{2,23}$/;
@@ -113,6 +114,12 @@ function normalizeAlias(v) {
   return ALIAS_RE.test(a) && !/^\d+$/.test(a) ? a : null;
 }
 const aliasOf = (id) => aliasById.get(id) || null;
+try {
+  for (const [a, id] of Object.entries(JSON.parse(fs.readFileSync(ALIASES_FILE, 'utf8')))) {
+    if (typeof id === 'number' && Number.isInteger(id) && !aliasById.has(id) && normalizeAlias(a) === a) { aliases[a] = id; aliasById.set(id, a); }
+  }
+} catch { /* first run */ }
+
 /** claim / change / release the name of `id`; returns an error code or null */
 function setAlias(id, raw) {
   if (raw === '' || raw === null) {
@@ -127,6 +134,7 @@ function setAlias(id, raw) {
   const had = aliasOf(id);
   if (had === a) return null;
   if (had) delete aliases[had];
+  if (!had && aliasById.size >= MAX_ALIASES) return 'full';
   aliases[a] = id;
   aliasById.set(id, a);
   saveAliases();

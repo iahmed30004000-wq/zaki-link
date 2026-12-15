@@ -13,6 +13,9 @@ import 'settings_page.dart';
 import 'update_banner.dart';
 import 'theme.dart';
 
+final RegExp _digitsAndSpaces = RegExp(r'^[\d\s]*$');
+final RegExp _nonDigit = RegExp(r'\D');
+
 /// Shows 123456789 as "123 456 789" while the person types.
 class IdFormatter extends TextInputFormatter {
   @override
@@ -21,8 +24,8 @@ class IdFormatter extends TextInputFormatter {
     TextEditingValue next,
   ) {
     // a user name (or a pasted name + password) is left exactly as typed; only a number is shown in groups of three
-    if (!RegExp(r'^[\d\s]*$').hasMatch(next.text)) return next;
-    final d = next.text.replaceAll(RegExp(r'\D'), '');
+    if (!_digitsAndSpaces.hasMatch(next.text)) return next;
+    final d = next.text.replaceAll(_nonDigit, '');
     final digits = d.length > 9 ? d.substring(0, 9) : d;
     final text = fmtId(digits);
     return TextEditingValue(
@@ -356,7 +359,7 @@ class _ConnectPageState extends State<ConnectPage> {
                     textAlign: TextAlign.center,
                     textDirection: TextDirection.ltr,
                     style: const TextStyle(fontSize: 22, letterSpacing: 2),
-                    inputFormatters: [IdFormatter()],
+                    inputFormatters: [LengthLimitingTextInputFormatter(120), IdFormatter()],
                     decoration: InputDecoration(
                       labelText: t('remote_id'),
                       border: const OutlineInputBorder(),
