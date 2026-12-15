@@ -159,6 +159,15 @@ void main() {
     expect(r.core.sessions.length, 1);
   });
 
+  test('a picture that arrives after the last viewer left is not kept for the next one', () async {
+    final r = Rig();
+    await r.join(7);
+    r.core.endSession(7);
+    r.core.onFrame(Uint8List.fromList([5, 5, 5])); // late, still on its way from Android
+    await r.join(8);
+    expect(r.bin, isEmpty, reason: 'no old screen is sent to a new viewer');
+  });
+
   test('a handshake nobody finishes dies after two minutes', () {
     final r = Rig();
     r.core.onIncoming(7);
@@ -202,9 +211,15 @@ void main() {
     final r = Rig();
     await r.join(7);
     for (var i = 0; i < 6; i++) {
+      r.now += 200; // slower than its own frame rate: all of them go
       r.core.onFrame(Uint8List.fromList([1, 2, 3]));
     }
     expect(r.bin.length, 6);
+    r.now += 200;
+    for (var i = 0; i < 6; i++) {
+      r.core.onFrame(Uint8List.fromList([1, 2, 3])); // all in the same instant: only one gets through, nothing piles up in the socket
+    }
+    expect(r.bin.length, 7);
   });
 
   test('cfg is clamped and drives the capture', () async {
@@ -287,12 +302,14 @@ void main() {
     r.core.onFrame(Uint8List.fromList([1]));
     final n = r.bin.length;
     r.core.onText({'t': 'peer', 'from': 7, 'state': 'down'});
+    expect(r.platform.calls.last, 'stop', reason: 'nobody receives: the capture rests');
     r.core.onFrame(Uint8List.fromList([2]));
     r.core.onText({'t': 'input', 'from': 7, 'k': 'kd', 'code': 'Escape'});
     expect(r.bin.length, n);
     expect(r.platform.cmds, isEmpty);
     r.core.onText({'t': 'peer', 'from': 7, 'state': 'up'});
     expect(r.bin.length, n + 1);
+    expect(r.platform.calls.last, 'set');
   });
 
   group('HostInput', () {

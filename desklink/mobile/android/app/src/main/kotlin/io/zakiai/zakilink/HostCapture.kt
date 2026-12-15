@@ -31,7 +31,11 @@ object HostCapture {
     private var handler: Handler? = null
     private var ctx: Context? = null
     private var dl: DisplayManager.DisplayListener? = null
-    private var lastBitmap: Bitmap? = null
+    private var work: Bitmap? = null // ONE bitmap reused for every picture (sized to the reader's row stride)
+    private var lastJpeg: ByteArray? = null
+    private var curW = 0
+    private var curH = 0
+    private var curDpi = 0
     private var lastAt = 0L
     private var pollScheduled = false
 
@@ -66,7 +70,7 @@ object HostCapture {
         stop(silent = true)
         ctx = c.applicationContext
         projection = p
-        val t = HandlerThread("zl-capture").also { it.start() }
+        val t = HandlerThread("zl-capture", android.os.Process.THREAD_PRIORITY_BACKGROUND).also { it.start() }
         thread = t
         val hd = Handler(t.looper)
         handler = hd
@@ -114,20 +118,33 @@ object HostCapture {
         h = rh
         val tw = even(rw * scale)
         val th = even(rh * scale)
+        val dpi = dpi(c)
         try {
             if (!streaming) {
-                d.surface = null
+                d.surface = null // first take the surface away, then close what it pointed at
                 reader?.close()
                 reader = null
-                lastBitmap = null
+                work?.recycle()
+                work = null
+                lastJpeg = null
+                curW = 0
                 return
             }
-            reader?.close()
+            // only a change of size rebuilds the reader and the display; fps and quality are read per picture
+            if (reader != null && tw == curW && th == curH && dpi == curDpi) return
+            val old = reader
             val r = ImageReader.newInstance(tw, th, PixelFormat.RGBA_8888, 2)
-            reader = r
             r.setOnImageAvailableListener({ poll() }, handler)
-            d.resize(tw, th, dpi(c))
+            d.resize(tw, th, dpi)
             d.surface = r.surface
+            reader = r
+            old?.close()
+            work?.recycle()
+            work = null
+            lastJpeg = null
+            curW = tw
+            curH = th
+            curDpi = dpi
         } catch (_: Exception) {
             // the display or reader went away under us (the person stopped it): the stop callback tells the app
         }
@@ -136,7 +153,7 @@ object HostCapture {
     private fun poll() {
         val r = reader ?: return
         val now = SystemClock.elapsedRealtime()
-        val gap = 1000L / fps
+        val gap = 1000L / fps + 1
         if (now - lastAt < gap) {
             // too early: leave the picture in the reader (it keeps the latest only) and come back in time
             if (!pollScheduled) {
@@ -148,39 +165,50 @@ object HostCapture {
         var img: Image? = null
         try {
             img = r.acquireLatestImage() ?: return
-            lastBitmap = toBitmap(img)
+            encode(img)
             lastAt = SystemClock.elapsedRealtime()
         } catch (_: Exception) {
             return
         } finally {
             img?.close()
         }
-        emit()
     }
 
-    private fun toBitmap(img: Image): Bitmap {
+    /** Image -> JPEG through ONE reused bitmap. The reader's rows can be longer than the picture, so the bitmap is as wide as a row
+     *  and only the visible part is compressed (compress is given the whole bitmap, so a sub-rect copy is made only when padded). */
+    private fun encode(img: Image) {
         val p = img.planes[0]
         val rowPixels = p.rowStride / p.pixelStride
-        val padded = Bitmap.createBitmap(rowPixels, img.height, Bitmap.Config.ARGB_8888)
-        padded.copyPixelsFromBuffer(p.buffer)
-        if (rowPixels == img.width) return padded
-        val cropped = Bitmap.createBitmap(padded, 0, 0, img.width, img.height)
-        padded.recycle()
-        return cropped
-    }
-
-    private fun emit() {
-        val b = lastBitmap ?: return
+        var bm = work
+        if (bm == null || bm.width != rowPixels || bm.height != img.height) {
+            bm?.recycle()
+            bm = Bitmap.createBitmap(rowPixels, img.height, Bitmap.Config.ARGB_8888)
+            work = bm
+        }
+        p.buffer.rewind()
+        bm.copyPixelsFromBuffer(p.buffer)
         val out = ByteArrayOutputStream(64 * 1024)
-        if (!b.compress(Bitmap.CompressFormat.JPEG, quality, out)) return
+        val ok = if (rowPixels == img.width) {
+            bm.compress(Bitmap.CompressFormat.JPEG, quality, out)
+        } else {
+            val crop = Bitmap.createBitmap(bm, 0, 0, img.width, img.height)
+            try {
+                crop.compress(Bitmap.CompressFormat.JPEG, quality, out)
+            } finally {
+                crop.recycle()
+            }
+        }
+        if (!ok) return
         val bytes = out.toByteArray()
+        lastJpeg = bytes
         main.post { onFrame?.invoke(bytes) }
     }
 
     /** the same picture again (a viewer asked to refresh, or room opened for a picture that had to wait) */
     fun requestFrame() {
         handler?.post {
-            if (lastBitmap != null) emit() else poll()
+            val b = lastJpeg
+            if (b != null) main.post { onFrame?.invoke(b) } else poll()
         }
     }
 
@@ -211,7 +239,8 @@ object HostCapture {
         reader?.close()
         reader = null
         projection = null
-        lastBitmap = null
+        work = null
+        lastJpeg = null
         streaming = false
         thread?.quitSafely()
         thread = null

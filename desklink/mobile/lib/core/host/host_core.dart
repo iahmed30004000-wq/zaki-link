@@ -66,6 +66,7 @@ class HostSession {
   final int started;
   int lastAck;
   int sent = 0; // pictures sent
+  int lastSentAt = 0;
   bool get control => grant == HostGrant.control;
 }
 
@@ -296,7 +297,12 @@ class HostCore {
           s.lastAck = _now();
           if (_wantFrame && s.flow.canSend()) {
             _wantFrame = false;
-            platform.requestFrame();
+            final l2 = _last;
+            if (l2 != null) {
+              _sendFrame(s, l2); // the same picture we already hold: no second trip to Android
+            } else {
+              platform.requestFrame();
+            }
           }
         }
       case 'release':
@@ -326,6 +332,12 @@ class HostCore {
     } else {
       _refresh(s);
     }
+    // nobody is receiving while every link is down: the capture rests (and starts again when one comes back)
+    if (_sessions.values.every((x) => x.peerDown)) {
+      platform.stopFrames();
+    } else {
+      platform.setFrames(_wanted());
+    }
     _changed();
   }
 
@@ -342,13 +354,17 @@ class HostCore {
   // ---------------------------------------------------------------- pictures
   /// A new picture (JPEG) from the screen capture.
   void onFrame(Uint8List jpeg) {
+    if (_sessions.isEmpty) return; // a picture that was already on its way when the last viewer left must not be kept for the next one
     _last = jpeg;
+    final t = _now();
     for (final s in _sessions.values) {
       if (s.peerDown) continue;
       if (s.fa && !s.flow.canSend()) {
         _wantFrame = true;
         continue;
       }
+      // a viewer that does not acknowledge pictures gets at most its own frame rate: nothing piles up in the socket
+      if (!s.fa && s.sent > 0 && t - s.lastSentAt < 1000 ~/ s.cfg.fps) continue;
       _sendFrame(s, jpeg);
     }
   }
@@ -361,6 +377,7 @@ class HostCore {
     out.setRange(5, out.length, jpeg);
     sendBinary(out);
     s.sent++;
+    s.lastSentAt = _now();
     if (s.fa) s.flow.onSent(out.length);
   }
 

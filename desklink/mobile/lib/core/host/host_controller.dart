@@ -225,7 +225,8 @@ class HostController extends ChangeNotifier {
     core.tick();
     final at = _askAt;
     if (ask != null && at != null && _now().difference(at).inSeconds >= kHostAskSeconds) _answerNow(HostGrant.deny);
-    if (++_tickN % 3 == 0) {
+    // asking Android again is only needed while the accessibility service is still off (the person may be switching it on)
+    if (!device.controlReady && ++_tickN % 3 == 0) {
       final before = device.controlReady;
       unawaited(device.refresh().then((_) {
         if (device.controlReady != before) _changed();
