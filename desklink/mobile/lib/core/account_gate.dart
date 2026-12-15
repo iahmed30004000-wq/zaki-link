@@ -90,8 +90,6 @@ AccountTarget? parseTarget(String? text) {
 
 /// The text a «copy» button puts on the clipboard.
 String copyText(String alias, String password) => '$kLabelUser: $alias\n$kLabelPw: $password';
-<<<<<<< HEAD
-=======
 
 /// A fresh random user name for a device that has none («zaki-» and five letters or digits, none that look alike).
 String randomAlias([Random? rnd]) {
@@ -99,4 +97,3 @@ String randomAlias([Random? rnd]) {
   const chars = 'abcdefghjkmnpqrstuvwxyz23456789';
   return 'zaki-${List<String>.generate(5, (_) => chars[r.nextInt(chars.length)]).join()}';
 }
->>>>>>> wip-host
