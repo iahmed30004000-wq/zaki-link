@@ -75,7 +75,7 @@ class FrameFlow {
 
   void _shrink(int t) {
     if (t < _hold) return;
-    w = max(1, w * 0.5);
+    w = max(1.0, w * 0.5);
     _hold = t + max(1500, (4 * (base.isFinite ? base : 300)).round());
   }
 }

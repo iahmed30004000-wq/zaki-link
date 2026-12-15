@@ -22,31 +22,33 @@ class HostService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        when (intent?.action) {
+        val i = intent ?: return START_NOT_STICKY
+        when (i.action) {
             ACTION_STOP -> {
                 HostCapture.stop()
                 stopForegroundCompat()
                 stopSelf()
             }
             ACTION_TEXT -> {
-                state = intent.getStringExtra("state") ?: "ready"
+                state = i.getStringExtra("state") ?: "ready"
                 getSystemService(NotificationManager::class.java).notify(ID, build())
             }
             ACTION_START -> {
                 state = "ready"
-                startForegroundCompat()
-                val code = intent.getIntExtra("code", 0)
-                val data: Intent? = if (Build.VERSION.SDK_INT >= 33) {
-                    intent.getParcelableExtra("data", Intent::class.java)
-                } else {
-                    @Suppress("DEPRECATION")
-                    intent.getParcelableExtra("data")
-                }
                 try {
+                    startForegroundCompat()
+                    val code = i.getIntExtra("code", 0)
+                    val data: Intent? = if (Build.VERSION.SDK_INT >= 33) {
+                        i.getParcelableExtra("data", Intent::class.java)
+                    } else {
+                        @Suppress("DEPRECATION")
+                        i.getParcelableExtra("data")
+                    }
                     val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
                     val p = mpm.getMediaProjection(code, data ?: throw IllegalStateException("no data"))
                     HostCapture.attach(this, p)
                 } catch (_: Exception) {
+                    // Android refused the foreground service or the projection: the app is told, nothing stays half-open
                     HostCapture.onStopped?.invoke()
                     stopForegroundCompat()
                     stopSelf()

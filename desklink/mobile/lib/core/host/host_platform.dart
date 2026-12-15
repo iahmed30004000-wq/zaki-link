@@ -1,7 +1,6 @@
 // The Android side of the phone-as-host (HostBridge.kt / HostService.kt / ZakiAccessibilityService.kt), behind [HostPlatform] so the logic is
 // tested without a phone. Any failure of the channel (no plugin in a test, a phone that refuses) reads as «not available», never a crash.
 import 'dart:async';
-import 'dart:typed_data';
 
 import 'package:flutter/services.dart';
 

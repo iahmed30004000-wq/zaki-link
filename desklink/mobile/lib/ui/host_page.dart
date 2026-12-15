@@ -64,6 +64,7 @@ class _HostPageState extends State<HostPage> with WidgetsBindingObserver {
         ],
       ),
     );
+    ctl.dispose();
     if (v == null) return;
     final err = await h.setAlias(v);
     if (err != null && mounted) _say(err);

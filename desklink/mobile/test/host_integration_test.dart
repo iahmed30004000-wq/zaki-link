@@ -64,11 +64,14 @@ class OtherDevice {
   }
 
   /// knock, answer the challenge with [password]; resolves with the host's final answer: accept or reject
+  /// (a phone that is switched off or busy rejects at once, before any challenge)
   Future<Map<String, dynamic>> knock(int host, String password) async {
     final n = texts.length;
     send({'t': 'connect', 'to': host});
-    final ch = await wait('challenge', after: n);
-    send({'t': 'auth', 'to': host, 'mac': hmacHex(normPw(password), ch['nonce'] as String)});
+    await until(() => texts.skip(n).any((m) => m['t'] == 'challenge' || m['t'] == 'reject'), what: 'a challenge or a reject');
+    final first = texts.skip(n).firstWhere((m) => m['t'] == 'challenge' || m['t'] == 'reject');
+    if (first['t'] == 'reject') return first;
+    send({'t': 'auth', 'to': host, 'mac': hmacHex(normPw(password), first['nonce'] as String)});
     await until(() => texts.skip(n).any((m) => m['t'] == 'accept' || m['t'] == 'reject'), what: 'accept or reject');
     return texts.skip(n).firstWhere((m) => m['t'] == 'accept' || m['t'] == 'reject');
   }
@@ -210,14 +213,20 @@ void main() {
 
   test('the user name: found while sharing, gone after the switch is turned off; the password check is the same', () async {
     await host.turnOn();
-    await until(() => other.last('registered') != null, what: 'ready');
-    other.send({'t': 'lookup', 'alias': host.alias});
-    final found = await other.wait('found');
+    // the phone's name reaches the relay a moment after the switch: ask until it is known (bounded)
+    var n = other.texts.length;
+    for (var i = 0; i < 40 && !other.texts.skip(n).any((m) => m['t'] == 'found'); i++) {
+      other.send({'t': 'lookup', 'alias': host.alias});
+      await Future<void>.delayed(const Duration(milliseconds: 150));
+    }
+    final found = await other.wait('found', after: n);
     expect(found['id'], phone.me.id);
-    final n = other.texts.length;
+    n = other.texts.length;
     await host.turnOff();
-    await Future<void>.delayed(const Duration(milliseconds: 300));
-    other.send({'t': 'lookup', 'alias': host.alias});
+    for (var i = 0; i < 40 && !other.texts.skip(n).any((m) => m['t'] == 'notfound'); i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 150));
+      other.send({'t': 'lookup', 'alias': host.alias});
+    }
     await other.wait('notfound', after: n);
   }, skip: skip);
 }

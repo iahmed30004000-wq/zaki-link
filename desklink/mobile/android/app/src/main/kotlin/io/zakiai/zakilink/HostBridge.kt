@@ -20,14 +20,22 @@ class HostBridge(private val activity: Activity) : EventChannel.StreamHandler {
     private var sink: EventChannel.EventSink? = null
     private var pending: MethodChannel.Result? = null
     private val main = Handler(Looper.getMainLooper())
+    private var giveUp: Runnable? = null
 
     init {
         HostCapture.onFrame = { b -> sink?.success(mapOf("e" to "frame", "b" to b)) }
         HostCapture.onStopped = {
             sink?.success(mapOf("e" to "stopped"))
-            pending?.let { pending = null; it.success(false) }
+            answer(false)
         }
-        HostCapture.onStarted = { pending?.let { pending = null; it.success(true) } }
+        HostCapture.onStarted = { answer(true) }
+    }
+
+    /** answers the waiting «start recording?» question once, and cancels the give-up timer */
+    private fun answer(v: Boolean) {
+        giveUp?.let { main.removeCallbacks(it) }
+        giveUp = null
+        pending?.let { pending = null; it.success(v) }
     }
 
     override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
@@ -97,8 +105,7 @@ class HostBridge(private val activity: Activity) : EventChannel.StreamHandler {
     fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?): Boolean {
         if (requestCode != REQUEST_CODE) return false
         if (resultCode != Activity.RESULT_OK || data == null) {
-            pending?.success(false)
-            pending = null
+            answer(false)
             return true
         }
         // started now, while the app is in front: Android allows a screen-capture service to begin only from here
@@ -107,7 +114,9 @@ class HostBridge(private val activity: Activity) : EventChannel.StreamHandler {
             Intent(activity, HostService::class.java).setAction(HostService.ACTION_START).putExtra("code", resultCode).putExtra("data", data)
         )
         // if the service never reports back, the question is not left hanging
-        main.postDelayed({ pending?.let { pending = null; it.success(HostCapture.active) } }, 8000)
+        val r = Runnable { giveUp = null; answer(HostCapture.active) }
+        giveUp = r
+        main.postDelayed(r, 8000)
         return true
     }
 

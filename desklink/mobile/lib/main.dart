@@ -19,7 +19,11 @@ Future<void> main() async {
   final host = HostController(device: ChannelHostPlatform(), identities: identities);
   final controller = ViewerController(settings: settings, identities: identities, prefs: prefs, updates: UpdateService(settings: settings), host: host);
   runApp(ZakiApp(controller: controller));
-  await host.load();
+  try {
+    await host.load();
+  } catch (_) {
+    // the secure store could not be read: viewing still works; sharing stays off until it can
+  }
   await controller.start();
   await controller.updates?.check(); // the automatic look for a newer version (only if the switch is on, at most every 12 hours)
 }

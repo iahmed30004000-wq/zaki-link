@@ -6,7 +6,6 @@
 // out as «no»; closing the switch ends every session at once.
 import 'dart:async';
 import 'dart:math';
-import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
 

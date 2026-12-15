@@ -51,7 +51,9 @@ class ZakiAccessibilityService : AccessibilityService() {
     private fun num(v: Any?): Float = (v as? Number)?.toFloat() ?: 0f
 
     private fun one(c: Map<String, Any?>) {
-        val (w, h) = HostCapture.realSize(this)
+        val (rw, rh) = HostCapture.realSize(this)
+        val w = maxOf(1, rw - 1) // a fraction of 1.0 is the last pixel, not one past it
+        val h = maxOf(1, rh - 1)
         when (c["op"]) {
             "tap" -> stroke(listOf(floatArrayOf(num(c["x"]) * w, num(c["y"]) * h)), 60)
             "long" -> stroke(listOf(floatArrayOf(num(c["x"]) * w, num(c["y"]) * h)), 650)
