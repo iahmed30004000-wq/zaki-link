@@ -209,7 +209,7 @@ class ViewerController extends ChangeNotifier {
       a.bind(
         send: _send,
         sendBinary: (b) => _link?.sendBinary(b),
-        isPeer: (id) => sess?.id == id || (host?.core.hasSession(id) ?? false), // a stranger still knocking is not a peer
+        isPeer: (id) => sess?.id == id || (host?.core.isLetIn(id) ?? false), // a stranger still knocking is not a peer
         say: (key, {bool error = false}) => _notice(Notice(t(key), error: error)),
       );
       a.addListener(notifyListeners);

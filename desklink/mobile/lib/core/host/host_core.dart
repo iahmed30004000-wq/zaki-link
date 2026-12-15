@@ -144,7 +144,7 @@ class HostCore {
   bool owns(int peer) => _pending.containsKey(peer) || _sessions.containsKey(peer);
 
   /// has this peer been let in (past the password and the owner's yes)? A stranger who is only knocking is not a session.
-  bool hasSession(int peer) => _sessions.containsKey(peer);
+  bool isLetIn(int peer) => _sessions.containsKey(peer);
 
   bool _lockedBy(int from) {
     final u = _lockBy[from];

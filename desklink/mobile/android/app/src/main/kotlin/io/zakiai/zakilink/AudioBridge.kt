@@ -28,7 +28,7 @@ import java.util.concurrent.atomic.AtomicInteger
  * Only while the app is on screen: no microphone service runs in the background.
  */
 class AudioBridge(private val activity: Activity) : EventChannel.StreamHandler {
-    private var sink: EventChannel.EventSink? = null
+    @Volatile private var sink: EventChannel.EventSink? = null
     private val main = Handler(Looper.getMainLooper())
     private val thread = HandlerThread("zl-audio", Process.THREAD_PRIORITY_URGENT_AUDIO).also { it.start() }
     private val h = Handler(thread.looper)
@@ -41,12 +41,12 @@ class AudioBridge(private val activity: Activity) : EventChannel.StreamHandler {
     private var micEnc: OpusEnc? = null
     private var aec: AcousticEchoCanceler? = null
     private var ns: NoiseSuppressor? = null
-    private var voiceDec: OpusDec? = null
-    private var voiceOut: AudioTrack? = null
+    @Volatile private var voiceDec: OpusDec? = null
+    @Volatile private var voiceOut: AudioTrack? = null
 
     // device sound, to listen to
-    private var soundDec: OpusDec? = null
-    private var soundOut: AudioTrack? = null
+    @Volatile private var soundDec: OpusDec? = null
+    @Volatile private var soundOut: AudioTrack? = null
 
     // device sound, to give (this phone is the host)
     @Volatile private var cap: AudioRecord? = null
@@ -248,6 +248,7 @@ class AudioBridge(private val activity: Activity) : EventChannel.StreamHandler {
         if (!OpusCodec.available) false else {
             if (voiceDec == null) voiceDec = OpusDec(1)
             if (voiceOut == null) voiceOut = track(stereo = false, voice = true)
+            setCommunicationMode(true)
             true
         }
     } catch (_: Throwable) {
@@ -255,16 +256,30 @@ class AudioBridge(private val activity: Activity) : EventChannel.StreamHandler {
         false
     }
 
+    // the stops and the starts all run on the audio thread, in the order they were asked; the objects are taken out of the fields first,
+    // so a start that follows right away gets fresh ones and nothing of the new call is closed by the old stop
     private fun stopVoice() {
         h.post {
-            voiceDec?.close()
+            val d = voiceDec
+            val o = voiceOut
             voiceDec = null
+            voiceOut = null
+            d?.close()
             try {
-                voiceOut?.stop()
+                o?.stop()
             } catch (_: Exception) {
             }
-            voiceOut?.release()
-            voiceOut = null
+            o?.release()
+            setCommunicationMode(false)
+        }
+    }
+
+    /** the phone's audio mode for a call (the echo canceller works best in it); put back when the call ends */
+    private fun setCommunicationMode(on: Boolean) {
+        try {
+            val am = activity.getSystemService(android.content.Context.AUDIO_SERVICE) as android.media.AudioManager
+            am.mode = if (on) android.media.AudioManager.MODE_IN_COMMUNICATION else android.media.AudioManager.MODE_NORMAL
+        } catch (_: Throwable) {
         }
     }
 
@@ -281,14 +296,16 @@ class AudioBridge(private val activity: Activity) : EventChannel.StreamHandler {
 
     private fun stopSound() {
         h.post {
-            soundDec?.close()
+            val d = soundDec
+            val o = soundOut
             soundDec = null
+            soundOut = null
+            d?.close()
             try {
-                soundOut?.stop()
+                o?.stop()
             } catch (_: Exception) {
             }
-            soundOut?.release()
-            soundOut = null
+            o?.release()
         }
     }
 

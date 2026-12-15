@@ -41,7 +41,7 @@ object OpusCodec {
         return b
     }
 
-    private fun nanos(v: Long): ByteBuffer = ByteBuffer.allocate(8).order(ByteOrder.nativeOrder()).putLong(v).flip() as ByteBuffer
+    private fun nanos(v: Long): ByteBuffer = ByteBuffer.allocate(8).order(ByteOrder.nativeOrder()).putLong(v).also { it.flip() }
     fun csd1(): ByteBuffer = nanos(0L)
     fun csd2(): ByteBuffer = nanos(80_000_000L)
 }
@@ -76,7 +76,8 @@ class OpusEnc(private val channels: Int, bitrate: Int) {
         val info = MediaCodec.BufferInfo()
         while (true) {
             val o = codec.dequeueOutputBuffer(info, 0)
-            if (o < 0) break
+            if (o == MediaCodec.INFO_TRY_AGAIN_LATER) break
+            if (o < 0) continue // the format / buffers changed: look again
             val b = codec.getOutputBuffer(o)
             if (b != null && info.size > 0 && (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0) {
                 val bytes = ByteArray(info.size)
@@ -127,7 +128,8 @@ class OpusDec(channels: Int) {
         val info = MediaCodec.BufferInfo()
         while (true) {
             val o = codec.dequeueOutputBuffer(info, 0)
-            if (o < 0) break
+            if (o == MediaCodec.INFO_TRY_AGAIN_LATER) break
+            if (o < 0) continue // the format / buffers changed: look again
             val b = codec.getOutputBuffer(o)
             if (b != null && info.size > 0) {
                 val bytes = ByteArray(info.size)

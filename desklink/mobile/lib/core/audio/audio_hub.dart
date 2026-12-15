@@ -1,8 +1,8 @@
 // Sound for the phone: a voice call with the other side, and the device sound (what one device plays, heard on the other).
 //
-// The rules (the owner's, 15/12): nothing is OFF-by-default-violating and nothing opens in secret.
+// The rules (the owner's, 15/12): new things are OFF by default and nothing opens in secret.
 //  - a voice call needs the other side's yes AND ours (the same consent dance as the Windows app: VoiceCall); the microphone is opened only
-//    once both said yes, and Android asks for its permission only at that moment;
+//    once both said yes. Android's permission question comes just before we send or accept a request (the microphone stays shut until then);
 //  - the sound of THIS phone goes to a viewer only while the person switched «share my sound» on (OFF at every start) and the viewer asked;
 //  - everything stops with the session.
 // Wire (unchanged, the same as the Windows app): {t:'voice', op:...}, {t:'ctrl', op:'audio', on}, {t:'audio', state:'err'},
@@ -100,7 +100,8 @@ class AudioHub extends ChangeNotifier {
     if (!_ok) return _say('voice_unsupported', error: true);
     if (_calls.values.any((x) => x.state != VoiceState.off)) return _say('voice_busy', error: true);
     if (!await device.permission()) return _say('voice_err_perm', error: true);
-    if (_disposed || !_isPeer(peer)) return;
+    // Android's question took a while: somebody else may have rung meanwhile
+    if (_disposed || !_isPeer(peer) || _calls.values.any((x) => x.state != VoiceState.off)) return;
     _call(peer).request();
   }
 
@@ -260,8 +261,12 @@ class AudioHub extends ChangeNotifier {
     }
     shareSound = on;
     if (!on) {
+      for (final p in _sharing) {
+        _send({'t': 'audio', 'to': p, 'state': 'err', 'reason': 'off'}); // the viewer must not sit «listening» to nothing
+      }
       _sharing.clear();
       unawaited(device.captureStop());
+      _watch();
     }
     _changed();
     return true;
