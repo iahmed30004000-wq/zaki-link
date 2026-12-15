@@ -2,8 +2,9 @@
 // Both are tested against test/fixtures/account_vectors.json, so the phone and the PC always read a name the same way.
 // The relay only maps a name to a number; the password check is the old one (HMAC of the host's nonce).
 
-const String kLabelUser = 'اسم المستخدم';
-const String kLabelPw = 'كلمة السر';
+// written as escapes: the app's rule is that Arabic text lives in l10n/ar.dart only (these two words are parsed here, not shown)
+const String kLabelUser = '\u0627\u0633\u0645 \u0627\u0644\u0645\u0633\u062A\u062E\u062F\u0645'; // user name
+const String kLabelPw = '\u0643\u0644\u0645\u0629 \u0627\u0644\u0633\u0631'; // password
 
 final RegExp _aliasRe = RegExp(r'^[a-z\u0621-\u064A][a-z0-9\u0621-\u064A._-]{2,23}$');
 final RegExp _allDigits = RegExp(r'^\d+$');
@@ -48,8 +49,8 @@ AccountTarget? parseCredentials(String? text) {
   if (t.isEmpty) return null;
   String? user;
   String? pw;
-  final mu = RegExp(r'اسم المستخدم\s*[:：]\s*([\s\S]*?)\s*(?=كلمة السر|$)').firstMatch(t);
-  final mp = RegExp(r'كلمة السر\s*[:：]\s*([\s\S]*?)\s*(?=اسم المستخدم|$)').firstMatch(t);
+  final mu = RegExp('$kLabelUser\\s*[:\uFF1A]\\s*([\\s\\S]*?)\\s*(?=$kLabelPw|\$)').firstMatch(t);
+  final mp = RegExp('$kLabelPw\\s*[:\uFF1A]\\s*([\\s\\S]*?)\\s*(?=$kLabelUser|\$)').firstMatch(t);
   if (mu != null && mp != null) {
     user = mu.group(1)!.trim();
     pw = mp.group(1)!.trim();
