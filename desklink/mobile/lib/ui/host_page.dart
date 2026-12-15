@@ -168,6 +168,23 @@ class _HostPageState extends State<HostPage> with WidgetsBindingObserver {
                         child: Text(t('host_control_open')),
                       ),
                     ),
+                  if (c.audio case final a?) ...[
+                    const Divider(height: 28),
+                    SwitchListTile(
+                      key: const ValueKey('host-sound-switch'),
+                      contentPadding: EdgeInsets.zero,
+                      title: Text(t('host_sound')),
+                      subtitle: Text(t(a.shareSound ? 'host_sound_on' : 'host_sound_off')),
+                      value: a.shareSound,
+                      onChanged: a.supported || a.shareSound ? (v) => a.setShare(v) : null,
+                    ),
+                    Text(t('host_sound_hint'), style: const TextStyle(fontSize: 12, color: kMutedColor)),
+                    if (a.sharingCount > 0)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 4),
+                        child: Text(t('host_sound_now', {'n': '${a.sharingCount}'}), key: const ValueKey('host-sound-now')),
+                      ),
+                  ],
                   const Divider(height: 28),
                   Text(t('host_sessions'), style: const TextStyle(fontWeight: FontWeight.w700)),
                   const SizedBox(height: 6),
@@ -284,5 +301,70 @@ class HostAskLayer extends StatelessWidget {
         );
       },
     );
+  }
+}
+
+/// A voice call is ringing (the other side asked): the microphone opens only after the person says yes, here, every time.
+class VoiceAskLayer extends StatelessWidget {
+  const VoiceAskLayer({super.key, required this.controller, required this.child});
+  final ViewerController controller;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final a = controller.audio;
+    if (a == null) return child;
+    return ListenableBuilder(
+      listenable: a,
+      builder: (context, _) {
+        final peer = a.ringing;
+        return Stack(
+          children: [
+            child,
+            if (peer != null)
+              Positioned.fill(
+                child: Material(
+                  key: const ValueKey('voice-ask'),
+                  color: const Color(0xCC000000),
+                  child: Center(
+                    child: Padding(
+                      padding: const EdgeInsets.all(24),
+                      child: Container(
+                        constraints: const BoxConstraints(maxWidth: 420),
+                        padding: const EdgeInsets.all(20),
+                        decoration: BoxDecoration(color: kBarColor, borderRadius: BorderRadius.circular(14)),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            Text(t('voice_ask_title'), style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
+                            const SizedBox(height: 8),
+                            Text(t('voice_ask_who', {'who': _who(peer)}), key: const ValueKey('voice-ask-who'), style: const TextStyle(fontWeight: FontWeight.w600)),
+                            const SizedBox(height: 4),
+                            Text(t('voice_ask_body')),
+                            const SizedBox(height: 16),
+                            FilledButton(key: const ValueKey('voice-ask-yes'), onPressed: () => a.answer(true), child: Text(t('voice_ask_yes'))),
+                            const SizedBox(height: 8),
+                            OutlinedButton(key: const ValueKey('voice-ask-no'), onPressed: () => a.answer(false), child: Text(t('voice_ask_no'))),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        );
+      },
+    );
+  }
+
+  String _who(int peer) {
+    final s = controller.sess;
+    if (s != null && s.id == peer && s.info.name.isNotEmpty) return s.info.name;
+    for (final h in controller.host?.core.sessions ?? const <HostSession>[]) {
+      if (h.id == peer && h.name.isNotEmpty) return h.name;
+    }
+    return fmtId(peer);
   }
 }

@@ -94,7 +94,7 @@ class _ZakiAppState extends State<ZakiApp> with WidgetsBindingObserver {
       theme: buildTheme(fontFamily: widget.fontFamily),
       builder: (context, child) => Directionality(
         textDirection: TextDirection.rtl,
-        child: HostAskLayer(host: c.host, child: NoticeLayer(controller: c, child: child ?? const SizedBox())),
+        child: HostAskLayer(host: c.host, child: VoiceAskLayer(controller: c, child: NoticeLayer(controller: c, child: child ?? const SizedBox()))),
       ),
       home: ListenableBuilder(
         listenable: c,

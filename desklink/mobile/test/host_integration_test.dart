@@ -11,6 +11,7 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:zaki_link_mobile/core/audio/audio_hub.dart';
 import 'package:zaki_link_mobile/core/host/host_controller.dart';
 import 'package:zaki_link_mobile/core/host/host_core.dart';
 import 'package:zaki_link_mobile/core/identity_store.dart';
@@ -18,6 +19,7 @@ import 'package:zaki_link_mobile/core/protocol.dart';
 import 'package:zaki_link_mobile/core/settings.dart';
 import 'package:zaki_link_mobile/core/viewer.dart';
 
+import 'support/fake_audio_device.dart';
 import 'support/fake_host_device.dart';
 import 'support/relay_process.dart';
 
@@ -87,6 +89,8 @@ void main() {
   late ViewerController phone;
   late HostController host;
   late FakeHostDevice device;
+  late FakeAudioDevice audioDev;
+  late AudioHub audio;
   late OtherDevice other;
   var counter = 0;
 
@@ -103,12 +107,16 @@ void main() {
     final identities = IdentityStore(MemorySecretStore());
     device = FakeHostDevice();
     host = HostController(device: device, identities: identities);
+    audioDev = FakeAudioDevice();
+    audio = AudioHub(device: audioDev);
+    await audio.init();
     phone = ViewerController(
       settings: AppSettings(prefs),
       identities: identities,
       prefs: prefs,
       connector: (url) => WebSocket.connect(url),
       host: host,
+      audio: audio,
     );
     await host.load();
     await phone.start();
@@ -228,5 +236,85 @@ void main() {
       other.send({'t': 'lookup', 'alias': host.alias});
     }
     await other.wait('notfound', after: n);
+  }, skip: skip);
+
+  // ---------------------------------------------------------------- sound (voice call + device sound) on the real relay
+  Future<void> letIn(HostGrant g) async {
+    await host.turnOn();
+    final f = other.knock(phone.me.id, host.password);
+    await until(() => host.ask != null, what: 'the question');
+    host.answer(g);
+    expect((await f)['t'], 'accept');
+  }
+
+  void binTo(int to, int kind, List<int> p) {
+    final b = Uint8List(5 + p.length);
+    ByteData.sublistView(b)
+      ..setUint32(0, to)
+      ..setUint8(4, kind);
+    b.setRange(5, b.length, p);
+    other.ws.add(b);
+  }
+
+  test('a stranger who only knocked (no password yet) cannot ring the phone or ask for its sound', () async {
+    await host.turnOn();
+    other.send({'t': 'connect', 'to': phone.me.id});
+    await other.wait('challenge');
+    other.send({'t': 'voice', 'to': phone.me.id, 'op': 'req'});
+    other.send({'t': 'ctrl', 'to': phone.me.id, 'op': 'audio', 'on': true});
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+    expect(audio.ringing, isNull);
+    expect(audioDev.permissionAsks, 0);
+    expect(other.texts.where((m) => m['t'] == 'voice' || m['t'] == 'audio'), isEmpty);
+  }, skip: skip);
+
+  test('a viewer calls: the phone only rings; the microphone opens after the person\'s yes; voice flows both ways; the end closes it', () async {
+    await letIn(HostGrant.view);
+    final n = other.texts.length;
+    other.send({'t': 'voice', 'to': phone.me.id, 'op': 'req'});
+    await until(() => audio.ringing == other.id, what: 'the ring');
+    await Future<void>.delayed(const Duration(milliseconds: 150));
+    expect(audioDev.mic, isFalse, reason: 'ringing opens nothing');
+    expect(other.texts.skip(n).where((m) => m['t'] == 'voice'), isEmpty, reason: 'no answer until the person answers');
+    await audio.answer(true);
+    final ok = await other.wait('voice', after: n);
+    expect(ok['op'], 'ok');
+    await until(() => audioDev.mic, what: 'the microphone');
+    audioDev.micPacket([1, 2, 3]);
+    await until(() => other.binaries.any((b) => b[4] == 6), what: 'the voice');
+    expect(other.binaries.firstWhere((b) => b[4] == 6).sublist(5), [1, 2, 3]);
+    binTo(phone.me.id, 6, [4, 5]);
+    await until(() => audioDev.played.isNotEmpty, what: 'the voice of the viewer');
+    expect(audioDev.played.single.b, [4, 5]);
+    other.send({'t': 'voice', 'to': phone.me.id, 'op': 'end'});
+    await until(() => !audioDev.mic, what: 'the microphone closing');
+  }, skip: skip);
+
+  test('the person says no to the call: «no» goes back and the microphone never opened', () async {
+    await letIn(HostGrant.view);
+    final n = other.texts.length;
+    other.send({'t': 'voice', 'to': phone.me.id, 'op': 'req'});
+    await until(() => audio.ringing != null, what: 'the ring');
+    await audio.answer(false);
+    expect((await other.wait('voice', after: n))['op'], 'no');
+    expect(audioDev.mic, isFalse);
+  }, skip: skip);
+
+  test('the phone\'s sound: OFF means «err» and nothing leaves; ON (the person\'s switch) sends it only to who asked; ending the session stops it', () async {
+    await letIn(HostGrant.view);
+    var n = other.texts.length;
+    other.send({'t': 'ctrl', 'to': phone.me.id, 'op': 'audio', 'on': true});
+    expect((await other.wait('audio', after: n))['state'], 'err');
+    expect(audioDev.capture, isFalse);
+    expect(await audio.setShare(true), isTrue);
+    other.send({'t': 'ctrl', 'to': phone.me.id, 'op': 'audio', 'on': true});
+    await until(() => audioDev.capture, what: 'the capture');
+    audioDev.soundPacket([7, 8]);
+    await until(() => other.binaries.any((b) => b[4] == 3), what: 'the sound');
+    expect(other.binaries.firstWhere((b) => b[4] == 3).sublist(5), [7, 8]);
+    n = other.texts.length;
+    await host.turnOff();
+    await other.wait('bye', after: n);
+    await until(() => !audioDev.capture, what: 'the capture stopping with the session');
   }, skip: skip);
 }

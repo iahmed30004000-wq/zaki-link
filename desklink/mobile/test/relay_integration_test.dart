@@ -11,6 +11,8 @@ import 'dart:ui' show Rect;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:zaki_link_mobile/config/defaults.dart';
+import 'package:zaki_link_mobile/core/audio/audio_hub.dart';
+import 'package:zaki_link_mobile/core/audio/voice_call.dart';
 import 'package:zaki_link_mobile/core/file_transfer.dart';
 import 'package:zaki_link_mobile/core/identity_store.dart';
 import 'package:zaki_link_mobile/core/platform_io.dart';
@@ -22,6 +24,7 @@ import 'package:zaki_link_mobile/core/settings.dart';
 import 'package:zaki_link_mobile/core/viewer.dart';
 import 'package:zaki_link_mobile/l10n/ar.dart';
 
+import 'support/fake_audio_device.dart';
 import 'support/fake_file_io.dart';
 import 'support/fake_host.dart';
 import 'support/relay_process.dart';
@@ -1255,6 +1258,62 @@ void main() {
     expect(normalizeServer('wss://host/path?x=1'), isNull);
     expect(normalizeServer(''), isNull);
   });
+
+  test('sound while the phone looks at a PC: the ask goes out, kind 3 plays only after it, voice rings and needs our yes, the end closes everything', () async {
+    final dev = FakeAudioDevice();
+    final hub = AudioHub(device: dev);
+    await hub.init();
+    v.dispose();
+    SharedPreferences.setMockInitialValues({'server': relay.url});
+    prefs = await SharedPreferences.getInstance();
+    settings = AppSettings(prefs);
+    v = ViewerController(
+      settings: settings,
+      identities: IdentityStore(MemorySecretStore()),
+      prefs: prefs,
+      connector: (url) async => lastSocket = await WebSocket.connect(url),
+      audio: hub,
+    );
+    v.pictureBox = () => const Rect.fromLTWH(0, 0, 400, 300);
+    v.viewportBox = () => const Rect.fromLTWH(0, 0, 400, 300);
+    await v.start();
+    await until(() => v.online);
+    await connected();
+    Uint8List bin(int kind, List<int> p) {
+      final b = Uint8List(5 + p.length);
+      ByteData.sublistView(b)
+        ..setUint32(0, v.me.id)
+        ..setUint8(4, kind);
+      b.setRange(5, b.length, p);
+      return b;
+    }
+
+    // device sound: nothing plays before we ask
+    host.ws!.add(bin(3, [1, 1]));
+    await Future<void>.delayed(const Duration(milliseconds: 150));
+    expect(dev.played, isEmpty);
+    await hub.setSound(host.id, true);
+    final ask = await host.next((m) => m['t'] == 'ctrl' && m['op'] == 'audio');
+    expect(ask['on'], true);
+    host.ws!.add(bin(3, [2, 2]));
+    await until(() => dev.played.isNotEmpty, what: 'the PC sound');
+    expect(dev.played.single.sound, isTrue);
+    host.send({'t': 'audio', 'to': v.me.id, 'state': 'err'});
+    await until(() => !hub.listening(host.id), what: 'the PC saying it cannot');
+
+    // voice: the PC rings, nothing opens until the person says yes
+    host.send({'t': 'voice', 'to': v.me.id, 'op': 'req'});
+    await until(() => hub.ringing == host.id, what: 'the ring');
+    expect(dev.mic, isFalse);
+    await hub.answer(true);
+    expect((await host.next((m) => m['t'] == 'voice' && m['op'] == 'ok'))['op'], 'ok');
+    await until(() => dev.mic, what: 'the microphone after our yes');
+    dev.micPacket([5, 6]);
+    await until(() => host.gotBinary.any((b) => b[4] == 6), what: 'our voice');
+    expect(hub.stateOf(host.id), VoiceState.on);
+    v.endSession();
+    await until(() => !dev.mic, what: 'the microphone closing with the session');
+  }, skip: skip);
 }
 
 class _MemClip implements ClipboardIO {

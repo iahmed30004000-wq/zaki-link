@@ -117,6 +117,9 @@ class HostCore {
   /// set by the owner of the link: is this device the one the phone itself is viewing right now?
   bool Function(int id) isViewerPeer = (_) => false;
 
+  /// a viewer's session ended (for any reason): whoever hangs sound or a call on it lets go
+  void Function(int id)? onEnded;
+
   final Map<int, _Pend> _pending = {};
   final Map<int, HostSession> _sessions = {};
   int? _asking;
@@ -139,6 +142,9 @@ class HostCore {
 
   /// is this peer a viewer of ours (so a message from it is for us, not for the phone's own viewer)?
   bool owns(int peer) => _pending.containsKey(peer) || _sessions.containsKey(peer);
+
+  /// has this peer been let in (past the password and the owner's yes)? A stranger who is only knocking is not a session.
+  bool isLetIn(int peer) => _sessions.containsKey(peer);
 
   bool _lockedBy(int from) {
     final u = _lockBy[from];
@@ -410,6 +416,7 @@ class HostCore {
   void _endSession(int id, String reason, {required bool notify}) {
     final s = _sessions.remove(id);
     if (s == null) return;
+    onEnded?.call(id);
     s.input.release();
     if (s.control) platform.input([{'op': 'clipClear'}]); // what the other side put on the clipboard does not stay behind
     if (notify) send({'t': 'bye', 'to': id, 'reason': reason});

@@ -14,12 +14,17 @@ void main() {
     expect(manifest, contains('android.permission.POST_NOTIFICATIONS'));
   });
 
-  test('the system permission dialog is requested from exactly one place (the "request" call), never at startup', () {
+  test('the system permission dialogs are requested from exactly two places (the notification "request" call and the sound "permission" call), never at startup', () {
     final all = kotlin.map((f) => '${f.path}\n${f.readAsStringSync()}').toList();
     final asks = RegExp(r'requestPermissions\(').allMatches(all.join('\n')).length;
-    expect(asks, 1);
+    expect(asks, 2);
     final bridge = kotlin.firstWhere((f) => f.path.endsWith('NotifyBridge.kt')).readAsStringSync();
     expect(bridge, matches(RegExp(r'"request"\s*->')));
+    expect(RegExp(r'requestPermissions\(').allMatches(bridge).length, 1);
+    // the microphone question lives in the sound bridge only, inside the "permission" call that the app makes after a yes
+    final audio = kotlin.firstWhere((f) => f.path.endsWith('AudioBridge.kt')).readAsStringSync();
+    expect(audio, matches(RegExp(r'"permission"\s*->')));
+    expect(RegExp(r'requestPermissions\(').allMatches(audio).length, 1);
     expect(read('android/app/src/main/kotlin/io/zakiai/zakilink/MainActivity.kt'), isNot(contains('requestPermissions(')));
   });
 

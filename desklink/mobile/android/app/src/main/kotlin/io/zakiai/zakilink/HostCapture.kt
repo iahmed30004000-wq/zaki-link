@@ -53,6 +53,9 @@ object HostCapture {
 
     val active: Boolean get() = projection != null
 
+    /** for the device-sound capture (it needs the same permission the screen capture was given) */
+    fun projectionOrNull(): MediaProjection? = projection
+
     fun realSize(c: Context): Pair<Int, Int> {
         val m = DisplayMetrics()
         val dm = c.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
