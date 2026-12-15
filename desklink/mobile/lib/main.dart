@@ -3,6 +3,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'app.dart';
 import 'core/app_update.dart';
+import 'core/host/host_controller.dart';
+import 'core/host/host_platform.dart';
 import 'core/identity_store.dart';
 import 'core/settings.dart';
 import 'core/viewer.dart';
@@ -12,8 +14,16 @@ Future<void> main() async {
   await configureSystemUi();
   final prefs = await SharedPreferences.getInstance();
   final settings = AppSettings(prefs);
-  final controller = ViewerController(settings: settings, identities: IdentityStore(SecureSecretStore()), prefs: prefs, updates: UpdateService(settings: settings));
+  final identities = IdentityStore(SecureSecretStore());
+  // the phone as a host: OFF at every start; nothing is asked of Android until the person switches it on
+  final host = HostController(device: ChannelHostPlatform(), identities: identities);
+  final controller = ViewerController(settings: settings, identities: identities, prefs: prefs, updates: UpdateService(settings: settings), host: host);
   runApp(ZakiApp(controller: controller));
+  try {
+    await host.load();
+  } catch (_) {
+    // the secure store could not be read: viewing still works; sharing stays off until it can
+  }
   await controller.start();
   await controller.updates?.check(); // the automatic look for a newer version (only if the switch is on, at most every 12 hours)
 }

@@ -1,0 +1,274 @@
+// The phone as a HOST, as the app sees it: the switch (OFF at every start of the app), the phone's own number / user name / password, the
+// question «let this device in?» and the sessions. All the protocol is in host_core.dart; Android is behind [HostDevice].
+//
+// Rules that hold here (and are tested): nothing is open until the person switched it on AND answered Android's own «start recording»
+// question; nobody gets in without the password AND a tap on «allow» on this screen, every time (no «always allow»); the question times
+// out as «no»; closing the switch ends every session at once.
+import 'dart:async';
+import 'dart:math';
+
+import 'package:flutter/foundation.dart';
+
+import '../account_gate.dart';
+import '../identity_store.dart';
+import 'host_core.dart';
+import 'host_platform.dart';
+
+/// no 0 / O / 1 / I / L: a password read aloud or typed from a screen is never mistaken
+const String kHostPasswordChars = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+const int kHostPasswordLength = 12; // 31^12 is about 60 bits: guessing it from what the relay sees is out of reach
+const int kHostAskSeconds = 60;
+
+String newHostPassword([Random? rnd]) {
+  final r = rnd ?? Random.secure();
+  return List<String>.generate(kHostPasswordLength, (_) => kHostPasswordChars[r.nextInt(kHostPasswordChars.length)]).join();
+}
+
+class HostController extends ChangeNotifier {
+  HostController({required this.device, required this.identities, DateTime Function()? now, Random? rnd})
+    : _now = now ?? DateTime.now,
+      _rnd = rnd ?? Random.secure() {
+    core = HostCore(
+      send: (m) => _send?.call(m),
+      sendBinary: (b) => _sendBinary?.call(b),
+      platform: device,
+      consent: _consent,
+      now: () => _now().millisecondsSinceEpoch,
+    )..onChanged = _onCoreChanged;
+    device.onFrame = core.onFrame;
+    device.onStopped = _onCaptureStopped;
+  }
+
+  final HostDevice device;
+  final IdentityStore identities;
+  final DateTime Function() _now;
+  final Random _rnd;
+  late final HostCore core;
+
+  void Function(Map<String, Object?>)? _send;
+  void Function(Uint8List)? _sendBinary;
+  void Function()? _aliasChanged;
+
+  String password = '';
+  String alias = '';
+  bool on = false;
+  bool starting = false;
+
+  /// an l10n key for what went wrong last (shown on the host page), or null
+  String? error;
+
+  /// the question on the screen now, or null
+  HostAsk? ask;
+  DateTime? _askAt;
+  Completer<HostGrant>? _answer;
+  Timer? _timer;
+  int _tickN = 0;
+  int _aliasTries = 0;
+  bool _disposed = false;
+
+  /// the viewer wires the relay in
+  void bind({
+    required void Function(Map<String, Object?>) send,
+    required void Function(Uint8List) sendBinary,
+    required void Function() aliasChanged,
+  }) {
+    _send = send;
+    _sendBinary = sendBinary;
+    _aliasChanged = aliasChanged;
+  }
+
+  bool get accessibilityOn => device.controlReady;
+  bool get inSession => core.hasSession;
+
+  /// the name the relay is told at register (only while sharing: a phone that is not shared has no public name)
+  String? get registerAlias => on && alias.isNotEmpty ? alias : null;
+
+  Future<void> load() async {
+    var pw = await identities.hostPassword();
+    if (pw == null || !RegExp('^[$kHostPasswordChars]{$kHostPasswordLength}\$').hasMatch(pw)) {
+      pw = newHostPassword(_rnd);
+      await identities.saveHostPassword(pw);
+    }
+    password = pw;
+    core.password = pw;
+    var a = normalizeAlias(await identities.hostAlias());
+    if (a == null) {
+      a = randomAlias(_rnd);
+      await identities.saveHostAlias(a);
+    }
+    alias = a;
+    _changed();
+  }
+
+  /// A new password (the old one stops working at once; a session already open is not touched).
+  Future<void> renewPassword() async {
+    final pw = newHostPassword(_rnd);
+    await identities.saveHostPassword(pw);
+    password = pw;
+    core.password = pw;
+    _changed();
+  }
+
+  /// The person typed their own user name. Returns an l10n key on refusal.
+  Future<String?> setAlias(String raw) async {
+    final a = normalizeAlias(raw);
+    if (a == null) return 'host_err_alias';
+    alias = a;
+    await identities.saveHostAlias(a);
+    _aliasTries = 0;
+    if (on) _aliasChanged?.call();
+    _changed();
+    return null;
+  }
+
+  /// The relay's answer about our name (`registered.alias_error` or `alias.error`): a taken name is replaced by a new random one.
+  void onAliasAnswer(String? err) {
+    if (err == null) {
+      _aliasTries = 0;
+      return;
+    }
+    if (!on) return;
+    if (err == 'taken' && ++_aliasTries <= 5) {
+      alias = randomAlias(_rnd);
+      unawaited(identities.saveHostAlias(alias));
+      _aliasChanged?.call();
+      _changed();
+    } else {
+      error = 'host_err_alias';
+      _changed();
+    }
+  }
+
+  // ---------------------------------------------------------------- the switch
+  /// Switches sharing on: Android asks the person «start recording the screen?». False = nothing is open (see [error]).
+  Future<bool> turnOn() async {
+    if (on) return true;
+    if (starting) return false;
+    if (password.isEmpty) await load();
+    starting = true;
+    error = null;
+    _changed();
+    try {
+      device.listen();
+      final ok = await device.requestCapture();
+      if (!ok) {
+        error = 'host_err_capture';
+        return false;
+      }
+      await device.refresh();
+      if (!device.captureOn) {
+        // the recording ended while we were setting up: never open without it
+        error = 'host_err_capture';
+        return false;
+      }
+      core.enabled = true;
+      core.deviceName = alias;
+      on = true;
+      _timer?.cancel();
+      _timer = Timer.periodic(const Duration(seconds: 1), (_) => _tick());
+      _aliasTries = 0;
+      _aliasChanged?.call();
+      return true;
+    } finally {
+      starting = false;
+      _changed();
+    }
+  }
+
+  /// Switches it off: every session ends, the screen capture stops, the phone's public name is released.
+  Future<void> turnOff() async {
+    final was = on;
+    _answerNow(HostGrant.deny);
+    core.stopAll();
+    core.enabled = false;
+    on = false;
+    _timer?.cancel();
+    _timer = null;
+    await device.stopCapture();
+    device.stopFrames();
+    if (was) _send?.call({'t': 'alias', 'alias': null});
+    _changed();
+  }
+
+  void _onCaptureStopped() {
+    // the person ended the recording from Android (the status bar), or the system did
+    if (!on) return;
+    error = 'host_stopped';
+    unawaited(turnOff());
+  }
+
+  void endSession(int id) => core.endSession(id);
+
+  // ---------------------------------------------------------------- the question
+  Future<HostGrant> _consent(HostAsk a) {
+    _answer?.complete(HostGrant.deny);
+    final c = Completer<HostGrant>();
+    _answer = c;
+    ask = a;
+    _askAt = _now();
+    unawaited(device.notificationState('ask'));
+    _changed();
+    return c.future;
+  }
+
+  /// The person's answer (the dialog's three buttons).
+  void answer(HostGrant g) => _answerNow(g);
+
+  void _answerNow(HostGrant g) {
+    final c = _answer;
+    _answer = null;
+    ask = null;
+    _askAt = null;
+    if (c != null && !c.isCompleted) c.complete(g);
+    unawaited(device.notificationState(core.hasSession ? 'live' : 'ready'));
+    _changed();
+  }
+
+  void _tick() {
+    if (!on) return;
+    core.tick();
+    final at = _askAt;
+    if (ask != null && at != null && _now().difference(at).inSeconds >= kHostAskSeconds) _answerNow(HostGrant.deny);
+    // asking Android again is only needed while the accessibility service is still off (the person may be switching it on)
+    if (!device.controlReady && ++_tickN % 3 == 0) {
+      final before = device.controlReady;
+      unawaited(device.refresh().then((_) {
+        if (device.controlReady != before) _changed();
+      }));
+    }
+  }
+
+  void _onCoreChanged() {
+    final q = ask;
+    if (q != null && core.askingFor != q.viewer) {
+      // the person who knocked left before an answer: the question goes away
+      _answerNow(HostGrant.deny);
+      return;
+    }
+    if (q == null) unawaited(device.notificationState(core.hasSession ? 'live' : 'ready'));
+    _changed();
+  }
+
+  /// the screen was opened again (the person may have just switched the accessibility service on)
+  Future<void> refreshState() async {
+    await device.refresh();
+    _changed();
+  }
+
+  void _changed() {
+    if (!_disposed) notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    _timer?.cancel();
+    _answer?.complete(HostGrant.deny);
+    if (on) {
+      core.stopAll();
+      unawaited(device.stopCapture());
+    }
+    device.dispose();
+    super.dispose();
+  }
+}

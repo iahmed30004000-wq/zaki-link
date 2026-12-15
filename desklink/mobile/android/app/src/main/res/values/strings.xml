@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The phone as a host (step 9): what Android itself shows. -->
+    <string name="host_channel">مشاركة الشاشة</string>
+    <string name="host_notif_title">Zaki Link: شاشة هالجوال جاهزة للمشاركة</string>
+    <string name="host_notif_text">ما حدا بيدخل قبل ما توافق إنت. اضغط للفتح.</string>
+    <string name="host_notif_ask">في طلب دخول بانتظار موافقتك. اضغط للفتح.</string>
+    <string name="host_notif_live">في حدا شايف شاشة هالجوال هلق. اضغط للفتح.</string>
+    <string name="host_notif_stop">إيقاف المشاركة</string>
+    <string name="accessibility_desc">يخلّي Zaki Link يلمس شاشة هالجوال ويكتب فيه، بس لما تسمح إنت لشخص بالتحكم وقت طلب الدخول. بيقرا بس الحقل اللي عليه الكتابة وقت الكتابة، وما بيبعت ولا بيعمل شي لحاله. بتطفّيه من هون بأي وقت.</string>
+</resources>
