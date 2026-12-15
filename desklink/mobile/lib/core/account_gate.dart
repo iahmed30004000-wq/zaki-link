@@ -2,12 +2,9 @@
 // Both are tested against test/fixtures/account_vectors.json, so the phone and the PC always read a name the same way.
 // The relay only maps a name to a number; the password check is the old one (HMAC of the host's nonce).
 
-// written as escapes: the app's rule is that Arabic text lives in l10n/ar.dart only (these two words are parsed here, not shown)
-<<<<<<< HEAD
-=======
 import 'dart:math';
 
->>>>>>> wip-host
+// written as escapes: the app's rule is that Arabic text lives in l10n/ar.dart only (these two words are parsed here, not shown)
 const String kLabelUser = '\u0627\u0633\u0645 \u0627\u0644\u0645\u0633\u062A\u062E\u062F\u0645'; // user name
 const String kLabelPw = '\u0643\u0644\u0645\u0629 \u0627\u0644\u0633\u0631'; // password
 
