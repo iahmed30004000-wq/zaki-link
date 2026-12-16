@@ -19,6 +19,19 @@ class MainActivity : FlutterActivity() {
     private val notify = NotifyBridge(this)
     private val host = HostBridge(this)
     private val audio = AudioBridge(this)
+    private var filesChannel: MethodChannel? = null
+
+    // «Share -> Zaki Link»: the files are opened here and the app is told to take them (cold start: it takes them when it starts)
+    override fun onCreate(savedInstanceState: android.os.Bundle?) {
+        super.onCreate(savedInstanceState)
+        files.onShareIntent(intent) { filesChannel?.invokeMethod("shared", null) }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        files.onShareIntent(intent) { filesChannel?.invokeMethod("shared", null) }
+    }
 
     @Suppress("DEPRECATION")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
@@ -41,7 +54,7 @@ class MainActivity : FlutterActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         // Sending / receiving files (picker + saving into Download/ZakiLink), no storage permission.
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "io.zakiai.zakilink/files").setMethodCallHandler(files::handle)
+        filesChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "io.zakiai.zakilink/files").also { it.setMethodCallHandler(files::handle) }
         // The chat notification while the app is away (lib/core/notify.dart): asks Android's permission only when the person switches it on.
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "io.zakiai.zakilink/notify").setMethodCallHandler(notify::handle)
         // The phone as a host (lib/core/host/): looking at and touching THIS phone from another device, only after its owner allowed it.

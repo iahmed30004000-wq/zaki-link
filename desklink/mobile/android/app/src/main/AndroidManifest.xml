@@ -46,6 +46,14 @@
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
+            <!-- «Share -> Zaki Link» from any app: the shared files are offered to the device this phone is connected to (the other side
+                 still has to accept each one). Only content:// addresses are opened (FileBridge.onShareIntent). -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND"/>
+                <action android:name="android.intent.action.SEND_MULTIPLE"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <data android:mimeType="*/*"/>
+            </intent-filter>
         </activity>
         <!-- The screen sharing of the phone-as-host: a foreground service of the «media projection» type. Not exported: only this app starts it. -->
         <service

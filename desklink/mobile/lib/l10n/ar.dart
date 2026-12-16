@@ -238,6 +238,8 @@ const Map<String, String> kAr = {
   'file_sent': 'أُرسل الملف {name}',
   'file_saved': 'حُفظ في التنزيلات: {name}',
   'm_files': 'الملفات',
+  'share_no_session': 'اتصل بجهاز أول، وبعدين شارك الملف لـZaki Link.',
+  'share_offered': 'انعرض {n} ملف على الطرف التاني، بانتظار موافقته.',
   'm_chat': 'المحادثة',
   'mv_take': 'خُذ التحكم',
   'mv_release': 'رجّع التحكم',

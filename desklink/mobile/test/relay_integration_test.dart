@@ -1066,6 +1066,25 @@ void main() {
       expect(acks.last['done'], greaterThanOrEqualTo(262144));
     }, skip: skip);
 
+    test('«Share -> Zaki Link»: files shared by another app are offered to the connected PC (it still has to accept); with no session they are let go and the person is told', () async {
+      await filesViewer();
+      host.files = true;
+      // nobody is connected yet
+      final lonely = FakePicked('lonely.txt', patternBytes(5));
+      io.shared = [lonely];
+      await v.takeShared();
+      expect(notices.map((n) => n.text), contains(t('share_no_session')));
+      expect(lonely.released, isTrue, reason: 'nothing waits behind the scenes');
+      expect(host.fileMsgs('offer'), isEmpty);
+      await connected();
+      io.shared = [FakePicked('shared.txt', patternBytes(10)), FakePicked('b.bin', patternBytes(20))];
+      await v.takeShared();
+      await until(() => host.fileMsgs('offer').length == 2, what: 'two offers');
+      expect(host.fileMsgs('offer').map((m) => m['name']), ['shared.txt', 'b.bin']);
+      expect(notices.map((n) => n.text), contains(t('share_offered', {'n': '2'})));
+      expect((await io.takeShared()), isEmpty, reason: 'taken once');
+    }, skip: skip);
+
     test('declining: the PC is told, nothing is created', () async {
       await filesViewer();
       host.files = true;

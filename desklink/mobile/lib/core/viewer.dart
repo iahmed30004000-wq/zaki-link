@@ -215,6 +215,11 @@ class ViewerController extends ChangeNotifier {
       say: (text, {bool error = false, int seconds = 3}) => _notice(Notice(text, error: error, seconds: seconds)),
       touching: () => false,
     );
+    if (fileIO == null) {
+      // the real phone: Android's «Share -> Zaki Link» tells the app when something was shared (files are taken then, and at start)
+      ChannelFileIO.listenShared();
+      ChannelFileIO.onShared = () => unawaited(takeShared());
+    }
     settings.addListener(_onSettings);
     final h = host;
     if (h != null) {
@@ -287,6 +292,26 @@ class ViewerController extends ChangeNotifier {
     if (!s.files) return 'host_files_reopen'; // the switch was off when this viewer came in
     if (linkDown || s.peerDown) return 'file_link_down';
     return null;
+  }
+
+  /// Files other apps shared to this one («Share -> Zaki Link»): offered to the device this phone is connected to (as a viewer, or as a
+  /// host when that device is looking at this phone). With no session, or when files cannot move now, they are let go and the person is
+  /// told why: nothing waits behind the scenes. The other side still has to accept each one.
+  Future<void> takeShared() async {
+    if (_disposed) return;
+    final list = await files.io.takeShared();
+    if (list.isEmpty) return;
+    final FileTransfers? target = sess != null ? files : (_hostPeer != null ? hostFiles : null);
+    final why = target == null ? 'share_no_session' : target.blocked();
+    if (why != null) {
+      for (final f in list) {
+        unawaited(f.release().catchError((_) {}));
+      }
+      _notice(Notice(t(why), error: true, seconds: 5));
+      return;
+    }
+    target!.offerFiles(list);
+    _notice(Notice(t('share_offered', {'n': '${list.length}'}), seconds: 4));
   }
 
   /// Why files cannot move between this phone (as a host) and the viewer right now, or null.
@@ -490,6 +515,7 @@ class ViewerController extends ChangeNotifier {
   Future<void> start() async {
     if (_started) return;
     _started = true;
+    unawaited(takeShared()); // something shared while the app was closed
     me = await identities.load();
     for (final id in await identities.trustIds()) {
       final k = TrustToken.parse(await identities.loadTrust(id));
@@ -1357,6 +1383,7 @@ class ViewerController extends ChangeNotifier {
       }
     } else {
       unawaited(notify.cancel()); // back in the app: the notification has done its job
+      unawaited(takeShared());
       _link?.reconnectNow();
       if (s != null && linkOpen) {
         _sendCfg();

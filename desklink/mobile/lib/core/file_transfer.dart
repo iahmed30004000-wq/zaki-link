@@ -39,6 +39,9 @@ abstract class FileIO {
   /// The system file picker (several files). Empty when the person cancelled.
   Future<List<PickedFile>> pick();
 
+  /// Files other apps shared to this one («Share -> Zaki Link») that wait to be sent; asking takes them (an empty list the next time).
+  Future<List<PickedFile>> takeShared();
+
   /// Free bytes where received files go; null when unknown.
   Future<int?> freeBytes();
 
@@ -215,6 +218,12 @@ class FileTransfers extends ChangeNotifier {
     } catch (_) {
       return say(t('file_pick_failed'), error: true);
     }
+    offerFiles(files);
+  }
+
+  /// Offers files that are already open (the picker's, or what another app shared): the other side's owner must accept each one.
+  /// What cannot go now is released and said.
+  void offerFiles(List<PickedFile> files) {
     for (final f in files) {
       if (blocked() != null || f.size > maxBytes() || f.size < 0) {
         say(t(f.size > maxBytes() ? 'file_too_big' : 'file_blocked_now', {'name': f.name}), error: true);
