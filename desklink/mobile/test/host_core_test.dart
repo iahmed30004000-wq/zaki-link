@@ -103,6 +103,47 @@ void main() {
     expect(r.core.noPictures(s), isFalse);
   });
 
+  group('chat and files', () {
+    test('files off (the default): the viewer is told «no files» and an offer is answered «cancel»', () async {
+      final r = Rig();
+      await r.join(7);
+      expect((r.last('accept')['perms'] as Map)['files'], false);
+      expect(r.core.fileChunkOk(7), isFalse);
+      r.core.onText({'t': 'file', 'from': 7, 'op': 'offer', 'tid': 3, 'name': 'a', 'size': 1});
+      expect(r.last('file')['op'], 'cancel');
+      expect(r.last('file')['tid'], 3);
+    });
+
+    test('files on: the viewer is told so, its messages go to the transfer engine, its pieces are taken; nobody else\'s', () async {
+      final r = Rig();
+      r.core.filesAllowed = () => true;
+      final got = <Map<String, dynamic>>[];
+      r.core.onFile = (from, m) => got.add(m);
+      await r.join(7);
+      expect((r.last('accept')['perms'] as Map)['files'], true);
+      expect(r.core.fileChunkOk(7), isTrue);
+      expect(r.core.fileChunkOk(8), isFalse, reason: 'a device that is not in cannot push pieces');
+      r.core.onText({'t': 'file', 'from': 7, 'op': 'offer', 'tid': 3, 'name': 'a', 'size': 1});
+      r.core.onText({'t': 'file', 'from': 8, 'op': 'offer', 'tid': 4, 'name': 'b', 'size': 1});
+      expect(got.map((m) => m['tid']), [3], reason: 'only the viewer that is in reaches the transfer engine');
+    });
+
+    test('chat: only from a viewer that is in, trimmed, empty lines dropped, long ones cut', () async {
+      final r = Rig();
+      final lines = <String>[];
+      r.core.onChat = (from, text) => lines.add('$from:${text.length}');
+      r.core.onText({'t': 'chat', 'from': 7, 'text': 'before'});
+      await r.join(7);
+      r.core.onText({'t': 'chat', 'from': 7, 'text': '   '});
+      r.core.onText({'t': 'chat', 'from': 7, 'text': 5});
+      r.core.onText({'t': 'chat', 'from': 7, 'text': ' hi '});
+      r.core.onText({'t': 'chat', 'from': 7, 'text': 'a\nb\u202ec'}); // one line, no override character
+      r.core.onText({'t': 'chat', 'from': 7, 'text': 'x' * 5000});
+      r.core.onText({'t': 'chat', 'from': 9, 'text': 'stranger'});
+      expect(lines, ['7:2', '7:5', '7:2000']);
+    });
+  });
+
   group('trust this device', () {
     Future<String> trustOnce(Rig r, int v, {HostGrant g = HostGrant.control}) async {
       r.gate = Completer<HostGrant>(); // the question stays open while the person ticks the box

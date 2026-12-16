@@ -19,6 +19,16 @@ const String kHostPasswordChars = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 const int kHostPasswordLength = 12; // 31^12 is about 60 bits: guessing it from what the relay sees is out of reach
 const int kHostAskSeconds = 60;
 const int kHostMissedKeep = 5;
+const int kHostChatKeep = 200;
+
+/// One line of the chat with whoever is looking at this phone.
+class HostChatLine {
+  const HostChatLine(this.mine, this.who, this.text, this.at);
+  final bool mine;
+  final String who;
+  final String text;
+  final DateTime at;
+}
 
 /// A request that could not get in. [why]: `off` (sharing was switched off) · `no_answer` (nobody answered the question in time).
 class MissedKnock {
@@ -47,6 +57,7 @@ class HostController extends ChangeNotifier {
       ..onChanged = _onCoreChanged
       ..onMissed = _onMissed
       ..onTrustChanged = _saveTrust
+      ..onChat = _onChatIn
       ..onTrustedIn = (v) => onTrustedNotice?.call(v);
     device.onFrame = core.onFrame;
     device.onStopped = _onCaptureStopped;
@@ -145,6 +156,55 @@ class HostController extends ChangeNotifier {
 
   /// a trusted device came in with no question: the person is told which one (the owner of the link shows it)
   void Function(int viewer)? onTrustedNotice;
+
+  // ---------------------------------------------------------------- chat with the viewer (both ways, only while somebody is in)
+  final List<HostChatLine> chat = [];
+  int chatUnread = 0;
+  DateTime? _lastChatNotice;
+  bool chatOpen = false; // the chat is on screen: what arrives is read at once
+
+  /// a line arrived while the chat was not on screen: a short notice (the owner of the link shows it)
+  void Function(String who, String text)? onChatNotice;
+
+  void _onChatIn(int from, String text) {
+    String who = '';
+    for (final s in core.sessions) {
+      if (s.id == from) who = s.name;
+    }
+    chat.add(HostChatLine(false, who, text, _now()));
+    if (chat.length > kHostChatKeep) chat.removeRange(0, chat.length - kHostChatKeep);
+    if (!chatOpen) {
+      chatUnread++;
+      final now = _now();
+      final last = _lastChatNotice;
+      if (last == null || now.difference(last).inSeconds >= 3) {
+        _lastChatNotice = now; // a flood of lines is one notice per few seconds, not one each
+        onChatNotice?.call(who.isNotEmpty ? who : '$from', text);
+      }
+    }
+    _changed();
+  }
+
+  /// the person writes to everybody who is in (one viewer at a time on a phone)
+  void sendChat(String raw) {
+    final text = raw.trim();
+    if (text.isEmpty || !core.hasSession) return;
+    final out = text.length > 2000 ? text.substring(0, 2000) : text;
+    for (final s in core.sessions) {
+      _send?.call({'t': 'chat', 'to': s.id, 'text': out, 'who': core.deviceName});
+    }
+    chat.add(HostChatLine(true, '', out, _now()));
+    if (chat.length > kHostChatKeep) chat.removeRange(0, chat.length - kHostChatKeep);
+    _changed();
+  }
+
+  /// [notify] false: called while a screen is being built or torn down (the screen reads the new state itself)
+  void setChatOpen(bool v, {bool notify = true}) {
+    if (chatOpen == v) return;
+    chatOpen = v;
+    if (v) chatUnread = 0;
+    if (notify) _changed();
+  }
 
   void _saveTrust() => unawaited(identities.saveHostTrust(core.trust.encode()).catchError((Object _) {}));
 
@@ -310,6 +370,10 @@ class HostController extends ChangeNotifier {
       return;
     }
     if (q == null) unawaited(device.notificationState(core.hasSession ? 'live' : 'ready'));
+    if (!core.hasSession && (chat.isNotEmpty || chatUnread != 0)) {
+      chat.clear(); // the conversation belongs to the session
+      chatUnread = 0;
+    }
     _changed();
   }
 

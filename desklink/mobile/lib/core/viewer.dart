@@ -193,6 +193,28 @@ class ViewerController extends ChangeNotifier {
       say: (text, {bool error = false, int seconds = 3}) => _notice(Notice(text, error: error, seconds: seconds)),
       touching: () => DateTime.now().difference(_lastInputAt).inMilliseconds < 300,
     );
+    hostFiles = FileTransfers(
+      io: fileIO ?? const ChannelFileIO(),
+      blocked: _hostFileBlocked,
+      maxBytes: () => settings.fileMaxMb * 1024 * 1024,
+      sendJson: (m) {
+        final p = _hostPeer;
+        if (p != null) _send({...m, 'to': p});
+      },
+      sendChunk: (tid, data) {
+        final p = _hostPeer;
+        if (p == null) return;
+        final frame = Uint8List(9 + data.length);
+        ByteData.sublistView(frame)
+          ..setUint32(0, p)
+          ..setUint8(4, 2)
+          ..setUint32(5, tid);
+        frame.setRange(9, frame.length, data);
+        _link?.sendBinary(frame);
+      },
+      say: (text, {bool error = false, int seconds = 3}) => _notice(Notice(text, error: error, seconds: seconds)),
+      touching: () => false,
+    );
     settings.addListener(_onSettings);
     final h = host;
     if (h != null) {
@@ -202,7 +224,16 @@ class ViewerController extends ChangeNotifier {
         aliasChanged: () => _send({'t': 'alias', 'alias': h.registerAlias}),
       );
       h.core.isViewerPeer = (id) => sess?.id == id || pending?.to == id;
-      h.core.onEnded = (id) => audio?.endPeer(id); // a viewer of ours left: its call and its sound stop with it
+      h.core.filesAllowed = () => settings.fileTransfer;
+      h.core.onFile = (from, m) {
+        if (from == _hostPeer) hostFiles.onMessage(m); // one viewer at a time on a phone: the transfers belong to it
+      };
+      h.core.onPeerDown = (id) => hostFiles.cancelAll(notify: false); // pieces lost with the line would corrupt a file
+      h.onChatNotice = (who, text) => _notice(Notice(t('host_chat_new', {'who': who, 'text': text.length > 80 ? '${text.substring(0, 80)}…' : text}), seconds: 5));
+      h.core.onEnded = (id) {
+        hostFiles.cancelAll(notify: false); // a piece lost with the viewer would corrupt the file
+        audio?.endPeer(id);
+      }; // a viewer of ours left: its call and its sound stop with it
       // a trusted device came in with no question: the person is told which one
       h.onTrustedNotice = (id) => _notice(Notice(t('host_trusted_in', {'id': fmtId(id)}), seconds: 8));
       // somebody knocked and could not get in (sharing off / nobody answered): a short message on whatever screen is open, with what was missing
@@ -235,6 +266,31 @@ class ViewerController extends ChangeNotifier {
   final Duration _updateRetryEvery, _handshakeTimeout, _returnFirst, _returnEvery;
   late final RemoteKeys keys;
   late final FileTransfers files;
+
+  /// Files of the phone AS A HOST (the other device looks at this phone): the same engine, bound to the viewer that is in.
+  late final FileTransfers hostFiles;
+  int? get _hostPeer {
+    final h = host;
+    if (h == null) return null;
+    for (final s in h.core.sessions) {
+      return s.id;
+    }
+    return null;
+  }
+
+  String? _hostFileBlocked() {
+    final p = _hostPeer;
+    if (!settings.fileTransfer) return 'file_off';
+    if (p == null) return 'file_no_session';
+    if (!online) return 'file_link_down'; // the phone's own line to the relay
+    final s = host!.core.sessions.first;
+    if (!s.files) return 'host_files_reopen'; // the switch was off when this viewer came in
+    if (linkDown || s.peerDown) return 'file_link_down';
+    return null;
+  }
+
+  /// Why files cannot move between this phone (as a host) and the viewer right now, or null.
+  String? get hostFilesBlockedReason => _hostFileBlocked();
   DateTime _lastInputAt = DateTime.fromMillisecondsSinceEpoch(0);
   late final GestureEngine gestures;
   final GestureConfig gestureConfig = GestureConfig.defaults();
@@ -489,7 +545,8 @@ class ViewerController extends ChangeNotifier {
       ); } // switched on now: what is on the clipboard now is not sent
     _clipWas = settings.clipboardSync;
     _updateClipTimer();
-    if (!settings.fileTransfer && files.busy) files.cancelAll(); // switched off: nothing carries on
+    if (!settings.fileTransfer && files.busy) files.cancelAll();
+    if (!settings.fileTransfer && hostFiles.busy) hostFiles.cancelAll(); // switched off: nothing carries on, also for the viewer of this phone // switched off: nothing carries on
     if (sess != null && _qualityKey() != _sentQuality) {
       // only a change of the picture numbers is worth telling the PC (not haptics, pointer speed ...)
       _sendCfg(inBackground ? kLink.backgroundFps : null);
@@ -524,6 +581,7 @@ class ViewerController extends ChangeNotifier {
     frame?.dispose();
     frame = null;
     files.dispose();
+    hostFiles.dispose();
     audio?.removeListener(notifyListeners);
     audio?.dispose();
     host?.dispose();
@@ -686,6 +744,14 @@ class ViewerController extends ChangeNotifier {
     if (buf[4] == 3 || buf[4] == 6) {
       audio?.onBinary(buf);
       return;
+    }
+    // file pieces of a viewer of THIS phone (it is in and was allowed files) go to the host-side transfers
+    if (buf[4] == 2) {
+      final peer = ByteData.sublistView(buf).getUint32(0);
+      if (host?.core.fileChunkOk(peer) ?? false) {
+        hostFiles.onChunk(buf);
+        return;
+      }
     }
     final s = sess;
     if (s == null) return;
