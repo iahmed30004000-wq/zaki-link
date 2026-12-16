@@ -81,6 +81,7 @@ const Map<String, String> kAr = {
   'host_trusted': 'الأجهزة الموثوقة',
   'host_trusted_hint': 'هدول بيدخلوا بلا كلمة سر وبلا سؤال (والمشاركة شغّالة). ألغِ الثقة بأي واحد بأي وقت.',
   'host_untrust': 'إلغاء الثقة',
+  'host_trusted_in': 'دخل جهاز موثوق: {id}. تقدر تلغي الثقة من صفحة «شارك هالجوال».',
   'host_untrust_all': 'إلغاء الثقة بالكل',
   'host_none': 'ما حدا هلق.',
   'host_view_only': 'مشاهدة بس',

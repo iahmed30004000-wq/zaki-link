@@ -136,16 +136,25 @@ class HostCore {
   /// The person ticked «trust this device» for [viewer] in the question that is open now.
   void trustNext(int viewer) => _trustNext.add(viewer);
 
+  /// a device came in on its key alone (nobody was asked): the person is told which one
+  void Function(int viewer)? onTrustedIn;
+
+  /// Taking the trust away also puts a trusted device that is inside right now out: «revoked» means out.
   void revokeTrust(int viewer) {
     if (trust.remove(viewer)) {
       onTrustChanged?.call();
+      if (_sessions.containsKey(viewer)) _endSession(viewer, 'revoked', notify: true);
       _changed();
     }
   }
 
   void revokeAllTrust() {
+    final ids = trust.list.map((r) => r.viewer).toList();
     if (trust.clear()) {
       onTrustChanged?.call();
+      for (final id in ids) {
+        if (_sessions.containsKey(id)) _endSession(id, 'revoked', notify: true);
+      }
       _changed();
     }
   }
@@ -235,7 +244,9 @@ class HostCore {
       _failsBy.remove(from);
       if (_asking != null || _sessions.isNotEmpty) return _reject(from, 'busy');
       p.authed = true;
-      return _accept(from, tr.control && platform.controlReady ? HostGrant.control : HostGrant.view);
+      _accept(from, tr.control && platform.controlReady ? HostGrant.control : HostGrant.view);
+      onTrustedIn?.call(from);
+      return;
     }
     final expect = hmacHex(normPw(password), p.nonce);
     if (password.isEmpty || !_sameMac(expect, macObj)) {

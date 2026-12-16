@@ -1117,10 +1117,12 @@ function renderRec() {
 // the host's owner trusts this PC and hands it a key (from the device we are in a session with): kept encrypted with the device's
 // saved entry; the next connect answers the challenge with it, so no password is asked until that owner takes the trust away
 async function onTrustOffer(m, s) {
-  if (!ZLTrust.validToken(m.token)) return;
+  if (!ZLTrust.validToken(m.token) || s.trustGot) return;   // one key per session: a host cannot keep rewriting the saved entry
+  const old = contactOf(s.id);
+  if (!old && contacts().length >= 40) return;   // and cannot push the person's own devices out of the list
+  s.trustGot = true;
   const tte = await invoke('secret_protect', { text: m.token }).catch(() => null);
   if (!tte || !S.sessions.has(s.id)) return;
-  const old = contactOf(s.id);
   storeContacts([contactEntry(s.id, old?.name || s.name || '', old?.label, old?.note, old?.pwe, tte), ...contacts().filter((c) => c.id !== s.id)]);
   toast(t('trust_got'));
 }

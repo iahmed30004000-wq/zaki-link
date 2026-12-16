@@ -46,7 +46,8 @@ class HostController extends ChangeNotifier {
     )
       ..onChanged = _onCoreChanged
       ..onMissed = _onMissed
-      ..onTrustChanged = _saveTrust;
+      ..onTrustChanged = _saveTrust
+      ..onTrustedIn = (v) => onTrustedNotice?.call(v);
     device.onFrame = core.onFrame;
     device.onStopped = _onCaptureStopped;
   }
@@ -142,7 +143,10 @@ class HostController extends ChangeNotifier {
     _changed();
   }
 
-  void _saveTrust() => unawaited(identities.saveHostTrust(core.trust.encode()));
+  /// a trusted device came in with no question: the person is told which one (the owner of the link shows it)
+  void Function(int viewer)? onTrustedNotice;
+
+  void _saveTrust() => unawaited(identities.saveHostTrust(core.trust.encode()).catchError((Object _) {}));
 
   /// the person's tick in the question: «trust this device» (it comes back with no password and no question, until taken away)
   bool askTrust = false;

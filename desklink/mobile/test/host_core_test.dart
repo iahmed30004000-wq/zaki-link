@@ -203,6 +203,23 @@ void main() {
       expect(r2.core.trust.isEmpty, isTrue);
     });
 
+    test('the trusted device is inside when the person takes the trust away: it is put out at once, and a trusted entry is announced', () async {
+      final r = Rig();
+      final token = await trustOnce(r, 7);
+      await leave(r, 7);
+      final came = <int>[];
+      r.core.onTrustedIn = came.add;
+      r.core.onIncoming(7);
+      final nonce = r.last('challenge')['nonce'] as String;
+      r.core.onText({'t': 'auth', 'from': 7, 'mac': hmacHex('TT:$token', nonce)});
+      await r.settle();
+      expect(r.core.hasSession, isTrue);
+      expect(came, [7], reason: 'the person is told a trusted device came in');
+      r.core.revokeTrust(7);
+      expect(r.core.hasSession, isFalse, reason: 'revoked means out');
+      expect(r.sent.last['t'], 'bye');
+    });
+
     test('sharing off: even a trusted device is refused; the book survives a save and a load, and a damaged one is dropped', () async {
       final r = Rig();
       final token = await trustOnce(r, 7);
