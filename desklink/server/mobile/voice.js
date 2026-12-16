@@ -103,6 +103,7 @@
       this.d = deps;
       this.mic = null;           // { stream, track, reader, enc } while the microphone is open
       this.starting = null;
+      this.lockHeld = false; this.lockWanted = false; this.lockRelease = null;   // the Web Lock held while a call is on (see _hold)
       this.muted = false;
       this.ctx = null; this.gain = null;
       this.rx = new Map();       // session id -> { dec, next, ts }
@@ -112,6 +113,11 @@
         this.ctx = new AudioContext({ latencyHint: 'interactive', sampleRate: 48000 });
         this.gain = this.ctx.createGain();
         this.gain.connect(this.ctx.destination);
+        // a minimised / hidden window must not end the call: if the engine suspends the sound, take it back while a call is on
+        this.ctx.onstatechange = () => {
+          const c = this.ctx;
+          if (c && this.anyOn() && c.state !== 'running' && c.state !== 'closed') c.resume().catch(() => {});
+        };
       }
       this.ctx.resume().catch(() => {});
       return this.ctx;
@@ -119,11 +125,27 @@
     // the mic is open exactly while some session is in the 'on' state
     anyOn() { for (const s of this.d.sessions()) if (s.voice?.active) return true; return false; }
     async sync() {
-      if (this.anyOn()) { this._ctx(); if (!this.mic && !this.starting) await this._openMic(); }
-      else this._closeMic();
+      if (this.anyOn()) { this._ctx(); this._hold(true); if (!this.mic && !this.starting) await this._openMic(); }
+      else { this._closeMic(); this._hold(false); }
       for (const id of [...this.rx.keys()]) {
         const s = [...this.d.sessions()].find((x) => x.id === id);
         if (!s || !s.voice?.active) this.dropRx(id);
+      }
+    }
+    // a Web Lock held for as long as a call is on: the page is not frozen or throttled to sleep behind other windows, in the tray or minimised
+    _hold(on) {
+      this.lockWanted = on;
+      if (on) {
+        const nav = typeof navigator !== 'undefined' ? navigator : null;
+        if (this.lockHeld || !nav?.locks?.request) return;
+        this.lockHeld = true;
+        nav.locks.request('zl-voice-call', () => new Promise((res) => {
+          if (!this.lockWanted) { this.lockHeld = false; res(); return; }   // the call ended while the lock was being granted
+          this.lockRelease = res;
+        })).catch(() => { this.lockHeld = false; });
+      } else if (this.lockRelease) {
+        const r = this.lockRelease; this.lockRelease = null; this.lockHeld = false;
+        r();
       }
     }
     async _openMic() {
@@ -222,7 +244,7 @@
       const r = this.rx.get(id); this.rx.delete(id);
       try { r?.dec.close(); } catch { /* closed */ }
     }
-    dispose() { this._closeMic(); for (const id of [...this.rx.keys()]) this.dropRx(id); try { this.ctx?.close(); } catch { /* closed */ } this.ctx = null; }
+    dispose() { this._closeMic(); this._hold(false); for (const id of [...this.rx.keys()]) this.dropRx(id); try { this.ctx?.close(); } catch { /* closed */ } this.ctx = null; }
   }
 
   const api = { Call, Engine, supported, ASK_MS, FRAME_BYTES_MAX };
