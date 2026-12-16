@@ -155,7 +155,12 @@ class HostBridge(private val activity: Activity) : EventChannel.StreamHandler {
         } catch (_: Throwable) {
             // an app-op this system does not know: go by where the app came from
         }
-        return try {
+        return installedOutsideStore
+    }
+
+    // where the app came from never changes for an install: ask the system once
+    private val installedOutsideStore: Boolean by lazy {
+        try {
             val src = activity.packageManager.getInstallSourceInfo(activity.packageName).installingPackageName
             src == null || src !in STORES
         } catch (_: Throwable) {
