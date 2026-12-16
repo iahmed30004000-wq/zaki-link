@@ -1394,6 +1394,8 @@ void main() {
     await openMenu(tester);
     expect(find.byKey(const ValueKey('menu-blank')), findsOneWidget, reason: 'on by default');
     expect(find.text(t('m_blank')), findsOneWidget);
+    await tester.ensureVisible(find.byKey(const ValueKey('menu-blank')));
+    await tester.pump();
     await tester.tap(find.byKey(const ValueKey('menu-blank')));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
