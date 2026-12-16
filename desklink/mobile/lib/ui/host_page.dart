@@ -112,6 +112,23 @@ class _HostPageState extends State<HostPage> with WidgetsBindingObserver {
                       padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
                       child: Text(t(h.error!), key: const ValueKey('host-error'), style: const TextStyle(color: Color(0xFFE5675A))),
                     ),
+                  if (h.error == 'host_err_capture')
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(t('host_err_capture_hint'), style: const TextStyle(fontSize: 12, color: kMutedColor)),
+                          // asks Android's question again: nothing is switched on unless the person answers it
+                          TextButton.icon(
+                            key: const ValueKey('host-retry'),
+                            onPressed: h.starting ? null : () => h.turnOn(),
+                            icon: const Icon(Icons.refresh),
+                            label: Text(t('host_retry')),
+                          ),
+                        ],
+                      ),
+                    ),
                   const Divider(height: 28),
                   _Line(label: t('host_number'), value: fmtId(c.me.id), k: 'host-number'),
                   _Line(

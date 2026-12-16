@@ -146,6 +146,18 @@ void main() {
     expect(host.missed.single.why, 'off');
   }, skip: skip);
 
+  test('screen recording refused: the person sees why and can try again; the second try asks Android again and opens', () async {
+    device.captureAnswer = false;
+    expect(await host.turnOn(), isFalse);
+    expect(host.error, 'host_err_capture');
+    expect(host.on, isFalse);
+    device.captureAnswer = true; // this time the person presses «start now»
+    expect(await host.turnOn(), isTrue);
+    expect(host.on, isTrue);
+    expect(host.error, isNull, reason: 'the old complaint is gone');
+    expect(device.captureRequests, 2);
+  }, skip: skip);
+
   test('the same device knocking again while off: one entry, one notice (no flood on the screen)', () async {
     var notices = 0;
     host.onMissedNotice = (_) => notices++;
