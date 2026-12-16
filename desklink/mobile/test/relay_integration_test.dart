@@ -999,22 +999,6 @@ void main() {
       host.send({'t': 'file', 'to': v.me.id, 'op': 'offer', 'tid': tid, 'name': name, 'size': size, ...extra});
     }
 
-    test('screenshot: the picture on screen is saved like a received file (no matter the file switch); nothing to save before a picture', () async {
-      await filesViewer(on: false);
-      await connected();
-      await v.saveShot();
-      expect(notices.map((n) => n.text), contains(t('shot_none')));
-      final jpeg = sampleJpeg(w: 64, h: 48);
-      host.sendJpeg(jpeg);
-      await until(() => v.frame != null, what: 'a decoded picture');
-      await v.saveShot();
-      expect(io.sinks, hasLength(1));
-      expect(io.sinks.single.finished, isTrue);
-      expect(io.sinks.single.data, jpeg, reason: 'the very picture that was on the screen');
-      expect(io.sinks.single.name, matches(RegExp(r'^ZakiLink-\d+-\d{8}-\d{6}\.jpg$')));
-      expect(notices.map((n) => n.text), contains(t('shot_saved', {'name': io.sinks.single.name})));
-    }, skip: skip);
-
     test('off by default: an offer from the PC is declined, nothing is opened, and the person is told why', () async {
       host.files = true;
       await connected();

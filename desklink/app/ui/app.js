@@ -2219,7 +2219,6 @@ $('#quality').addEventListener('change', () => { const a = activeViewer(); if (!
 $('#monitor').addEventListener('change', () => { const a = activeViewer(); if (!a) return; a.monitor = Number($('#monitor').value) || 0; a.waiting = true; a.waitLong = false; a.bornAt = performance.now(); renderActive(); sendCfg(a); });
 
 /* ---- screenshots of the screen being looked at: save to the Downloads folder, copy to the clipboard (PNG of what is on the canvas now) ---- */
-let shotSeq = 0;
 const shotBlob = (s) => new Promise((res) => {
   const cv = s?.canvas;
   if (!cv || !(cv.width > 1) || s.waiting || s.deskState === 'protected') return res(null);   // nothing to take, or a screen that must not be copied
@@ -2228,7 +2227,7 @@ const shotBlob = (s) => new Promise((res) => {
 const shotStamp = () => { const d = new Date(), p = (n) => String(n).padStart(2, '0'); return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`; };
 async function saveShot(s, blob) {
   const buf = new Uint8Array(await blob.arrayBuffer());
-  const id = 0xF0000000 + (++shotSeq % 0xffff);   // a transfer slot of its own, apart from the random ones of file transfers
+  const id = (0xF0000000 + Math.floor(Math.random() * 0x0fffffff)) >>> 0;   // a transfer slot of its own (random, from the top of the range)
   const name = `ZakiLink-${String(s.id)}-${shotStamp()}.png`;
   try {
     await invoke('file_open_write', { id, name, size: buf.length });
@@ -2239,14 +2238,21 @@ async function saveShot(s, blob) {
   } catch { invoke('file_close', { id, complete: false }).catch(() => {}); toast(t('shot_fail'), true); return false; }
 }
 async function copyShot(blob) {
-  try { await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]); toast(t('shot_copied')); return true; }
+  try {
+    await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+    // noted as ours: the clipboard sync must not send this picture of the other screen back to that screen
+    try { clip.seq = await invoke('clip_seq'); clip.last = ''; } catch { /* the sync will see it as a change: it is only a picture of that screen */ }
+    toast(t('shot_copied'));
+    return true;
+  }
   catch { toast(t('shot_copy_fail'), true); return false; }
 }
 async function takeShot(s, what) {
   const blob = await shotBlob(s);
   if (!blob) return toast(t('shot_none'), true);
-  if (what === 'save' || what === 'both') await saveShot(s, blob);
+  // copy first: the browser lets a page write the clipboard only shortly after the click, and saving to disk can take a moment
   if (what === 'copy' || what === 'both') await copyShot(blob);
+  if (what === 'save' || what === 'both') await saveShot(s, blob);
 }
 let shotFor = null;
 function closeShotMenu() { $('#shot-menu').hidden = true; shotFor = null; }
@@ -2280,18 +2286,20 @@ function wireCanvas(s) {
     pendingMove = norm(e);
     if (first) requestAnimationFrame(() => { if (pendingMove) sendIn({ k: 'mm', ...pendingMove }); pendingMove = null; });
   });
+  let swallowedRight = false;   // this right press was the screenshot menu's (decided at the press, so its release follows it)
   cv.addEventListener('pointerdown', (e) => {
     cv.focus();
+    swallowedRight = false;
     if (!can()) return;
-    if (e.button === 2 && e.shiftKey) return;   // Shift + right-click is the screenshot menu, not a click on the other screen
+    if (e.button === 2 && e.shiftKey) { swallowedRight = true; return; }   // Shift + right-click is the screenshot menu, not a click on the other screen
     e.preventDefault();
     cv.setPointerCapture(e.pointerId);
     sendIn({ k: 'mm', ...norm(e) });
     sendIn({ k: 'md', b: e.button });
   });
   cv.addEventListener('pointerup', (e) => {
+    if (e.button === 2 && swallowedRight) { swallowedRight = false; return; }
     if (!can()) return;
-    if (e.button === 2 && e.shiftKey) return;
     sendIn({ k: 'mm', ...norm(e) });
     sendIn({ k: 'mu', b: e.button });
   });

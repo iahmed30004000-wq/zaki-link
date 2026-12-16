@@ -13,7 +13,8 @@ for (const [, k] of js.matchAll(/\bt\('(shot_[a-z_]+)'/g)) assert.ok(new RegExp(
 for (const k of ['shot_btn', 'shot_save', 'shot_copy', 'shot_saved', 'shot_copied', 'shot_fail', 'shot_copy_fail', 'shot_none']) assert.ok(new RegExp('\\b' + k + ':').test(i18n), k);
 assert.match(js, /takeShot\(a, 'both'\)/, 'the toolbar button saves and copies');
 assert.match(js, /if \(!can\(\) \|\| e\.shiftKey\) openShotMenu/, 'the menu opens on a view-only screen or with Shift');
-assert.match(js, /e\.button === 2 && e\.shiftKey\) return/, 'Shift + right-click is not sent to the other screen');
+assert.match(js, /e\.button === 2 && e\.shiftKey\) \{ swallowedRight = true; return; \}/, 'Shift + right-click is not sent to the other screen');
+assert.match(js, /clip\.seq = await invoke\('clip_seq'\)/, 'the copied picture is noted as ours: the clipboard sync does not send it back to the other screen');
 assert.match(js, /s\.deskState === 'protected'\) return res\(null\)/, 'a protected (lock / UAC) screen is never saved or copied');
 assert.match(js, /invoke\('file_open_write'/, 'saved through the same safe writer as received files (the Downloads folder)');
 assert.ok(!/<script(?![^>]*\bsrc=)/i.test(html), 'still no inline script');

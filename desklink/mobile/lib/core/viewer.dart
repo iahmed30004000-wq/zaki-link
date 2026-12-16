@@ -82,7 +82,6 @@ class Session {
   bool get recording => recSince != null;
   bool restarting = false; // a restart of the PC / its app was confirmed: when it goes down the phone walks back in by itself
   Uint8List? latest;
-  Uint8List? lastJpeg; // the last picture that decoded well (the JPEG itself): what a screenshot saves; gone with the session
   bool decoding = false;
 }
 
@@ -1400,7 +1399,6 @@ class ViewerController extends ChangeNotifier {
           img.dispose();
           break;
         }
-        s.lastJpeg = Uint8List.sublistView(buf, 5);
         final old = frame;
         frame = img;
         frameCount++;
@@ -1411,30 +1409,6 @@ class ViewerController extends ChangeNotifier {
       }
     } finally {
       s.decoding = false;
-    }
-  }
-
-  /// «Screenshot»: the picture on the screen now, saved the way a received file is (the same safe writer, the Downloads folder). A
-  /// screen the PC hides (lock / UAC) is never saved.
-  Future<void> saveShot() async {
-    final s = sess;
-    final jpeg = s?.lastJpeg;
-    if (s == null || jpeg == null || frame == null) return _notice(Notice(t('shot_none'), error: true));
-    if (s.protectedDesk) return _notice(Notice(t('shot_protected'), error: true));
-    final d = DateTime.now();
-    String p(int n) => n.toString().padLeft(2, '0');
-    final name = 'ZakiLink-${s.id}-${d.year}${p(d.month)}${p(d.day)}-${p(d.hour)}${p(d.minute)}${p(d.second)}.jpg';
-    FileSink? sink;
-    try {
-      sink = await files.io.openSink(name, jpeg.length);
-      await sink.write(jpeg);
-      final saved = await sink.finish();
-      if (saved == null) throw const FileIOException('failed');
-      _notice(Notice(t('shot_saved', {'name': saved}), seconds: 4));
-    } catch (_) {
-      final k = sink;
-      if (k != null) unawaited(k.abort().catchError((_) {}));
-      _notice(Notice(t('shot_fail'), error: true));
     }
   }
 
