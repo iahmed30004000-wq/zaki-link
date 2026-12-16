@@ -97,7 +97,8 @@ class FileBridge(private val activity: Activity) {
         if (u.scheme != "content") return false
         val auth = u.authority ?: return false
         if (auth.contains('@')) return false
-        val info = activity.packageManager.resolveContentProvider(auth) ?: return true // not a provider we can see: the grant decides
+        @Suppress("DEPRECATION")
+        val info = activity.packageManager.resolveContentProvider(auth, 0) ?: return true // not a provider we can see: the grant decides
         return info.packageName != activity.packageName
     }
 
