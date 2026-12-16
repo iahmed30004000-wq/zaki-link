@@ -94,6 +94,8 @@ void main() {
     final s = r.core.sessions.single;
     expect(r.core.noPictures(s), isFalse, reason: 'too early to say');
     r.now += 6000;
+    expect(r.core.noPictures(s), isFalse, reason: 'the other side has not even said hello: not the capture\'s fault');
+    r.core.onText({'t': 'hello', 'from': 7, 'caps': <String, Object?>{}});
     expect(r.core.noPictures(s), isTrue, reason: 'nothing was sent for more than 5 seconds');
     r.core.onFrame(Uint8List.fromList([1, 2, 3]));
     expect(s.sent, 1);
