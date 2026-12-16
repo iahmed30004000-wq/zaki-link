@@ -2463,10 +2463,27 @@ void main() {
       expect(find.byKey(const ValueKey('upd-banner')), findsOneWidget);
       expect(find.textContaining('1.4.0'), findsWidgets);
       expect(find.text(t('upd_install')), findsOneWidget);
-      await tester.tap(find.byKey(const ValueKey('upd-install')));
+      // and a window asks by itself, with two buttons: nothing to look for
+      expect(find.byKey(const ValueKey('upd-prompt')), findsOneWidget);
+      expect(find.text(t('upd_dlg_install')), findsOneWidget);
+      expect(find.text(t('upd_dlg_later')), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('upd-dlg-install')));
       await ioDone(tester);
       expect(inst.installed.length, 1, reason: 'handed to Android after the download was checked');
       expect(File(inst.installed.single).readAsBytesSync(), apk);
+      expect(find.byKey(const ValueKey('upd-prompt')), findsNothing, reason: 'Android\'s installer has taken over');
+    });
+
+    testWidgets('«not now» closes the window and installs nothing; the offer stays on the first screen', (tester) async {
+      await boot(tester, updates: mk);
+      await tester.runAsync(() => c.updates!.check(manual: true));
+      await tester.pump();
+      expect(find.byKey(const ValueKey('upd-prompt')), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('upd-dlg-later')));
+      await tester.pump();
+      expect(find.byKey(const ValueKey('upd-prompt')), findsNothing);
+      expect(find.byKey(const ValueKey('upd-banner')), findsOneWidget, reason: 'still on offer');
+      expect(inst.installed, isEmpty);
     });
 
     testWidgets('no banner while there is nothing newer', (tester) async {

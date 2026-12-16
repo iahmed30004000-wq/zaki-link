@@ -80,6 +80,12 @@
                 android:name="android.accessibilityservice"
                 android:resource="@xml/accessibility_service"/>
         </service>
+        <!-- The app was replaced by a newer version: one notification «updated — tap to open» (UpdatedReceiver). -->
+        <receiver android:name=".UpdatedReceiver" android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED"/>
+            </intent-filter>
+        </receiver>
         <!-- Lets Android's installer read the downloaded update (only the app's own update folder, see res/xml/update_paths.xml). -->
         <provider
             android:name="androidx.core.content.FileProvider"

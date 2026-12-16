@@ -193,7 +193,30 @@ void main() {
       expect(installer.installed.length, 2);
     });
 
-    test('automatic check: only when the switch is on, and not more often than every 12 hours', () async {
+    test('the question about a new version: «not now» holds until the app is opened again after a while away; the hourly look does not shake an offer', () async {
+      await put('android.json', utf8.encode(feedJson(apk: apk, build: 5)));
+      final u = await service();
+      await u.check();
+      expect(u.state, UpdateState.available);
+      expect(u.postponed, isFalse);
+      u.postpone();
+      expect(u.postponed, isTrue);
+      u.left();
+      clock = clock.add(const Duration(minutes: 3));
+      u.opened();
+      expect(u.postponed, isTrue, reason: 'a short look away is not «opened again»');
+      u.left();
+      clock = clock.add(const Duration(minutes: 11));
+      u.opened();
+      expect(u.postponed, isFalse, reason: 'opened again: asked again');
+      final first = u.info;
+      clock = clock.add(const Duration(hours: 2));
+      await u.check();
+      expect(u.state, UpdateState.available, reason: 'the hourly look leaves an offer that is on screen alone');
+      expect(identical(u.info, first), isTrue);
+    });
+
+    test('automatic check: only when the switch is on, and not more often than every hour', () async {
       await put('android.json', utf8.encode(feedJson(apk: apk, build: 5)));
       final u = await service();
       expect(settings.autoUpdate, isTrue, reason: 'on by default');
@@ -207,9 +230,9 @@ void main() {
       await u.dismiss();
       await u.check();
       expect(u.state, UpdateState.idle, reason: 'asked a minute ago');
-      clock = clock.add(const Duration(hours: 13));
+      clock = clock.add(const Duration(hours: 2));
       await u.check();
-      expect(u.state, UpdateState.available, reason: '13 hours later it asks again');
+      expect(u.state, UpdateState.available, reason: 'two hours later it asks again');
       // «check now» ignores both the switch and the interval
       settings.update((s) => s.autoUpdate = false);
       await u.check(manual: true);

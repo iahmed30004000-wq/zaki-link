@@ -1413,6 +1413,7 @@ class ViewerController extends ChangeNotifier {
   void setBackground(bool bg) {
     if (inBackground == bg) return;
     inBackground = bg;
+    if (bg) { updates?.left(); } else { updates?.opened(); } // opened again: a postponed question about a new version is asked again after a while away, and the hourly look runs
     if (bg) audio?.onBackground(); // a live call goes on (voice service); a ring or a question still waiting ends
     final s = sess;
     if (bg) {
