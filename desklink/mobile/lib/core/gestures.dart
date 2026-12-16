@@ -9,6 +9,7 @@
 // TRACKPAD mode (phones): a virtual cursor is moved by finger deltas.
 //   1 finger tap = left click | 2 finger tap = right click | long press = right click
 //   double tap, then hold and drag = left drag | pinch = local zoom
+//   DRAG MODE (switched on from the menu): every one-finger touch holds the left button down, moving the finger drags, lifting drops it
 //   2 fingers dragging: zoom 1 -> host wheel | zoomed in -> pans the zoomed picture locally
 // DIRECT mode (tablets): the finger position IS the pointer position.
 // A pressed button is ALWAYS paired with a release, also on cancel.
@@ -178,6 +179,17 @@ class GestureEngine {
   Rect get _vp => _viewport?.call() ?? base();
 
   TouchMode get mode => _mode;
+  bool _dragMode = false;
+  bool get dragMode => _dragMode;
+
+  /// Drag mode: a touch presses the left button at once and the finger drags what is under the pointer (a file, a window), without
+  /// having to time a double tap. A tap without moving is still a click. Turning it off lets go of anything held.
+  void setDragMode(bool on) {
+    if (_dragMode == on) return;
+    _dragMode = on;
+    cancel();
+  }
+
   void setMode(TouchMode m) {
     _mode = m;
     cancel();
@@ -289,11 +301,12 @@ class GestureEngine {
       s.lx = x;
       s.ly = y;
       final lt = _lastTap;
-      if (lt != null &&
-          t - lt.t <= config.doubleMs &&
-          math.sqrt(math.pow(x - lt.x, 2) + math.pow(y - lt.y, 2)) <=
-              config.doubleDist) {
-        s.armed = true; // double tap + hold: the second touch presses the button right away
+      if (_dragMode ||
+          (lt != null &&
+              t - lt.t <= config.doubleMs &&
+              math.sqrt(math.pow(x - lt.x, 2) + math.pow(y - lt.y, 2)) <=
+                  config.doubleDist)) {
+        s.armed = true; // double tap + hold (or drag mode): the touch presses the button right away
         if (_mode == TouchMode.direct) {
           final n = norm(x, y);
           _moveTo(n.x, n.y);
@@ -452,7 +465,7 @@ class GestureEngine {
         _moveTo(n.x, n.y);
       }
       _liftAll();
-      _lastTap = s.armed && !s.moved ? _Last(t, p.x, p.y) : null;
+      _lastTap = s.armed && !s.moved && !_dragMode ? _Last(t, p.x, p.y) : null;
       return;
     }
     if (s.long) {

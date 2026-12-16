@@ -1183,6 +1183,7 @@ class ViewerController extends ChangeNotifier {
     _lastMM = null;
     error = '';
     _saveSess();
+    gestures.setDragMode(false);
     gestures.setMode(settings.touchMode); // also lets go of anything held
     gestures.setCursor(0.5, 0.5);
     gestures.resetView();
@@ -1572,6 +1573,15 @@ class ViewerController extends ChangeNotifier {
   void switchRemoteLanguage() {
     _sendIn({'k': 'lang'});
     _notice(Notice(t('lang_sent')));
+  }
+
+  /// Drag mode (the «السحب» entry of the menu): one finger drags what is under the pointer. Off at the start of every session.
+  bool get dragMode => gestures.dragMode;
+  void toggleDragMode() {
+    final on = !gestures.dragMode;
+    gestures.setDragMode(on);
+    _notice(Notice(t(on ? 'drag_on_notice' : 'drag_off_notice'), seconds: on ? 5 : 3));
+    notifyListeners();
   }
 
   void setTouchMode(TouchMode m) {

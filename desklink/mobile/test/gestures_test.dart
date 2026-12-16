@@ -140,6 +140,48 @@ void main() {
     expect(r.g.heldButtons, isEmpty);
   });
 
+  test('DRAG MODE: a touch presses the button at once, the finger drags, lifting drops it; a plain tap is still a click; off = normal again', () {
+    final r = Rig();
+    r.g.setDragMode(true);
+    r.g.pointerDown(1, 200, 200, 0);
+    expect(shape(r.take()), 'move,down0');
+    expect(r.g.heldButtons, [0]);
+    r.g.pointerMove(1, 260, 201, 100);
+    r.g.pointerMove(1, 300, 230, 130);
+    r.g.pointerUp(1, 300, 230, 400);
+    final e = r.take();
+    expect(shape(e), 'move,move,up0');
+    expect((e[1] as Move).x, greaterThan((e[0] as Move).x));
+    expect(r.g.heldButtons, isEmpty);
+    // a tap without moving = a click (down + up), and it does not arm a double-tap drag afterwards
+    r.g.pointerDown(1, 200, 200, 1000);
+    r.g.pointerUp(1, 200, 200, 1050);
+    expect(shape(r.take()), 'move,down0,up0');
+    r.g.setDragMode(false);
+    r.g.pointerDown(1, 202, 201, 1100);
+    expect(shape(r.take()), isNot(contains('down0')), reason: 'after drag mode a touch is only a hover / pending tap again');
+    r.g.pointerUp(1, 202, 201, 1150);
+    r.take();
+    // two fingers still scroll / pinch in drag mode (the second finger lets the button go)
+    r.g.setDragMode(true);
+    r.g.pointerDown(1, 150, 200, 2000);
+    expect(r.g.heldButtons, [0]);
+    r.g.pointerDown(2, 250, 200, 2005);
+    expect(r.g.heldButtons, isEmpty, reason: 'a second finger always ends the one-finger gesture');
+    r.g.pointerUp(1, 150, 200, 2100);
+    r.g.pointerUp(2, 250, 200, 2101);
+  });
+
+  test('turning drag mode off while dragging lets go of the button', () {
+    final r = Rig();
+    r.g.setDragMode(true);
+    r.g.pointerDown(1, 200, 200, 0);
+    r.g.pointerMove(1, 260, 201, 100);
+    expect(r.g.heldButtons, [0]);
+    r.g.setDragMode(false);
+    expect(r.g.heldButtons, isEmpty);
+  });
+
   test('double tap + drag: the default window fits a real finger (a slower second tap, a little to the side)', () {
     final r = Rig();
     r.g.pointerDown(1, 200, 200, 0);
