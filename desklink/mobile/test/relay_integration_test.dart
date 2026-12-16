@@ -1073,7 +1073,7 @@ void main() {
       final lonely = FakePicked('lonely.txt', patternBytes(5));
       io.shared = [lonely];
       await v.takeShared();
-      expect(notices.map((n) => n.text), contains(t('share_no_session')));
+      await until(() => notices.any((n) => n.text == t('share_no_session')), what: 'the notice share_no_session');
       expect(lonely.released, isTrue, reason: 'nothing waits behind the scenes');
       expect(v.shareAsk, isNull);
       await connected();
@@ -1088,11 +1088,11 @@ void main() {
       io.shared = [c];
       await v.takeShared();
       expect(c.released, isTrue);
-      expect(notices.map((n) => n.text), contains(t('share_busy')));
+      await until(() => notices.any((n) => n.text == t('share_busy')), what: 'the notice share_busy');
       v.confirmShare();
       await until(() => host.fileMsgs('offer').length == 2, what: 'two offers');
       expect(host.fileMsgs('offer').map((m) => m['name']), ['shared.txt', 'b.bin']);
-      expect(notices.map((n) => n.text), contains(t('share_offered', {'n': '2'})));
+      await until(() => notices.any((n) => n.text == t('share_offered', {'n': '2'})), what: 'the notice share_offered');
       expect(v.shareAsk, isNull);
       // «no»
       final d = FakePicked('d.txt', patternBytes(4));
