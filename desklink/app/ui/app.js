@@ -3067,7 +3067,7 @@ $('#dlg-settings').addEventListener('close', () => {
   { const was = S.trustOn; S.trustOn = $('#set-trust').checked; store.set('trust', S.trustOn); if (was !== S.trustOn) audit('trust ' + (S.trustOn ? 'on' : 'off')); if (!S.trustOn) revokeAllTrust('switched off'); }
   if (wdWas !== S.watchdog) { audit('watchdog ' + (S.watchdog ? 'on' : 'off')); watchdogSync(); }
   if (!returnEnabled()) { S.returns.clear(); persistReturns().catch(() => {}); }
-  upd.auto = $('#set-autoupdate').checked; store.set('autoupdate', upd.auto);
+  upd.auto = $('#set-autoupdate').checked; store.set('autoupdate2', upd.auto);
   const aqNow = $('#set-autoquality').checked;
   if (aqNow !== S.autoQuality) { S.autoQuality = aqNow; store.set('autoquality', aqNow); broadcastCaps(); }
   if (!upd.auto) { clearTimeout(upd.timer); upd.timer = null; }
@@ -3663,7 +3663,8 @@ $('#btn-diag').addEventListener('click', async () => {
 
 /* ------------------------------------------------------------------ auto update */
 // The relay serves a signed update feed; the native updater verifies the signature before installing.
-const upd = { found: null, busy: false, checking: false, failed: null, timer: null, auto: store.get('autoupdate', false), askedFor: null };   // auto = installs without asking: OFF unless the person turned it on; otherwise a window asks
+const updatesOff = invoke('updates_disabled').catch(() => false);
+const upd = { found: null, busy: false, checking: false, failed: null, timer: null, auto: store.get('autoupdate2', true), askedFor: null };   // auto = installs by itself when the app is idle (ON unless the person turned it off); with it off, a window asks
 function renderUpdate() {
   const bar = $('#update-bar');
   bar.hidden = !upd.found;
@@ -3698,6 +3699,7 @@ $('#dlg-update').addEventListener('close', () => {
 const setUpdateStatus = (text) => { for (const el of document.querySelectorAll('.upd-status')) el.textContent = text; };
 // manual = the person pressed "check for updates": allowed even during a session (it only looks), and always answered
 async function checkUpdate(manual = false) {
+  if (await updatesOff) return;   // a CI build driven by a test: it never updates itself
   if (upd.busy || upd.checking || (S.sessions.size && !manual)) return;   // never poll in the middle of a session
   upd.checking = true;
   if (manual) setUpdateStatus(t('update_checking'));
@@ -3712,7 +3714,7 @@ async function checkUpdate(manual = false) {
 }
 // An install exits the app. It starts by itself only after a full minute with no session, no handshake and no
 // open dialog; while it runs, every incoming and outgoing connection is refused (S.updating).
-const UPDATE_QUIET_MS = 60_000;
+const UPDATE_QUIET_MS = 5_000;   // a few seconds without a session, a handshake or an open window
 const inUse = () => S.sessions.size > 0 || !!S.pending || S.hostPending.size > 0;
 const updateIdle = () => !inUse() && !document.querySelector('dialog[open]')
   && !(document.activeElement?.matches('input, textarea') && document.activeElement.value);
@@ -3744,7 +3746,7 @@ async function installUpdate() {
 }
 $('#btn-update').addEventListener('click', installUpdate);
 for (const b of document.querySelectorAll('.btn-check-upd')) b.addEventListener('click', () => checkUpdate(true));
-setTimeout(checkUpdate, 15_000);
+setTimeout(checkUpdate, 3000);   // a few seconds after the app opens (the automatic install then starts as soon as nothing is in use)
 setInterval(checkUpdate, 3600_000);
 setInterval(() => { scheduleAutoUpdate(); maybeAskUpdate(); }, 5000);   // an update found while the app was busy installs once it has been quiet
 

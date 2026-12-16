@@ -401,6 +401,17 @@ fn low_memory_flag(app: &tauri::AppHandle) -> std::path::PathBuf {
 }
 
 #[tauri::command]
+fn updates_disabled() -> bool {
+    // CI only (a debug build, never the shipped one): the real-app tests run with the debugging port, and the live feed always holds a
+    // newer version than a test build, so they must never start an update by themselves
+    #[cfg(debug_assertions)]
+    let off = std::env::var("ZAKILINK_DEBUG_PORT").map(|p| !p.is_empty()).unwrap_or(false);
+    #[cfg(not(debug_assertions))]
+    let off = false;
+    off
+}
+
+#[tauri::command]
 fn get_low_memory(app: tauri::AppHandle) -> bool {
     low_memory_flag(&app).exists()
 }
@@ -709,6 +720,7 @@ fn main() {
             keep_awake,
             capture_status,
             save_diagnostics,
+            updates_disabled,
             get_low_memory,
             set_low_memory,
             autostart_get,

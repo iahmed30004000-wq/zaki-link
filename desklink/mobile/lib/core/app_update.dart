@@ -145,7 +145,7 @@ class UpdateService extends ChangeNotifier {
   /// ticks every 30 minutes and `check()` itself keeps a request to once per [kUpdateEvery].
   void startAutoCheck({Duration every = const Duration(minutes: 30)}) {
     _timer?.cancel();
-    _timer = Timer.periodic(every, (_) => unawaited(check())); // the spacing inside check() makes it once an hour
+    _timer = Timer.periodic(every, (_) => unawaited(check().then((_) => tryAuto()))); // the spacing inside check() makes it once an hour; a busy phone is tried again here
   }
 
   /// The app went behind other apps / came back: after a while away it counts as «opened again» (a postponed question is asked again).
@@ -163,7 +163,32 @@ class UpdateService extends ChangeNotifier {
       changed = true;
     }
     if (changed) notifyListeners();
-    unawaited(check());
+    unawaited(check(fresh: true).then((_) => tryAuto()));
+  }
+
+  /// Set by the app: true when nobody is using the phone for something else (no session, no question, no call): the automatic update
+  /// only starts then, never in the middle of work.
+  bool Function()? idle;
+  int _autoTriedBuild = 0;
+
+  /// The AUTOMATIC update (the switch «look for a newer version by itself», on by default): when a newer version is known and the phone is
+  /// idle, it is downloaded, checked and handed to Android's installer at once, with no question first (the window only shows what is
+  /// happening). Android itself asks for the last tap (an install from outside the Play Store always needs it: no app can skip that).
+  /// One attempt per version per run: if the person said no to Android's screen, the window asks again instead of looping.
+  void tryAuto() {
+    final i = info;
+    if (!settings.autoUpdate || i == null || state != UpdateState.available || _autoTriedBuild == i.build) return;
+    if (!(idle?.call() ?? false)) return;
+    _autoTriedBuild = i.build;
+    unawaited(_autoRun());
+  }
+
+  /// download, then hand to Android only if the phone is STILL idle (a session or a question may have started meanwhile: then the
+  /// file stays ready and the window asks later)
+  Future<void> _autoRun() async {
+    await download();
+    if (state != UpdateState.ready || !(idle?.call() ?? false)) return;
+    await install();
   }
 
   /// «Not now» on the window.
@@ -186,14 +211,16 @@ class UpdateService extends ChangeNotifier {
 
   /// Looks at the feed. [manual]: the person pressed «check now»: ignores the switch and the 12-hour spacing and says what went
   /// wrong. The automatic check is silent when the relay cannot be reached (it is only a convenience).
-  Future<void> check({bool manual = false}) async {
+  Future<void> check({bool manual = false, bool fresh = false}) async {
     if (_busy || state == UpdateState.downloading) return;
     // something newer is already known and on offer: the hourly look does not shake it
     if (!manual && info != null && (state == UpdateState.available || state == UpdateState.ready || (state == UpdateState.error && path == null))) return;
     final nowMs = _now().millisecondsSinceEpoch;
     if (!manual) {
       if (!settings.autoUpdate) return;
-      if (nowMs - settings.lastUpdateCheck < kUpdateEvery.inMilliseconds && nowMs >= settings.lastUpdateCheck) return;
+      // [fresh]: the app was just opened: a look at once (but not more than every 5 minutes); otherwise once per [kUpdateEvery]
+      final spacing = fresh ? const Duration(minutes: 5) : kUpdateEvery;
+      if (nowMs - settings.lastUpdateCheck < spacing.inMilliseconds && nowMs >= settings.lastUpdateCheck) return;
     }
     final base = updateBase(settings.server);
     if (base == null) {
@@ -239,6 +266,7 @@ class UpdateService extends ChangeNotifier {
       client.close(force: true);
       _busy = false;
     }
+    if (!manual) tryAuto(); // an automatic look that found something starts the automatic update
   }
 
   /// Fetches the APK into the app's update folder and checks size and SHA-256. A bad file is deleted.
