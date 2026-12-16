@@ -163,7 +163,24 @@ class UpdateService extends ChangeNotifier {
       changed = true;
     }
     if (changed) notifyListeners();
-    unawaited(check());
+    unawaited(check().then((_) => tryAuto()));
+  }
+
+  /// Set by the app: true when nobody is using the phone for something else (no session, no question, no call): the automatic update
+  /// only starts then, never in the middle of work.
+  bool Function()? idle;
+  int _autoTriedBuild = 0;
+
+  /// The AUTOMATIC update (the switch «look for a newer version by itself», on by default): when a newer version is known and the phone is
+  /// idle, it is downloaded, checked and handed to Android's installer at once, with no question first (the window only shows what is
+  /// happening). Android itself asks for the last tap (an install from outside the Play Store always needs it: no app can skip that).
+  /// One attempt per version per run: if the person said no to Android's screen, the window asks again instead of looping.
+  void tryAuto() {
+    final i = info;
+    if (!settings.autoUpdate || i == null || state != UpdateState.available || _autoTriedBuild == i.build) return;
+    if (!(idle?.call() ?? false)) return;
+    _autoTriedBuild = i.build;
+    unawaited(updateNow());
   }
 
   /// «Not now» on the window.
@@ -239,6 +256,7 @@ class UpdateService extends ChangeNotifier {
       client.close(force: true);
       _busy = false;
     }
+    if (!manual) tryAuto(); // an automatic look that found something starts the automatic update
   }
 
   /// Fetches the APK into the app's update folder and checks size and SHA-256. A bad file is deleted.

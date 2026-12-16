@@ -157,6 +157,45 @@ void main() {
       expect(installer.installed, [u.path]);
     });
 
+    test('the AUTOMATIC update: a newer version found by the automatic look goes to Android at once when the phone is idle; busy = it waits; once per version', () async {
+      await put('zakilink-android-1.2.0.apk', apk);
+      await put('android.json', utf8.encode(feedJson(apk: apk, build: 5)));
+      final u = await service(build: 2);
+      var idle = false;
+      u.idle = () => idle;
+      await u.check();
+      expect(u.state, UpdateState.available, reason: 'found, but the phone is busy: nothing is started');
+      expect(installer.installed, isEmpty);
+      idle = true;
+      u.tryAuto();
+      for (var i = 0; i < 100 && installer.installed.isEmpty; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      }
+      expect(installer.installed, hasLength(1), reason: 'downloaded, checked and handed to Android with no question');
+      expect(File(installer.installed.single).readAsBytesSync(), apk);
+      // the person said no on Android's screen: the same version is not started again by itself (the window asks instead)
+      await u.dismiss();
+      await u.check(manual: true);
+      expect(u.state, UpdateState.available);
+      u.tryAuto();
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      expect(installer.installed, hasLength(1), reason: 'one automatic attempt per version');
+      // the switch off: never by itself
+      settings.update((x) => x.autoUpdate = false);
+      expect(u.state, UpdateState.available);
+    });
+
+    test('a manual look never starts the automatic update', () async {
+      await put('zakilink-android-1.2.0.apk', apk);
+      await put('android.json', utf8.encode(feedJson(apk: apk, build: 5)));
+      final u = await service(build: 2);
+      u.idle = () => true;
+      await u.check(manual: true);
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      expect(u.state, UpdateState.available);
+      expect(installer.installed, isEmpty);
+    });
+
     test('a corrupt download is deleted and never offered to Android', () async {
       await put('zakilink-android-1.2.0.apk', apk.reversed.toList());
       await put('android.json', utf8.encode(feedJson(apk: apk, build: 5)));

@@ -3663,7 +3663,7 @@ $('#btn-diag').addEventListener('click', async () => {
 
 /* ------------------------------------------------------------------ auto update */
 // The relay serves a signed update feed; the native updater verifies the signature before installing.
-const upd = { found: null, busy: false, checking: false, failed: null, timer: null, auto: store.get('autoupdate', false), askedFor: null };   // auto = installs without asking: OFF unless the person turned it on; otherwise a window asks
+const upd = { found: null, busy: false, checking: false, failed: null, timer: null, auto: store.get('autoupdate', true), askedFor: null };   // auto = installs by itself when the app is idle (ON unless the person turned it off); with it off, a window asks
 function renderUpdate() {
   const bar = $('#update-bar');
   bar.hidden = !upd.found;
@@ -3712,7 +3712,7 @@ async function checkUpdate(manual = false) {
 }
 // An install exits the app. It starts by itself only after a full minute with no session, no handshake and no
 // open dialog; while it runs, every incoming and outgoing connection is refused (S.updating).
-const UPDATE_QUIET_MS = 60_000;
+const UPDATE_QUIET_MS = 5_000;   // a few seconds without a session, a handshake or an open window
 const inUse = () => S.sessions.size > 0 || !!S.pending || S.hostPending.size > 0;
 const updateIdle = () => !inUse() && !document.querySelector('dialog[open]')
   && !(document.activeElement?.matches('input, textarea') && document.activeElement.value);
@@ -3744,7 +3744,7 @@ async function installUpdate() {
 }
 $('#btn-update').addEventListener('click', installUpdate);
 for (const b of document.querySelectorAll('.btn-check-upd')) b.addEventListener('click', () => checkUpdate(true));
-setTimeout(checkUpdate, 15_000);
+setTimeout(checkUpdate, 3000);   // a few seconds after the app opens (the automatic install then starts as soon as nothing is in use)
 setInterval(checkUpdate, 3600_000);
 setInterval(() => { scheduleAutoUpdate(); maybeAskUpdate(); }, 5000);   // an update found while the app was busy installs once it has been quiet
 
