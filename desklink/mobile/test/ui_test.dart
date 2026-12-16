@@ -469,7 +469,7 @@ void main() {
       await boot(tester, control: false);
       await enterSession(tester);
       await openMenu(tester);
-      for (final id in ['keyboard', 'keys', 'mouse', 'clip', 'pointer']) {
+      for (final id in ['keyboard', 'keys', 'mouse', 'clip', 'pointer', 'drag']) {
         expect(find.byKey(ValueKey('menu-$id')), findsNothing, reason: id);
       }
       for (final id in ['screens', 'shot', 'settings', 'end']) {
