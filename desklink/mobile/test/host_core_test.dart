@@ -88,6 +88,20 @@ void main() {
     expect(r.asked.single.viewer, 7);
   });
 
+  test('a viewer let in and no picture sent for a while: the phone says its screen capture is silent; the first picture clears it', () async {
+    final r = Rig();
+    await r.join(7);
+    final s = r.core.sessions.single;
+    expect(r.core.noPictures(s), isFalse, reason: 'too early to say');
+    r.now += 6000;
+    expect(r.core.noPictures(s), isFalse, reason: 'the other side has not even said hello: not the capture\'s fault');
+    r.core.onText({'t': 'hello', 'from': 7, 'caps': <String, Object?>{}});
+    expect(r.core.noPictures(s), isTrue, reason: 'nothing was sent for more than 5 seconds');
+    r.core.onFrame(Uint8List.fromList([1, 2, 3]));
+    expect(s.sent, 1);
+    expect(r.core.noPictures(s), isFalse);
+  });
+
   test('nothing is accepted before the person says yes (even with the right password)', () async {
     final r = Rig()..gate = Completer<HostGrant>();
     await r.join(7);

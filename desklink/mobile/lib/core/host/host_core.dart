@@ -151,6 +151,9 @@ class HostCore {
   /// has this peer been let in (past the password and the owner's yes)? A stranger who is only knocking is not a session.
   bool isLetIn(int peer) => _sessions.containsKey(peer);
 
+  /// A viewer was let in more than [afterMs] ago and not one picture has gone to it: the screen capture is silent (the person is told).
+  bool noPictures(HostSession s, {int afterMs = 5000}) => s.sent == 0 && s.hello && !s.peerDown && (!s.fa || s.flow.canSend()) && _now() - s.started > afterMs;
+
   bool _lockedBy(int from) {
     final u = _lockBy[from];
     if (u == null) return false;

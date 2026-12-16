@@ -102,6 +102,7 @@ class HostController extends ChangeNotifier {
   Completer<HostGrant>? _answer;
   Timer? _timer;
   int _tickN = 0;
+  int _diagTick = 0;
   int _aliasTries = 0;
   bool _disposed = false;
 
@@ -266,6 +267,8 @@ class HostController extends ChangeNotifier {
   void _tick() {
     if (!on) return;
     core.tick();
+    // the numbers on the page (pictures sent) move without any event: look again every 3 seconds while somebody is looking
+    if (core.hasSession && ++_diagTick % 3 == 0) _changed();
     final at = _askAt;
     if (ask != null && at != null && _now().difference(at).inSeconds >= kHostAskSeconds) _answerNow(HostGrant.noAnswer);
     // asking Android again is only needed while the accessibility service is still off (the person may be switching it on)

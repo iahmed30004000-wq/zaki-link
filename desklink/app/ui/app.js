@@ -1741,7 +1741,7 @@ function addSession(id, role, init) {
     const prim = s.screens.findIndex((x) => x.primary);
     Object.assign(s, {
       lastFrameAt: performance.now(), echoAt: performance.now(), rtt: null, probes: 0, probeAt: 0, stalled: false, received: 0, shown: 0,
-      quality: 'balanced', monitor: Math.max(0, prim), viewonly: false, waiting: true,
+      quality: 'balanced', monitor: Math.max(0, prim), viewonly: false, waiting: true, waitLong: false, bornAt: performance.now(),
       latest: null, decoding: false, frames: 0, bytes: 0, lastStat: performance.now(), statsText: '', vdec: null, lastKind: 1,
       roster: new Map(), ghosts: new Map(), lastCursors: [], ctl: null,
     });
@@ -1915,7 +1915,9 @@ function onEcho(m, s) {
 // is this viewer session still alive? A still screen sends no picture, so silence alone proves nothing.
 function watchViewer(s, now) {
   const myLineDead = Date.now() - S.lastPong > 35_000;   // no pong for two rounds (sleep, half-open socket): our silence, not theirs
-  if (S.linkDown || myLineDead || s.peerDown || s.deskState === 'protected') { s.lastFrameAt = s.echoAt = now; s.probes = 0; return; }   // nothing can be expected now
+  if (S.linkDown || myLineDead || s.peerDown || s.deskState === 'protected') { s.lastFrameAt = s.echoAt = now; s.probes = 0; s.bornAt = now; return; }   // nothing can be expected now
+  // no picture at all after a few seconds (and the line is fine): say what usually causes it, instead of a black rectangle
+  if (s.waiting && !s.waitLong && now - s.bornAt > 6000) { s.waitLong = true; logEvent('no-picture', maskId(s.id)); if (s.id === S.active) renderActive(); }
   if (s.stalled) return;
   if (s.caps?.echo) {
     sendTo(s, { t: 'ctrl', op: 'echo', ts: now });
@@ -1985,7 +1987,7 @@ function renderActive() {
   }
   $('#host-view').hidden = S.role !== 'host';
   $('#waiting').hidden = !(viewer && a && a.waiting);
-  $('#waiting').textContent = t('waiting_screen');
+  $('#waiting').textContent = t(a?.waitLong ? 'waiting_screen_long' : 'waiting_screen');
   $('#stall').hidden = !(viewer && a?.stalled);
   $('#monitor-wrap').hidden = !a || a.screens.length < 2;
   $('#quality-wrap').hidden = !viewer;
@@ -2084,7 +2086,7 @@ function onH264(s, buf) {
       onNeedKey: () => { if (S.sessions.has(s.id)) sendTo(s, { t: 'ctrl', op: 'refresh' }); },
       onFrame: () => {
         s.frames++; s.lastKind = 5;
-        if (s.waiting) { s.waiting = false; if (s.id === S.active) renderActive(); }
+        if (s.waiting) { s.waiting = false; s.waitLong = false; if (s.id === S.active) renderActive(); }
       },
     });
   }
@@ -2111,7 +2113,7 @@ async function pump(s) {
       s.ctx.drawImage(bmp, 0, 0);
       bmp.close();
       s.frames++; s.shown++; s.lastKind = 1;
-      if (s.waiting) { s.waiting = false; if (s.id === S.active) renderActive(); }
+      if (s.waiting) { s.waiting = false; s.waitLong = false; if (s.id === S.active) renderActive(); }
     } catch { /* corrupt frame: skip */ }
   }
   s.decoding = false;
@@ -2171,7 +2173,7 @@ function applyCfgAll() {
   }
 }
 $('#quality').addEventListener('change', () => { const a = activeViewer(); if (!a) return; a.quality = $('#quality').value; a.aq = false; sendCfg(a); renderRoute(); });
-$('#monitor').addEventListener('change', () => { const a = activeViewer(); if (!a) return; a.monitor = Number($('#monitor').value) || 0; a.waiting = true; renderActive(); sendCfg(a); });
+$('#monitor').addEventListener('change', () => { const a = activeViewer(); if (!a) return; a.monitor = Number($('#monitor').value) || 0; a.waiting = true; a.waitLong = false; a.bornAt = performance.now(); renderActive(); sendCfg(a); });
 
 function wireCanvas(s) {
   const cv = s.canvas;
