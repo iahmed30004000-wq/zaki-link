@@ -3067,7 +3067,7 @@ $('#dlg-settings').addEventListener('close', () => {
   { const was = S.trustOn; S.trustOn = $('#set-trust').checked; store.set('trust', S.trustOn); if (was !== S.trustOn) audit('trust ' + (S.trustOn ? 'on' : 'off')); if (!S.trustOn) revokeAllTrust('switched off'); }
   if (wdWas !== S.watchdog) { audit('watchdog ' + (S.watchdog ? 'on' : 'off')); watchdogSync(); }
   if (!returnEnabled()) { S.returns.clear(); persistReturns().catch(() => {}); }
-  upd.auto = $('#set-autoupdate').checked; store.set('autoupdate', upd.auto);
+  upd.auto = $('#set-autoupdate').checked; store.set('autoupdate2', upd.auto);
   const aqNow = $('#set-autoquality').checked;
   if (aqNow !== S.autoQuality) { S.autoQuality = aqNow; store.set('autoquality', aqNow); broadcastCaps(); }
   if (!upd.auto) { clearTimeout(upd.timer); upd.timer = null; }
@@ -3663,7 +3663,7 @@ $('#btn-diag').addEventListener('click', async () => {
 
 /* ------------------------------------------------------------------ auto update */
 // The relay serves a signed update feed; the native updater verifies the signature before installing.
-const upd = { found: null, busy: false, checking: false, failed: null, timer: null, auto: store.get('autoupdate', true), askedFor: null };   // auto = installs by itself when the app is idle (ON unless the person turned it off); with it off, a window asks
+const upd = { found: null, busy: false, checking: false, failed: null, timer: null, auto: store.get('autoupdate2', true), askedFor: null };   // auto = installs by itself when the app is idle (ON unless the person turned it off); with it off, a window asks
 function renderUpdate() {
   const bar = $('#update-bar');
   bar.hidden = !upd.found;

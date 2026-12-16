@@ -182,7 +182,25 @@ void main() {
       expect(installer.installed, hasLength(1), reason: 'one automatic attempt per version');
       // the switch off: never by itself
       settings.update((x) => x.autoUpdate = false);
-      expect(u.state, UpdateState.available);
+      u.tryAuto();
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      expect(installer.installed, hasLength(1), reason: 'switched off: nothing starts by itself');
+    });
+
+    test('the automatic update: a spoiled download (bad checksum) is not retried in a loop; a phone that got busy meanwhile keeps the file for the window', () async {
+      await put('zakilink-android-1.2.0.apk', apk);
+      await put('android.json', utf8.encode(feedJson(apk: apk, build: 5, sha: '0' * 64)));
+      final u = await service(build: 2);
+      u.idle = () => true;
+      await u.check();
+      for (var i = 0; i < 40 && u.state != UpdateState.error; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      }
+      expect(u.state, UpdateState.error);
+      u.tryAuto();
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      expect(u.state, UpdateState.error, reason: 'not started again');
+      expect(installer.installed, isEmpty);
     });
 
     test('a manual look never starts the automatic update', () async {

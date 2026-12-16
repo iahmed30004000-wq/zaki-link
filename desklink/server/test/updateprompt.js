@@ -12,7 +12,7 @@ assert.match(html, /id="upd-install"[^>]*>/, '«download and install»');
 for (const k of ['update_dlg_title', 'update_dlg_body', 'update_install', 'update_later']) assert.ok(new RegExp('\\b' + k + ':').test(i18n), k);
 assert.match(i18n, /update_install: 'نزّل وثبّت'/);
 assert.match(i18n, /update_later: 'مش هلق'/);
-assert.match(js, /store\.get\('autoupdate', true\)/, 'the automatic install is ON unless the person turned it off');
+assert.match(js, /store\.get\('autoupdate2', true\)/, 'the automatic install is ON unless the person turned it off');
 assert.match(js, /setTimeout\(checkUpdate, 3000\)/, 'the first look is a few seconds after the app opens');
 assert.match(js, /function maybeAskUpdate\(\)/);
 assert.match(js, /d\.open \|\| !updateIdle\(\)\) return/, 'never over another window or in the middle of a session');

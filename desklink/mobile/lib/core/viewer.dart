@@ -221,7 +221,7 @@ class ViewerController extends ChangeNotifier {
       ChannelFileIO.onShared = _sharedHook;
     }
     // the automatic update starts only when nobody is using the phone for something else
-    updates?.idle = () => sess == null && pending == null && !(host?.core.hasSession ?? false) && host?.ask == null && audio?.ringing == null && shareAsk == null;
+    updates?.idle = () => sess == null && pending == null && !(host?.core.hasSession ?? false) && host?.ask == null && audio?.ringing == null && shareAsk == null && !inBackground;
     settings.addListener(_onSettings);
     final h = host;
     if (h != null) {
