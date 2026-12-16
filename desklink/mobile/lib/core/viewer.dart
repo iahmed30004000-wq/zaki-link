@@ -226,6 +226,7 @@ class ViewerController extends ChangeNotifier {
       h.core.isViewerPeer = (id) => sess?.id == id || pending?.to == id;
       h.core.filesAllowed = () => settings.fileTransfer;
       h.core.onFile = (from, m) => hostFiles.onMessage(m);
+      h.core.onPeerDown = (id) => hostFiles.cancelAll(notify: false); // pieces lost with the line would corrupt a file
       h.onChatNotice = (who, text) => _notice(Notice(t('host_chat_new', {'who': who, 'text': text.length > 80 ? '${text.substring(0, 80)}…' : text}), seconds: 5));
       h.core.onEnded = (id) {
         hostFiles.cancelAll(notify: false); // a piece lost with the viewer would corrupt the file
@@ -541,7 +542,8 @@ class ViewerController extends ChangeNotifier {
       ); } // switched on now: what is on the clipboard now is not sent
     _clipWas = settings.clipboardSync;
     _updateClipTimer();
-    if (!settings.fileTransfer && files.busy) files.cancelAll(); // switched off: nothing carries on
+    if (!settings.fileTransfer && files.busy) files.cancelAll();
+    if (!settings.fileTransfer && hostFiles.busy) hostFiles.cancelAll(); // switched off: nothing carries on, also for the viewer of this phone // switched off: nothing carries on
     if (sess != null && _qualityKey() != _sentQuality) {
       // only a change of the picture numbers is worth telling the PC (not haptics, pointer speed ...)
       _sendCfg(inBackground ? kLink.backgroundFps : null);

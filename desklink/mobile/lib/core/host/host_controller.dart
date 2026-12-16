@@ -160,6 +160,7 @@ class HostController extends ChangeNotifier {
   // ---------------------------------------------------------------- chat with the viewer (both ways, only while somebody is in)
   final List<HostChatLine> chat = [];
   int chatUnread = 0;
+  DateTime? _lastChatNotice;
   bool chatOpen = false; // the chat is on screen: what arrives is read at once
 
   /// a line arrived while the chat was not on screen: a short notice (the owner of the link shows it)
@@ -174,7 +175,12 @@ class HostController extends ChangeNotifier {
     if (chat.length > kHostChatKeep) chat.removeRange(0, chat.length - kHostChatKeep);
     if (!chatOpen) {
       chatUnread++;
-      onChatNotice?.call(who.isNotEmpty ? who : '$from', text);
+      final now = _now();
+      final last = _lastChatNotice;
+      if (last == null || now.difference(last).inSeconds >= 3) {
+        _lastChatNotice = now; // a flood of lines is one notice per few seconds, not one each
+        onChatNotice?.call(who.isNotEmpty ? who : '$from', text);
+      }
     }
     _changed();
   }

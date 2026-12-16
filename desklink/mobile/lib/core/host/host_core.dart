@@ -143,6 +143,9 @@ class HostCore {
   /// a file message (offer / accept / ack / done / cancel) of a viewer that may move files; the owner of the link runs the transfer
   void Function(int from, Map<String, dynamic> m)? onFile;
 
+  /// the line to a viewer that is in went down (it may come back): whoever hangs file pieces on it lets go
+  void Function(int id)? onPeerDown;
+
   /// a chat line from a viewer that is in
   void Function(int from, String text)? onChat;
 
@@ -413,7 +416,8 @@ class HostCore {
         final cs = _sessions[from];
         final tx = m['text'];
         if (cs == null || tx is! String) return;
-        final line = tx.trim();
+        // plain text on one line: control and direction-override characters are spaces, so a line cannot imitate another sender
+        final line = tx.replaceAll(RegExp(r'[\u0000-\u001f\u007f\u200e\u200f\u202a-\u202e\u2066-\u2069]+'), ' ').replaceAll(RegExp(r' {2,}'), ' ').trim();
         if (line.isEmpty) return;
         onChat?.call(from, line.length > 2000 ? line.substring(0, 2000) : line);
       case 'ctrl':
@@ -471,6 +475,7 @@ class HostCore {
     if (s == null) return;
     s.peerDown = down;
     if (down) {
+      onPeerDown?.call(from);
       s.input.release();
       s.flow.flush();
     } else {

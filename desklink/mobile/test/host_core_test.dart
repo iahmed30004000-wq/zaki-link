@@ -138,9 +138,10 @@ void main() {
       r.core.onText({'t': 'chat', 'from': 7, 'text': '   '});
       r.core.onText({'t': 'chat', 'from': 7, 'text': 5});
       r.core.onText({'t': 'chat', 'from': 7, 'text': ' hi '});
+      r.core.onText({'t': 'chat', 'from': 7, 'text': 'a\nb\u202ec'}); // one line, no override character
       r.core.onText({'t': 'chat', 'from': 7, 'text': 'x' * 5000});
       r.core.onText({'t': 'chat', 'from': 9, 'text': 'stranger'});
-      expect(lines, ['7:2', '7:2000']);
+      expect(lines, ['7:2', '7:5', '7:2000']);
     });
   });
 
