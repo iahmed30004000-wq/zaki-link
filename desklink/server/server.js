@@ -264,9 +264,10 @@ const latestHandler = (req, res) => {
   const p = (req.url || '').split('?')[0];
   const which = p === '/get/android.apk' ? 'android' : p === '/get/windows.exe' ? 'windows' : null;
   if (!which) return false;
-  if (req.method !== 'GET' && req.method !== 'HEAD') { res.writeHead(405, { allow: 'GET, HEAD' }); res.end(); return true; }
+  // GET only: the update files answer GET and PUT, so a HEAD that followed the redirect would end in 404
+  if (req.method !== 'GET') { res.writeHead(405, { allow: 'GET' }); res.end(); return true; }
   const f = latestTarget(which);
-  if (!f) { res.writeHead(404, { 'cache-control': 'no-store' }); res.end(); return true; }
+  if (!f || !fs.existsSync(path.join(DATA_DIR, 'updates', f))) { res.writeHead(404, { 'cache-control': 'no-store' }); res.end(); return true; }
   res.writeHead(302, { location: '/update/files/' + encodeURIComponent(f), 'cache-control': 'no-store' });
   res.end();
   return true;
