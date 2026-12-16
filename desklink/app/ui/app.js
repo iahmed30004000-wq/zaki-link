@@ -3663,6 +3663,7 @@ $('#btn-diag').addEventListener('click', async () => {
 
 /* ------------------------------------------------------------------ auto update */
 // The relay serves a signed update feed; the native updater verifies the signature before installing.
+const updatesOff = invoke('updates_disabled').catch(() => false);
 const upd = { found: null, busy: false, checking: false, failed: null, timer: null, auto: store.get('autoupdate2', true), askedFor: null };   // auto = installs by itself when the app is idle (ON unless the person turned it off); with it off, a window asks
 function renderUpdate() {
   const bar = $('#update-bar');
@@ -3698,6 +3699,7 @@ $('#dlg-update').addEventListener('close', () => {
 const setUpdateStatus = (text) => { for (const el of document.querySelectorAll('.upd-status')) el.textContent = text; };
 // manual = the person pressed "check for updates": allowed even during a session (it only looks), and always answered
 async function checkUpdate(manual = false) {
+  if (await updatesOff) return;   // a CI build driven by a test: it never updates itself
   if (upd.busy || upd.checking || (S.sessions.size && !manual)) return;   // never poll in the middle of a session
   upd.checking = true;
   if (manual) setUpdateStatus(t('update_checking'));

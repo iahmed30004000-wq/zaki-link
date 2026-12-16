@@ -19,4 +19,10 @@ assert.match(js, /d\.open \|\| !updateIdle\(\)\) return/, 'never over another wi
 assert.match(js, /upd\.askedFor = upd\.found\.version/, '«not now» is kept for this run only (in memory)');
 assert.match(js, /setInterval\(checkUpdate, 3600_000\)/, 'looks every hour');
 assert.match(js, /if \(rv === 'install'\) return void installUpdate\(\)/);
+assert.match(js, /if \(await updatesOff\) return;/, 'a CI build driven by a test never updates itself');
+assert.match(js, /invoke\('updates_disabled'\)/);
+const rs = fs.readFileSync(new URL('../../app/src-tauri/src/main.rs', import.meta.url), 'utf8');
+assert.match(rs, /fn updates_disabled\(\) -> bool/);
+assert.match(rs, /#\[cfg\(not\(debug_assertions\)\)\]\s*let off = false;/, 'the shipped build is never switched off');
+assert.match(rs, /\n\s+updates_disabled,\n/, 'registered as a command');
 console.log('update prompt: all checks passed');
