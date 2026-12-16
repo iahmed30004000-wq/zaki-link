@@ -1,6 +1,5 @@
 // The first-run guide for an APK install: the two Android protections in order, with Android's own words, and the buttons that open the
 // right system pages. It only opens pages: nothing is switched on or skipped for the person.
-import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:zaki_link_mobile/core/host/host_controller.dart';
