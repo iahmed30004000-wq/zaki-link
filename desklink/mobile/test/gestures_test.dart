@@ -140,45 +140,71 @@ void main() {
     expect(r.g.heldButtons, isEmpty);
   });
 
-  test('DRAG MODE: a touch presses the button at once, the finger drags, lifting drops it; a plain tap is still a click; off = normal again', () {
+  test('DRAG MODE (trackpad): the button goes down when the finger starts to move, the finger drags, lifting drops it; a tap is still a click', () {
     final r = Rig();
     r.g.setDragMode(true);
+    expect(shape(r.take()), '', reason: 'nothing was held: no needless «release»');
     r.g.pointerDown(1, 200, 200, 0);
-    expect(shape(r.take()), 'move,down0');
-    expect(r.g.heldButtons, [0]);
+    expect(shape(r.take()), '', reason: 'a touch alone presses nothing yet');
+    expect(r.g.heldButtons, isEmpty);
     r.g.pointerMove(1, 260, 201, 100);
+    expect(r.g.heldButtons, [0]);
     r.g.pointerMove(1, 300, 230, 130);
     r.g.pointerUp(1, 300, 230, 400);
     final e = r.take();
-    expect(shape(e), 'move,move,up0');
-    expect((e[1] as Move).x, greaterThan((e[0] as Move).x));
+    expect(shape(e), 'down0,move,move,up0');
+    expect((e[2] as Move).x, greaterThan((e[1] as Move).x));
     expect(r.g.heldButtons, isEmpty);
-    // a tap without moving = a click (down + up), and it does not arm a double-tap drag afterwards
+    // a tap without moving = a click
     r.g.pointerDown(1, 200, 200, 1000);
     r.g.pointerUp(1, 200, 200, 1050);
     expect(shape(r.take()), 'move,down0,up0');
-    r.g.setDragMode(false);
-    r.g.pointerDown(1, 202, 201, 1100);
-    expect(shape(r.take()), isNot(contains('down0')), reason: 'after drag mode a touch is only a hover / pending tap again');
-    r.g.pointerUp(1, 202, 201, 1150);
+    // a held touch without moving is still a right click (long press)
+    r.g.pointerDown(1, 200, 200, 2000);
+    r.g.tick(2000 + 900);
+    expect(shape(r.take()), 'move,down2,up2');
+    r.g.pointerUp(1, 200, 200, 3000);
     r.take();
-    // two fingers still scroll / pinch in drag mode (the second finger lets the button go)
-    r.g.setDragMode(true);
-    r.g.pointerDown(1, 150, 200, 2000);
-    expect(r.g.heldButtons, [0]);
-    r.g.pointerDown(2, 250, 200, 2005);
-    expect(r.g.heldButtons, isEmpty, reason: 'a second finger always ends the one-finger gesture');
-    r.g.pointerUp(1, 150, 200, 2100);
-    r.g.pointerUp(2, 250, 200, 2101);
   });
 
-  test('turning drag mode off while dragging lets go of the button', () {
+  test('DRAG MODE: a second finger (scroll / pinch / right tap) never leaves a stray left click', () {
+    final r = Rig();
+    r.g.setDragMode(true);
+    r.g.pointerDown(1, 150, 200, 0);
+    r.g.pointerDown(2, 250, 200, 5);
+    expect(r.g.heldButtons, isEmpty);
+    r.g.pointerUp(1, 150, 200, 60);
+    r.g.pointerUp(2, 250, 200, 61);
+    expect(shape(r.take()), isNot(contains('down0')), reason: 'a two-finger tap is a right click, never a left one');
+  });
+
+  test('DRAG MODE (direct): the finger is the pointer; moving drags from where it landed', () {
+    final r = Rig(mode: TouchMode.direct);
+    r.g.setDragMode(true);
+    r.g.pointerDown(1, 200, 200, 0);
+    r.take();
+    r.g.pointerMove(1, 260, 220, 100);
+    expect(r.g.heldButtons, [0]);
+    r.g.pointerUp(1, 300, 230, 400);
+    expect(shape(r.take()), contains('up0'));
+    expect(r.g.heldButtons, isEmpty);
+  });
+
+  test('turning drag mode off while dragging lets go of the button; cancel() while dragging does too', () {
     final r = Rig();
     r.g.setDragMode(true);
     r.g.pointerDown(1, 200, 200, 0);
     r.g.pointerMove(1, 260, 201, 100);
     expect(r.g.heldButtons, [0]);
+    r.take();
     r.g.setDragMode(false);
+    expect(r.g.heldButtons, isEmpty);
+    expect(shape(r.take()), 'up0,release');
+    r.g.setDragMode(true);
+    r.g.pointerDown(1, 200, 200, 1000);
+    r.g.pointerMove(1, 260, 201, 1100);
+    expect(r.g.heldButtons, [0]);
+    r.g.cancel();
     expect(r.g.heldButtons, isEmpty);
   });
 
