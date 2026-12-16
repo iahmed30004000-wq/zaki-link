@@ -761,7 +761,17 @@ class ViewerController extends ChangeNotifier {
         _send({'t': 'register', 'id': me.id, 'key': me.key});
       });
     } else if (code == 'rate_limited') {
-      _failPending(t('err_rate'));
+      if (_lookups.isNotEmpty) {
+        // a user-name lookup was refused (too many): say that, never «old relay»
+        for (final w in _lookups.values) {
+          w.timer.cancel();
+        }
+        _lookups.clear();
+        connectingLabel = '';
+        _setError(t('err_rate'));
+      } else {
+        _failPending(t('err_rate'));
+      }
     } else if (code == 'no_session') {
       final to = m['to'] is num ? (m['to'] as num).toInt() : -1;
       if (sess != null && to == sess!.id) {
@@ -798,6 +808,7 @@ class ViewerController extends ChangeNotifier {
         final before = _pongs;
         _send({'t': 'ping'});
         Timer(const Duration(seconds: 3), () {
+          if (pending != null || _lookups.isNotEmpty) return; // the person has started something else meanwhile
           connectingLabel = '';
           _setError(t(_pongs > before ? 'err_relay_old' : 'err_timeout_lookup'));
         });

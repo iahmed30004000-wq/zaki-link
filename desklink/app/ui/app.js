@@ -371,6 +371,12 @@ function onText(m) {
 }
 
 function onServerError(m) {
+  // the relay answered a user-name lookup with an error (too many lookups): say that, never «old relay»
+  if ((m.code === 'rate_limited' || m.code === 'not_registered') && S.lookups.size) {
+    for (const w of S.lookups.values()) clearTimeout(w.timer);
+    S.lookups.clear(); setConnecting(false);
+    return toast(t(m.code === 'rate_limited' ? 'err_rate' : 'err_not_connected'), true);
+  }
   if (S.wsState !== 'on' && (m.code === 'id_taken' || m.code === 'bad_register')) {   // the relay refused `register`
     const act = ZLLink.registerError(m.code, S.regenCount);
     logEvent('register-refused', `${m.code} -> ${act}`);
@@ -430,7 +436,7 @@ function startConnect(rawId, opts = {}) {
       S.lookups.delete(alias);
       const before = S.lastPong;
       send({ t: 'ping' });
-      setTimeout(() => { setConnecting(false); toast(t(S.lastPong > before ? 'err_relay_old' : 'err_timeout_lookup'), true); }, 3000);
+      setTimeout(() => { if (S.pending || S.lookups.size) return; setConnecting(false); toast(t(S.lastPong > before ? 'err_relay_old' : 'err_timeout_lookup'), true); }, 3000);
     }, 8000);
     S.lookups.set(alias, { opts, timer });
     setConnecting(true);
