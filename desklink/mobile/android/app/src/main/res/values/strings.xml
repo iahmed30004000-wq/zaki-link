@@ -7,5 +7,9 @@
     <string name="host_notif_ask">في طلب دخول بانتظار موافقتك. اضغط للفتح.</string>
     <string name="host_notif_live">في حدا شايف شاشة هالجوال هلق. اضغط للفتح.</string>
     <string name="host_notif_stop">إيقاف المشاركة</string>
+    <!-- The voice call (the microphone stays open behind other apps while the call lasts). -->
+    <string name="voice_channel">المكالمة الصوتية</string>
+    <string name="voice_notif_title">Zaki Link: مكالمة صوتية شغّالة</string>
+    <string name="voice_notif_text">الميكروفون شغّال طول المكالمة. اضغط للرجوع للتطبيق وإنهائها.</string>
     <string name="accessibility_desc">يخلّي Zaki Link يلمس شاشة هالجوال ويكتب فيه، بس لما تسمح إنت لشخص بالتحكم وقت طلب الدخول. بيقرا بس الحقل اللي عليه الكتابة وقت الكتابة، وما بيبعت ولا بيعمل شي لحاله. بتطفّيه من هون بأي وقت.</string>
 </resources>

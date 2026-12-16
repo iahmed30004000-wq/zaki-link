@@ -197,19 +197,16 @@ class AudioHub extends ChangeNotifier {
     if (any) _say('voice_err_other', error: true);
   }
 
-  /// The app left the screen: a call is over (the microphone is only ever open while the app is in front), what was ringing is declined.
-  /// The sound of this phone and the sound we listen to are not the microphone and go on.
+  /// The app left the screen: a call that is live GOES ON (the microphone stays open inside Android's voice service, with its visible
+  /// notification, until the person ends the call); what was only ringing is declined (nobody can answer it from behind other apps).
   void onBackground() {
-    var any = false;
     for (final c in _calls.values) {
       if (c.state == VoiceState.ringing) {
         c.reject();
-      } else if (c.state != VoiceState.off) {
-        c.stop();
-        any = true;
+      } else if (c.state == VoiceState.asking) {
+        c.stop(); // a call still waiting for the other side's yes: the microphone could only open behind other apps, which Android refuses
       }
     }
-    if (any) _say('voice_bg_ended');
   }
 
   // ---------------------------------------------------------------- the sound of the other device (we listen)
