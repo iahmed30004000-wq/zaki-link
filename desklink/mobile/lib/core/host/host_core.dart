@@ -10,6 +10,7 @@ import 'dart:typed_data';
 import '../protocol.dart';
 import 'frame_flow.dart';
 import 'host_input.dart';
+import 'host_trust.dart';
 
 /// The person's answer to the question. [noAnswer]: nobody answered in time (the screen was not looked at).
 enum HostGrant { deny, view, control, noAnswer }
@@ -125,6 +126,30 @@ class HostCore {
   /// The person is shown what was missing; nothing about the knocker but its number is kept.
   void Function(int viewer, String why)? onMissed;
 
+  /// the devices the person chose to trust (a key each): they come back with no password and no question, until trust is taken away
+  final HostTrustBook trust = HostTrustBook();
+
+  /// the trust book changed: the owner of the link saves it (secure store)
+  void Function()? onTrustChanged;
+  final Set<int> _trustNext = {}; // the person ticked «trust it» for the viewer being let in now; the key goes out at its hello
+
+  /// The person ticked «trust this device» for [viewer] in the question that is open now.
+  void trustNext(int viewer) => _trustNext.add(viewer);
+
+  void revokeTrust(int viewer) {
+    if (trust.remove(viewer)) {
+      onTrustChanged?.call();
+      _changed();
+    }
+  }
+
+  void revokeAllTrust() {
+    if (trust.clear()) {
+      onTrustChanged?.call();
+      _changed();
+    }
+  }
+
   final Map<int, _Pend> _pending = {};
   final Map<int, HostSession> _sessions = {};
   int? _asking;
@@ -184,6 +209,7 @@ class HostCore {
 
   void _reject(int to, String reason) {
     _pending.remove(to);
+    _trustNext.remove(to);
     send({'t': 'reject', 'to': to, 'reason': reason});
     _changed();
   }
@@ -203,6 +229,14 @@ class HostCore {
     if (p == null || p.authed || macObj is! String) return;
     if (!enabled) return _reject(from, 'host_off');
     if (locked || _lockedBy(from)) return _reject(from, 'locked');
+    // a trusted device answers with its key instead of the password: in with no question, with the control it had (never more)
+    final tr = trust.byViewer(from);
+    if (tr != null && _sameMac(hmacHex('TT:${tr.token}', p.nonce), macObj)) {
+      _failsBy.remove(from);
+      if (_asking != null || _sessions.isNotEmpty) return _reject(from, 'busy');
+      p.authed = true;
+      return _accept(from, tr.control && platform.controlReady ? HostGrant.control : HostGrant.view);
+    }
     final expect = hmacHex(normPw(password), p.nonce);
     if (password.isEmpty || !_sameMac(expect, macObj)) {
       if (_failsBy.length > 200) _failsBy.clear();
@@ -234,12 +268,24 @@ class HostCore {
         onMissed?.call(from, 'no_answer');
         return _reject(from, 'no_answer'); // the other side is told nobody answered, not that the owner refused
       }
-      if (g == HostGrant.deny) return _reject(from, 'denied');
+      if (g == HostGrant.deny) {
+        _trustNext.remove(from);
+        return _reject(from, 'denied');
+      }
       _accept(from, g == HostGrant.control && platform.controlReady ? HostGrant.control : HostGrant.view);
     }).catchError((_) {
       if (_asking == from) _asking = null;
       if (_pending.containsKey(from)) _reject(from, 'denied');
     });
+  }
+
+  /// the person said «trust it»: one random key, kept here and handed to that device once
+  void _offerTrust(HostSession s) {
+    final token = _hex(_rand(32));
+    trust.put(HostTrustRec(viewer: s.id, token: token, control: s.control, name: s.name, since: _now()));
+    send({'t': 'ctrl', 'to': s.id, 'op': 'trust', 'token': token});
+    onTrustChanged?.call();
+    _changed();
   }
 
   void _accept(int from, HostGrant grant) {
@@ -301,6 +347,7 @@ class HostCore {
         s.fa = c is Map && c['fa'] == true;
         final n = m['name'];
         if (n is String) s.name = n.length > 60 ? n.substring(0, 60) : n;
+        if (_trustNext.remove(from)) _offerTrust(s);
         _changed();
       case 'input':
         final s = _sessions[from];
@@ -432,6 +479,7 @@ class HostCore {
 
   // ---------------------------------------------------------------- ending
   void _endSession(int id, String reason, {required bool notify}) {
+    _trustNext.remove(id);
     final s = _sessions.remove(id);
     if (s == null) return;
     onEnded?.call(id);

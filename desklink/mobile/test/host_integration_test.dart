@@ -217,6 +217,44 @@ void main() {
     expect((await other.knock(phone.me.id, host.password))['reason'], 'host_off');
   }, skip: skip);
 
+  test('«trust this device» over the real relay: the key arrives after hello; the next visit needs no password and no question; taking the trust away closes the door', () async {
+    await host.turnOn();
+    var f = other.knock(phone.me.id, host.password);
+    await until(() => host.ask != null, what: 'the question');
+    host.setAskTrust(true); // the person ticks the box
+    host.answer(HostGrant.control);
+    expect((await f)['t'], 'accept');
+    var n = other.texts.length;
+    other.send({'t': 'hello', 'to': phone.me.id, 'name': 'Laptop', 'caps': <String, Object?>{}});
+    final offer = await other.wait('ctrl', after: n);
+    expect(offer['op'], 'trust');
+    final token = offer['token'] as String;
+    expect(host.core.trust.byViewer(other.id), isNotNull);
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    expect(await host.identities.hostTrust(), contains(token), reason: 'kept in the secure store');
+    other.send({'t': 'bye', 'to': phone.me.id, 'reason': 'closed'});
+    await until(() => !host.core.hasSession, what: 'the session closing');
+    // the next visit: the key instead of the password, and nobody is asked
+    n = other.texts.length;
+    other.send({'t': 'connect', 'to': phone.me.id});
+    final ch = await other.wait('challenge', after: n);
+    other.send({'t': 'auth', 'to': phone.me.id, 'mac': hmacHex('TT:$token', ch['nonce'] as String)});
+    expect((await other.wait('accept', after: n))['t'], 'accept');
+    expect(host.ask, isNull, reason: 'no question for a trusted device');
+    other.send({'t': 'bye', 'to': phone.me.id, 'reason': 'closed'});
+    await until(() => !host.core.hasSession, what: 'the session closing');
+    host.core.revokeTrust(other.id);
+    n = other.texts.length;
+    other.send({'t': 'connect', 'to': phone.me.id});
+    final ch2 = await other.wait('challenge', after: n);
+    other.send({'t': 'auth', 'to': phone.me.id, 'mac': hmacHex('TT:$token', ch2['nonce'] as String)});
+    expect((await other.wait('reject', after: n))['reason'], 'bad_password');
+    f = other.knock(phone.me.id, host.password); // the password still works, with the usual question
+    await until(() => host.ask != null, what: 'the question again');
+    host.answer(HostGrant.deny);
+    expect((await f)['reason'], 'denied');
+  }, skip: skip);
+
   test('control is not offered while the accessibility service is off', () async {
     device.control = false;
     await host.turnOn();

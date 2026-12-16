@@ -45,7 +45,8 @@ class HostController extends ChangeNotifier {
       now: () => _now().millisecondsSinceEpoch,
     )
       ..onChanged = _onCoreChanged
-      ..onMissed = _onMissed;
+      ..onMissed = _onMissed
+      ..onTrustChanged = _saveTrust;
     device.onFrame = core.onFrame;
     device.onStopped = _onCaptureStopped;
   }
@@ -137,6 +138,17 @@ class HostController extends ChangeNotifier {
       await identities.saveHostAlias(a);
     }
     alias = a;
+    core.trust.load(await identities.hostTrust());
+    _changed();
+  }
+
+  void _saveTrust() => unawaited(identities.saveHostTrust(core.trust.encode()));
+
+  /// the person's tick in the question: «trust this device» (it comes back with no password and no question, until taken away)
+  bool askTrust = false;
+  void setAskTrust(bool v) {
+    if (askTrust == v) return;
+    askTrust = v;
     _changed();
   }
 
@@ -245,6 +257,7 @@ class HostController extends ChangeNotifier {
     final c = Completer<HostGrant>();
     _answer = c;
     ask = a;
+    askTrust = false;
     _askAt = _now();
     unawaited(device.notificationState('ask'));
     _changed();
@@ -252,7 +265,12 @@ class HostController extends ChangeNotifier {
   }
 
   /// The person's answer (the dialog's three buttons).
-  void answer(HostGrant g) => _answerNow(g);
+  void answer(HostGrant g) {
+    final q = ask;
+    if (q != null && askTrust && (g == HostGrant.view || g == HostGrant.control)) core.trustNext(q.viewer);
+    askTrust = false;
+    _answerNow(g);
+  }
 
   void _answerNow(HostGrant g) {
     final c = _answer;
