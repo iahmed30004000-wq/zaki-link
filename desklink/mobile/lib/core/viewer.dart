@@ -1277,7 +1277,7 @@ class ViewerController extends ChangeNotifier {
   void setBackground(bool bg) {
     if (inBackground == bg) return;
     inBackground = bg;
-    if (bg) audio?.onBackground(); // the microphone is only open while the app is in front
+    if (bg) audio?.onBackground(); // a live call goes on (voice service); a ring or a question still waiting ends
     final s = sess;
     if (bg) {
       if (s != null) {

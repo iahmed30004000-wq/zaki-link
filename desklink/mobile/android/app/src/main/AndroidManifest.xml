@@ -7,7 +7,8 @@
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
     <!-- Sound: the voice call's microphone and the phone's own sound for the other side. Asked from Android only when a call is accepted
-         or sound is switched on (never at startup); used only while the app is on screen. -->
+         or sound is switched on (never at startup). A live call keeps the microphone open behind other apps, with a visible notification (the
+         voice service below), and only for as long as the call lasts. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO"/>
     <!-- The phone as a host (step 9, OFF until the person switches it on and answers Android's own «start recording» question): the
          foreground service that keeps the sharing visible in the notification bar while the app is away. Touches come from the

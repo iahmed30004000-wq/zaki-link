@@ -268,6 +268,19 @@ void main() {
     expect(dev.mic, isFalse);
   });
 
+  test('the app leaves the screen while our question is still waiting: the question ends, so the microphone never opens behind other apps', () async {
+    await make();
+    await hub.toggleCall(5);
+    expect(sent.last, {'t': 'voice', 'to': 5, 'op': 'req'});
+    hub.onBackground();
+    await Future<void>.delayed(Duration.zero);
+    expect(sent.last, {'t': 'voice', 'to': 5, 'op': 'end'});
+    hub.onVoice({'t': 'voice', 'from': 5, 'op': 'ok'}); // a late yes changes nothing
+    await Future<void>.delayed(Duration.zero);
+    expect(dev.mic, isFalse);
+    expect(hub.livePeer, isNull);
+  });
+
   test('a phone that cannot capture its own sound (before Android 10) cannot switch the sharing on', () async {
     await make();
     dev.canCapture = false;

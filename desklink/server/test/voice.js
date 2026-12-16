@@ -132,7 +132,7 @@ console.log('voice state machine: all checks passed');
     await eng.sync();
     assert.equal(held.length, 1, 'only one lock, however often it syncs');
     ctxObj.state = 'suspended'; ctxObj.onstatechange();
-    assert.ok(resumed >= 2, 'a suspended sound is taken back while the call is on');
+    assert.equal(resumed, 3, 'a suspended sound is taken back while the call is on (two syncs + the state change)');
     on = false;
     await eng.sync();
     await new Promise((r) => setTimeout(r, 10));

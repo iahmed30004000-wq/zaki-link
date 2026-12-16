@@ -201,7 +201,11 @@ class AudioHub extends ChangeNotifier {
   /// notification, until the person ends the call); what was only ringing is declined (nobody can answer it from behind other apps).
   void onBackground() {
     for (final c in _calls.values) {
-      if (c.state == VoiceState.ringing) c.reject();
+      if (c.state == VoiceState.ringing) {
+        c.reject();
+      } else if (c.state == VoiceState.asking) {
+        c.stop(); // a call still waiting for the other side's yes: the microphone could only open behind other apps, which Android refuses
+      }
     }
   }
 

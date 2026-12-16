@@ -133,15 +133,25 @@ class AudioBridge(private val activity: Activity) : EventChannel.StreamHandler {
 
     // ------------------------------------------------------------ permission
     private fun permission(result: MethodChannel.Result) {
-        if (activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) return result.success(true)
+        // the microphone, and (Android 13+) the notifications: without them the call's notification, which is what shows that the
+        // microphone is open behind other apps, would be hidden. Only the microphone decides the answer.
+        val missing = buildList {
+            if (activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) add(Manifest.permission.RECORD_AUDIO)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                activity.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+            ) {
+                add(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+        if (missing.isEmpty()) return result.success(true)
         if (permission != null) return result.success(false)
         permission = result
-        activity.requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQUEST_CODE)
+        activity.requestPermissions(missing.toTypedArray(), REQUEST_CODE)
     }
 
     fun onRequestPermissionsResult(requestCode: Int, grantResults: IntArray): Boolean {
         if (requestCode != REQUEST_CODE) return false
-        permission?.success(grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED)
+        permission?.success(granted())
         permission = null
         return true
     }
@@ -169,8 +179,13 @@ class AudioBridge(private val activity: Activity) : EventChannel.StreamHandler {
             micEnc = enc
             mic = r
             micOn = true
-            VoiceService.start(activity) // the call keeps the microphone alive behind other apps, with its notification
             r.startRecording()
+            // the call keeps the microphone alive behind other apps, with its notification; no service = no call (never a hidden microphone)
+            VoiceService.onRefused = { emit(mapOf("e" to "micfail"), droppable = false) }
+            if (!VoiceService.start(activity)) {
+                stopMic()
+                return false
+            }
             Thread({
                 Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
                 val pcm = ByteArray(OpusCodec.FRAME * 2)

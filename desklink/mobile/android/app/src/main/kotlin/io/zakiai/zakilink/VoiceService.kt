@@ -41,7 +41,8 @@ class VoiceService : Service() {
             }
             lock?.acquire(MAX_CALL_MS)
         } catch (_: Exception) {
-            // Android refused (the app was not in front): the call goes on while the app is in front, as before
+            // Android refused (the app was not in front): the app is told, and the call ends instead of running with no notice
+            onRefused?.invoke()
             stopSelf()
         }
         return START_NOT_STICKY
@@ -84,13 +85,17 @@ class VoiceService : Service() {
         const val ACTION_START = "io.zakiai.zakilink.voice.START"
         private const val CHANNEL = "voice"
         private const val ID = 43
-        private const val MAX_CALL_MS = 4L * 60 * 60 * 1000 // a call that was forgotten does not hold the CPU forever
+        private const val MAX_CALL_MS = 4L * 60 * 60 * 1000 // the wake lock (only the CPU, not the call) is bounded; the call itself ends when the person ends it
 
-        fun start(c: Context) {
-            try {
-                ContextCompat.startForegroundService(c, Intent(c, VoiceService::class.java).setAction(ACTION_START))
-            } catch (_: Exception) {
-            }
+        /** called (on the main thread) when Android refuses to keep the service in front: the microphone must not go on unseen */
+        @Volatile var onRefused: (() -> Unit)? = null
+
+        /** false = Android did not even accept the start */
+        fun start(c: Context): Boolean = try {
+            ContextCompat.startForegroundService(c, Intent(c, VoiceService::class.java).setAction(ACTION_START))
+            true
+        } catch (_: Exception) {
+            false
         }
 
         fun stop(c: Context) {
