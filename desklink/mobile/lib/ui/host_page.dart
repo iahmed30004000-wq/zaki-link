@@ -359,7 +359,8 @@ class HostAskLayer extends StatelessWidget {
                         constraints: const BoxConstraints(maxWidth: 420),
                         padding: const EdgeInsets.all(20),
                         decoration: BoxDecoration(color: kBarColor, borderRadius: BorderRadius.circular(14)),
-                        child: Column(
+                        child: SingleChildScrollView(
+                          child: Column(
                           mainAxisSize: MainAxisSize.min,
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
@@ -387,6 +388,7 @@ class HostAskLayer extends StatelessWidget {
                             const SizedBox(height: 8),
                             OutlinedButton(key: const ValueKey('host-ask-deny'), onPressed: () => h.answer(HostGrant.deny), child: Text(t('host_ask_deny'))),
                           ],
+                          ),
                         ),
                       ),
                     ),

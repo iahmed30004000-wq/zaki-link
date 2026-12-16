@@ -207,6 +207,7 @@ class HostCore {
       onMissed?.call(from, 'off');
       return _reject(from, 'host_off'); // the other side is told WHY (sharing is off here), not just «refused»
     }
+    _trustNext.remove(from); // a tick belongs to ONE question: a new knock starts without it
     if (locked || _lockedBy(from)) return _reject(from, 'locked');
     if (!_pending.containsKey(from) && _pending.length >= maxPending) return _reject(from, 'busy'); // a flood of knocks cannot fill the table
     if (_sessions.containsKey(from)) _endSession(from, 'replaced', notify: false); // the same device asks again: the old picture is dead
@@ -358,7 +359,15 @@ class HostCore {
         s.fa = c is Map && c['fa'] == true;
         final n = m['name'];
         if (n is String) s.name = n.length > 60 ? n.substring(0, 60) : n;
-        if (_trustNext.remove(from)) _offerTrust(s);
+        if (_trustNext.remove(from)) {
+          _offerTrust(s);
+        } else {
+          final tr = trust.byViewer(from);
+          if (tr != null && s.name.isNotEmpty && tr.name != s.name) {
+            tr.name = s.name; // a device that was renamed shows its new name in the trusted list
+            onTrustChanged?.call();
+          }
+        }
         _changed();
       case 'input':
         final s = _sessions[from];
@@ -515,6 +524,7 @@ class HostCore {
       send({'t': 'reject', 'to': id, 'reason': 'denied'});
     }
     _pending.clear();
+    _trustNext.clear();
     for (final id in _sessions.keys.toList()) {
       _endSession(id, 'closed', notify: true);
     }
@@ -527,6 +537,7 @@ class HostCore {
       if (!live.contains(id)) _endSession(id, 'timeout', notify: false);
     }
     _pending.clear();
+    _trustNext.clear();
     _asking = null;
     for (final s in _sessions.values) {
       s.peerDown = false;

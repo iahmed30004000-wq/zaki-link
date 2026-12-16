@@ -521,6 +521,26 @@ function failPending(msg) {
 function onChallenge(m) {
   if (!S.pending || m.from !== S.pending.to || typeof m.nonce !== 'string') return;
   S.pending.nonce = m.nonce;
+  // a device that trusts us gave a key: answer with it first, no dialog and no password (a refused key falls back to the password, see
+  // onRejected); a key that cannot be read falls back at once
+  const known = contacts().find((c) => c.id === m.from);
+  if (known?.tte && !S.pending.ttTried) {
+    const pend = S.pending; pend.ttTried = true;
+    invoke('secret_unprotect', { data: known.tte }).then(async (tok) => {
+      if (S.pending !== pend) return;
+      if (!ZLTrust.validToken(tok)) return answerWithPassword(m);
+      const mac = await hmacHex(ZLTrust.macKey(tok), m.nonce);
+      if (S.pending !== pend) return;
+      pend.ttUsed = true;   // only now: the key really went out
+      send({ t: 'auth', to: pend.to, mac });
+      $('#btn-connect').textContent = t('waiting_accept');
+    }).catch(() => { if (S.pending === pend) answerWithPassword(m); });
+    return;
+  }
+  answerWithPassword(m);
+}
+function answerWithPassword(m) {
+  if (!S.pending || m.from !== S.pending.to) return;
   if (S.pending.pw) { // saved contact: answer the challenge without asking
     const pend = S.pending; pend.pwUsed = true;
     hmacHex(normPw(pend.pw), m.nonce).then((mac) => {
@@ -528,21 +548,6 @@ function onChallenge(m) {
       send({ t: 'auth', to: pend.to, mac });
       $('#btn-connect').textContent = t('waiting_accept');
     });
-    return;
-  }
-  // a device that trusts us gave a key: answer with it, no dialog (a refused key falls back to the password dialog, see onRejected)
-  const known = contacts().find((c) => c.id === m.from);
-  if (known?.tte && !S.pending.ttTried) {
-    const pend = S.pending; pend.ttTried = true;
-    invoke('secret_unprotect', { data: known.tte }).then(async (tok) => {
-      if (S.pending !== pend) return;
-      if (!ZLTrust.validToken(tok)) return showPasswordDialog(m);
-      pend.ttUsed = true;
-      const mac = await hmacHex(ZLTrust.macKey(tok), m.nonce);
-      if (S.pending !== pend) return;
-      send({ t: 'auth', to: pend.to, mac });
-      $('#btn-connect').textContent = t('waiting_accept');
-    }).catch(() => { if (S.pending === pend) showPasswordDialog(m); });
     return;
   }
   showPasswordDialog(m);
@@ -1118,11 +1123,11 @@ function renderRec() {
 // saved entry; the next connect answers the challenge with it, so no password is asked until that owner takes the trust away
 async function onTrustOffer(m, s) {
   if (!ZLTrust.validToken(m.token) || s.trustGot) return;   // one key per session: a host cannot keep rewriting the saved entry
-  const old = contactOf(s.id);
-  if (!old && contacts().length >= 40) return;   // and cannot push the person's own devices out of the list
+  if (!contactOf(s.id) && contacts().length >= 40) return;   // and cannot push the person's own devices out of the list
   s.trustGot = true;
   const tte = await invoke('secret_protect', { text: m.token }).catch(() => null);
-  if (!tte || !S.sessions.has(s.id)) return;
+  if (!tte || !S.sessions.has(s.id)) { s.trustGot = false; return; }
+  const old = contactOf(s.id);   // read again: the entry may have been saved while the key was being encrypted
   storeContacts([contactEntry(s.id, old?.name || s.name || '', old?.label, old?.note, old?.pwe, tte), ...contacts().filter((c) => c.id !== s.id)]);
   toast(t('trust_got'));
 }

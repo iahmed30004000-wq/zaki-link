@@ -182,6 +182,8 @@ void main() {
       r.core.onText({'t': 'auth', 'from': 7, 'mac': hmacHex('TT:${'0' * 64}', nonce)});
       await r.settle();
       expect(r.last('reject')['reason'], 'bad_password');
+      expect(r.last('reject')['to'], 7, reason: 'the refusal is device 7\'s own, not the old one of device 8');
+      expect(r.core.hasSession, isFalse);
     });
 
     test('the person takes the trust away: the key stops working at once (one device, then all)', () async {
