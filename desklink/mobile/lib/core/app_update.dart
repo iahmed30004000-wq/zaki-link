@@ -136,6 +136,48 @@ class UpdateService extends ChangeNotifier {
   String lastInstall = ''; // what Android's hand-over answered the last time
   bool _busy = false;
 
+  /// «Not now» on the window that asks: not asked again until the app is opened next time (kept in memory only, so a new start asks again).
+  bool postponed = false;
+  DateTime? _leftAt;
+  Timer? _timer;
+
+  /// The hourly look (the first one is the caller's, at the start): the window shows by itself when something newer is found. The timer
+  /// ticks every 30 minutes and `check()` itself keeps a request to once per [kUpdateEvery].
+  void startAutoCheck({Duration every = const Duration(minutes: 30)}) {
+    _timer?.cancel();
+    _timer = Timer.periodic(every, (_) => unawaited(check())); // the spacing inside check() makes it once an hour
+  }
+
+  /// The app went behind other apps / came back: after a while away it counts as «opened again» (a postponed question is asked again).
+  void left() => _leftAt = _now();
+  void opened() {
+    final l = _leftAt;
+    _leftAt = null;
+    var changed = false;
+    if (l != null && _now().difference(l) > const Duration(minutes: 10) && postponed) {
+      postponed = false;
+      changed = true;
+    }
+    if (lastInstall == 'started') {
+      lastInstall = ''; // back from Android's installer screen without an install (the person said no): the offer is there again
+      changed = true;
+    }
+    if (changed) notifyListeners();
+    unawaited(check());
+  }
+
+  /// «Not now» on the window.
+  void postpone() {
+    postponed = true;
+    notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
   void _set(UpdateState s, {String? err}) {
     state = s;
     error = err;
@@ -146,6 +188,8 @@ class UpdateService extends ChangeNotifier {
   /// wrong. The automatic check is silent when the relay cannot be reached (it is only a convenience).
   Future<void> check({bool manual = false}) async {
     if (_busy || state == UpdateState.downloading) return;
+    // something newer is already known and on offer: the hourly look does not shake it
+    if (!manual && info != null && (state == UpdateState.available || state == UpdateState.ready || (state == UpdateState.error && path == null))) return;
     final nowMs = _now().millisecondsSinceEpoch;
     if (!manual) {
       if (!settings.autoUpdate) return;
@@ -285,6 +329,7 @@ class UpdateService extends ChangeNotifier {
   /// Hides the offer until the next check.
   Future<void> dismiss() async {
     if (state == UpdateState.downloading) return;
+    postponed = false; // a later offer is a new question
     info = null;
     _set(UpdateState.idle);
   }

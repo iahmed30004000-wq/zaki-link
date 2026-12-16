@@ -203,6 +203,6 @@ const int kAppBuild = int.fromEnvironment('ZL_BUILD', defaultValue: 2);
 
 /// Self-update (core/app_update.dart): the automatic check is on by default and looks at most this often; every request ends after the time-out.
 const bool kDefaultAutoUpdate = true;
-const Duration kUpdateEvery = Duration(hours: 12);
+const Duration kUpdateEvery = Duration(hours: 1); // the automatic look for a newer version: at most this often (the app asks when it is opened and every hour)
 const Duration kUpdateTimeout = Duration(seconds: 20);
 const int kUpdateMaxBytes = 200 * 1024 * 1024;

@@ -34,5 +34,6 @@ Future<void> main() async {
     // no sound on this phone: both stay declined
   }
   await controller.start();
-  await controller.updates?.check(); // the automatic look for a newer version (only if the switch is on, at most every 12 hours)
+  await controller.updates?.check(); // the automatic look for a newer version when the app is opened (only if the switch is on)
+  controller.updates?.startAutoCheck(); // ... and every hour after
 }

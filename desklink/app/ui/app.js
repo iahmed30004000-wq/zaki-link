@@ -3663,7 +3663,7 @@ $('#btn-diag').addEventListener('click', async () => {
 
 /* ------------------------------------------------------------------ auto update */
 // The relay serves a signed update feed; the native updater verifies the signature before installing.
-const upd = { found: null, busy: false, checking: false, failed: null, timer: null, auto: store.get('autoupdate', true) };
+const upd = { found: null, busy: false, checking: false, failed: null, timer: null, auto: store.get('autoupdate', false), askedFor: null };   // auto = installs without asking: OFF unless the person turned it on; otherwise a window asks
 function renderUpdate() {
   const bar = $('#update-bar');
   bar.hidden = !upd.found;
@@ -3674,7 +3674,27 @@ function renderUpdate() {
     $('#btn-update').textContent = inSession ? t('update_busy') : t('update_now');
   }
   $('#btn-update').disabled = inSession || upd.busy;
+  maybeAskUpdate();
 }
+// A new version: a window asks «download and install?» by itself (no button to look for). «Not now» = the next time the app is opened
+// (it is kept only in memory). Never in the middle of a session, a handshake or another open window.
+// installing without asking: the person's own switch, or a PC that is kept for others to connect to (nobody sits there to press a button)
+const updateAuto = () => upd.auto || S.unattended;
+function maybeAskUpdate() {
+  const v = upd.found?.version;
+  const d = $('#dlg-update');
+  if (d.open && inUse()) return void d.close('busy');   // a session or a handshake started meanwhile (a viewer may knock at an unattended PC): the question goes away, and comes back later
+  if (!v || upd.busy || upd.askedFor === v || upd.failed === v || updateAuto()) return;
+  if (d.open || !updateIdle()) return;
+  $('#update-dlg-body').textContent = t('update_dlg_body', { v });
+  d.showModal();
+}
+$('#dlg-update').addEventListener('close', () => {
+  const d = $('#dlg-update'), rv = d.returnValue; d.returnValue = '';
+  if (rv === 'install') return void installUpdate();
+  if (rv === 'busy') return;   // closed by the app (a session started), not answered: it asks again when it is quiet
+  if (upd.found) upd.askedFor = upd.found.version;   // «not now» (or Esc): not again until the app is opened next time
+});
 const setUpdateStatus = (text) => { for (const el of document.querySelectorAll('.upd-status')) el.textContent = text; };
 // manual = the person pressed "check for updates": allowed even during a session (it only looks), and always answered
 async function checkUpdate(manual = false) {
@@ -3697,7 +3717,7 @@ const inUse = () => S.sessions.size > 0 || !!S.pending || S.hostPending.size > 0
 const updateIdle = () => !inUse() && !document.querySelector('dialog[open]')
   && !(document.activeElement?.matches('input, textarea') && document.activeElement.value);
 function scheduleAutoUpdate() {
-  if (!upd.auto || !upd.found || upd.busy || upd.failed === upd.found.version || !updateIdle()) return;
+  if (!updateAuto() || !upd.found || upd.busy || upd.failed === upd.found.version || !updateIdle()) return;
   if (Date.now() - S.lastBusyAt < UPDATE_QUIET_MS) return;
   toast(t('update_auto_soon'));
   logEvent('update', 'automatic install ' + upd.found.version);
@@ -3726,7 +3746,7 @@ $('#btn-update').addEventListener('click', installUpdate);
 for (const b of document.querySelectorAll('.btn-check-upd')) b.addEventListener('click', () => checkUpdate(true));
 setTimeout(checkUpdate, 15_000);
 setInterval(checkUpdate, 3600_000);
-setInterval(scheduleAutoUpdate, 5000);   // an update found while the app was busy installs once it has been quiet
+setInterval(() => { scheduleAutoUpdate(); maybeAskUpdate(); }, 5000);   // an update found while the app was busy installs once it has been quiet
 
 /* the page tells the small watcher it is alive; with the watcher on, a killed or frozen app starts again by itself */
 function watchdogSync() { invoke('watchdog_set', { on: S.watchdog }).then((started) => { if (started === true) audit('watchdog started'); }).catch(() => {}); }
