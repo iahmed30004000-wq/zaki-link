@@ -20,6 +20,7 @@ import 'package:zaki_link_mobile/core/settings.dart';
 import 'package:zaki_link_mobile/core/viewer.dart';
 
 import 'support/fake_audio_device.dart';
+import 'support/fake_file_io.dart';
 import 'support/fake_host_device.dart';
 import 'support/relay_process.dart';
 
@@ -90,6 +91,7 @@ void main() {
   late HostController host;
   late FakeHostDevice device;
   late FakeAudioDevice audioDev;
+  late FakeFileIO fileIO;
   late AudioHub audio;
   late OtherDevice other;
   var counter = 0;
@@ -109,6 +111,7 @@ void main() {
     host = HostController(device: device, identities: identities);
     audioDev = FakeAudioDevice();
     audio = AudioHub(device: audioDev);
+    fileIO = FakeFileIO();
     await audio.init();
     phone = ViewerController(
       settings: AppSettings(prefs),
@@ -117,6 +120,7 @@ void main() {
       connector: (url) => WebSocket.connect(url),
       host: host,
       audio: audio,
+      fileIO: fileIO,
     );
     await host.load();
     await phone.start();
@@ -253,6 +257,83 @@ void main() {
     await until(() => host.ask != null, what: 'the question again');
     host.answer(HostGrant.deny);
     expect((await f)['reason'], 'denied');
+  }, skip: skip);
+
+  Future<void> letOtherIn() async {
+    await host.turnOn();
+    final f = other.knock(phone.me.id, host.password);
+    await until(() => host.ask != null, what: 'the question');
+    host.answer(HostGrant.view);
+    expect((await f)['t'], 'accept');
+    other.send({'t': 'hello', 'to': phone.me.id, 'name': 'Laptop', 'caps': <String, Object?>{}});
+    await until(() => host.core.sessions.single.hello, what: 'hello');
+  }
+
+  test('chat with the viewer that is in, both ways: what arrives is counted and noticed while the page is closed; the history goes with the session', () async {
+    await letOtherIn();
+    final notices = <String>[];
+    host.onChatNotice = (who, text) => notices.add('$who|$text');
+    other.send({'t': 'chat', 'to': phone.me.id, 'text': '  hello phone  '});
+    await until(() => host.chat.isNotEmpty, what: 'the line');
+    expect(host.chat.single.text, 'hello phone');
+    expect(host.chat.single.mine, isFalse);
+    expect(host.chatUnread, 1);
+    expect(notices, ['Laptop|hello phone']);
+    host.setChatOpen(true);
+    expect(host.chatUnread, 0, reason: 'opening the chat reads it');
+    final n = other.texts.length;
+    host.sendChat('hi laptop');
+    final m = await other.wait('chat', after: n);
+    expect(m['text'], 'hi laptop');
+    expect(host.chat.last.mine, isTrue);
+    other.send({'t': 'chat', 'to': phone.me.id, 'text': '   '});
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    expect(host.chat, hasLength(2), reason: 'an empty line is nothing');
+    other.send({'t': 'bye', 'to': phone.me.id, 'reason': 'closed'});
+    await until(() => !host.core.hasSession, what: 'the session ending');
+    expect(host.chat, isEmpty);
+    other.send({'t': 'chat', 'to': phone.me.id, 'text': 'after the end'});
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    expect(host.chat, isEmpty, reason: 'a chat line from somebody who is not in is dropped');
+  }, skip: skip);
+
+  test('files off on this phone: the viewer is told «no files», and an offer is answered «cancel»', () async {
+    await letOtherIn();
+    expect(host.core.sessions.single.files, isFalse);
+    final n = other.texts.length;
+    other.send({'t': 'file', 'to': phone.me.id, 'op': 'offer', 'tid': 5, 'name': 'a.txt', 'size': 3});
+    final r = await other.wait('file', after: n);
+    expect(r['op'], 'cancel');
+    expect(phone.hostFiles.offers, isEmpty);
+    expect(phone.hostFilesBlockedReason, 'file_off', reason: 'the phone\'s own switch is off');
+  }, skip: skip);
+
+  test('files on: an offer from the viewer waits for the person\'s «accept», the pieces are saved, and the phone can send one back', () async {
+    phone.settings.update((s) => s.fileTransfer = true);
+    await letOtherIn();
+    expect(host.core.sessions.single.files, isTrue);
+    // viewer -> phone
+    other.send({'t': 'file', 'to': phone.me.id, 'op': 'offer', 'tid': 7, 'name': 'note.txt', 'size': 3});
+    await until(() => phone.hostFiles.offers.isNotEmpty, what: 'the offer');
+    expect(fileIO.sinks, isEmpty, reason: 'nothing is written before «accept»');
+    var n = other.texts.length;
+    await phone.hostFiles.accept(7);
+    expect((await other.wait('file', after: n))['op'], 'accept');
+    final frame = Uint8List.fromList([0, 0, 0, 0, 2, 0, 0, 0, 7, 1, 2, 3]);
+    ByteData.sublistView(frame).setUint32(0, phone.me.id);
+    other.ws.add(frame);
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    other.send({'t': 'file', 'to': phone.me.id, 'op': 'done', 'tid': 7});
+    await until(() => fileIO.sinks.isNotEmpty && fileIO.sinks.single.finished, what: 'the file saved');
+    expect(fileIO.sinks.single.data, [1, 2, 3]);
+    // phone -> viewer
+    fileIO.toPick = [FakePicked('back.bin', patternBytes(10))];
+    n = other.texts.length;
+    await phone.hostFiles.sendPicked();
+    final offer = await other.wait('file', after: n);
+    expect(offer['op'], 'offer');
+    expect(offer['name'], 'back.bin');
+    expect(offer['size'], 10);
   }, skip: skip);
 
   test('control is not offered while the accessibility service is off', () async {

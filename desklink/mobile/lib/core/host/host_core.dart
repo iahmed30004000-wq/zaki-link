@@ -70,6 +70,7 @@ class HostSession {
   int sent = 0; // pictures sent
   int lastSentAt = 0;
   bool hello = false;
+  bool files = false; // the phone's owner allowed file transfer (the phone's own switch was on when this viewer came in)
   bool get control => grant == HostGrant.control;
 }
 
@@ -135,6 +136,18 @@ class HostCore {
 
   /// The person ticked «trust this device» for [viewer] in the question that is open now.
   void trustNext(int viewer) => _trustNext.add(viewer);
+
+  /// is file transfer switched on on this phone (its own setting)? Asked once, when a viewer comes in: the viewer is told in `accept`.
+  bool Function() filesAllowed = () => false;
+
+  /// a file message (offer / accept / ack / done / cancel) of a viewer that may move files; the owner of the link runs the transfer
+  void Function(int from, Map<String, dynamic> m)? onFile;
+
+  /// a chat line from a viewer that is in
+  void Function(int from, String text)? onChat;
+
+  /// may binary file pieces from [from] be taken? (only a viewer that is in AND was allowed files)
+  bool fileChunkOk(int from) => _sessions[from]?.files == true;
 
   /// a device came in on its key alone (nobody was asked): the person is told which one
   void Function(int viewer)? onTrustedIn;
@@ -305,12 +318,13 @@ class HostCore {
     if (_sessions.isNotEmpty) return _reject(from, 'busy');
     _last = null;
     final s = HostSession(from, grant, _now);
+    s.files = filesAllowed();
     _sessions[from] = s;
     final sz = platform.screenSize;
     send({
       't': 'accept',
       'to': from,
-      'perms': {'control': s.control, 'files': false, 'secure': false},
+      'perms': {'control': s.control, 'files': s.files, 'secure': false},
       'screens': [
         {'index': 0, 'width': sz.w, 'height': sz.h, 'primary': true},
       ],
@@ -386,8 +400,22 @@ class HostCore {
         // no voice on this phone yet: say so, or the other side waits for ever
         if (m['op'] == 'req') send({'t': 'voice', 'to': from, 'op': 'no'});
       case 'file':
-        final tid = m['tid'];
-        if (m['op'] == 'offer' && tid is int) send({'t': 'file', 'to': from, 'op': 'cancel', 'tid': tid});
+        final fs = _sessions[from];
+        final h = onFile;
+        if (fs != null && fs.files && h != null) {
+          h(from, m);
+        } else {
+          // files are off here (or this viewer was not allowed them): an offer is answered «cancel», or the other side waits for ever
+          final tid = m['tid'];
+          if (m['op'] == 'offer' && tid is int) send({'t': 'file', 'to': from, 'op': 'cancel', 'tid': tid});
+        }
+      case 'chat':
+        final cs = _sessions[from];
+        final tx = m['text'];
+        if (cs == null || tx is! String) return;
+        final line = tx.trim();
+        if (line.isEmpty) return;
+        onChat?.call(from, line.length > 2000 ? line.substring(0, 2000) : line);
       case 'ctrl':
         _onCtrl(from, m);
     }

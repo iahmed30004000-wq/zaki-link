@@ -4,11 +4,13 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../core/account_gate.dart';
+import '../core/file_transfer.dart';
 import '../core/host/host_controller.dart';
 import '../core/host/host_core.dart';
 import '../core/protocol.dart';
 import '../core/viewer.dart';
 import '../l10n/ar.dart';
+import 'files_sheet.dart';
 import 'host_guide.dart';
 import 'theme.dart';
 
@@ -21,6 +23,7 @@ class HostPage extends StatefulWidget {
 
 class _HostPageState extends State<HostPage> with WidgetsBindingObserver {
   bool _show = false;
+  final TextEditingController _chatText = TextEditingController();
 
   ViewerController get c => widget.controller;
   HostController get h => c.host!;
@@ -30,11 +33,14 @@ class _HostPageState extends State<HostPage> with WidgetsBindingObserver {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     h.refreshState();
+    h.setChatOpen(true); // the page is on screen: what arrives is read at once
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    h.setChatOpen(false);
+    _chatText.dispose();
     super.dispose();
   }
 
@@ -42,6 +48,11 @@ class _HostPageState extends State<HostPage> with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     // back from Android's accessibility settings: look again
     if (state == AppLifecycleState.resumed) h.refreshState();
+  }
+
+  void _sendChat() {
+    h.sendChat(_chatText.text);
+    _chatText.clear();
   }
 
   void _say(String key) => ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(t(key))));
@@ -76,7 +87,7 @@ class _HostPageState extends State<HostPage> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
-      listenable: Listenable.merge([h, c]),
+      listenable: Listenable.merge([h, c, c.hostFiles]),
       builder: (context, _) {
         return Scaffold(
           appBar: AppBar(backgroundColor: kBarColor, title: Text(t('host_title'))),
@@ -288,6 +299,7 @@ class _HostPageState extends State<HostPage> with WidgetsBindingObserver {
                         child: Text(t('host_end')),
                       ),
                     ),
+                  if (h.core.hasSession) ..._sessionTools(),
                 ],
               ),
             ),
@@ -295,6 +307,59 @@ class _HostPageState extends State<HostPage> with WidgetsBindingObserver {
         );
       },
     );
+  }
+}
+
+extension _HostTools on _HostPageState {
+  /// chat and files with whoever is in (only while somebody is)
+  List<Widget> _sessionTools() {
+    final lines = h.chat.length > 30 ? h.chat.sublist(h.chat.length - 30) : h.chat;
+    final why = c.hostFilesBlockedReason;
+    return [
+      const Divider(height: 28),
+      Text(t('host_chat'), style: const TextStyle(fontWeight: FontWeight.w700)),
+      const SizedBox(height: 6),
+      if (lines.isEmpty) Text(t('host_chat_empty'), style: const TextStyle(color: kMutedColor)),
+      for (var i = 0; i < lines.length; i++)
+        Padding(
+          key: ValueKey('host-chat-line-$i'),
+          padding: const EdgeInsets.symmetric(vertical: 2),
+          child: Text(
+            '${lines[i].mine ? t('host_chat_me') : (lines[i].who.isEmpty ? t('host_chat_them') : lines[i].who)}: ${lines[i].text}',
+            style: TextStyle(color: lines[i].mine ? kBrandLight : null),
+          ),
+        ),
+      Row(
+        children: [
+          Expanded(
+            child: TextField(
+              key: const ValueKey('host-chat-input'),
+              controller: _chatText,
+              maxLength: 2000,
+              maxLines: null,
+              decoration: InputDecoration(hintText: t('host_chat_hint'), counterText: ''),
+              onSubmitted: (_) => _sendChat(),
+            ),
+          ),
+          IconButton(key: const ValueKey('host-chat-send'), tooltip: t('host_chat_send'), icon: const Icon(Icons.send), onPressed: _sendChat),
+        ],
+      ),
+      const Divider(height: 28),
+      Text(t('host_files'), style: const TextStyle(fontWeight: FontWeight.w700)),
+      const SizedBox(height: 6),
+      if (why != null) ...[
+        Text(t(why), key: const ValueKey('host-files-blocked'), style: const TextStyle(color: Color(0xFFFFD58A))),
+        if (why == 'file_off') Text(t('files_blocked_fix'), style: const TextStyle(fontSize: 12, color: kMutedColor)),
+      ] else
+        FilledButton.icon(
+          key: const ValueKey('host-files-send'),
+          onPressed: c.hostFiles.sendPicked,
+          icon: const Icon(Icons.upload_file),
+          label: Text(t('host_files_send')),
+        ),
+      if (why == null) Padding(padding: const EdgeInsets.only(top: 4), child: Text(t('host_files_hint'), style: const TextStyle(fontSize: 12, color: kMutedColor))),
+      for (final x in c.hostFiles.items.reversed) TransferTile(item: x, files: c.hostFiles),
+    ];
   }
 }
 
@@ -332,8 +397,11 @@ class _Line extends StatelessWidget {
 
 /// The question on top of everything (any screen): somebody typed the right password; the person decides, every time.
 class HostAskLayer extends StatelessWidget {
-  const HostAskLayer({super.key, required this.host, required this.child});
+  const HostAskLayer({super.key, required this.host, required this.child, this.files});
   final HostController? host;
+
+  /// the files of the phone as a host: an offer from the viewer is seen on any screen
+  final FileTransfers? files;
   final Widget child;
 
   @override
@@ -347,6 +415,7 @@ class HostAskLayer extends StatelessWidget {
         return Stack(
           children: [
             child,
+            if (files != null) OfferBanner(files: files!),
             if (q != null)
               Positioned.fill(
                 child: Material(
