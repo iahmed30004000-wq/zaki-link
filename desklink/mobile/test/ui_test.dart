@@ -1408,6 +1408,8 @@ void main() {
     expect(c.sess!.blanked, isTrue);
     await openMenu(tester);
     expect(find.text(t('m_blank_show')), findsOneWidget, reason: 'now the entry brings the screen back');
+    await tester.ensureVisible(find.byKey(const ValueKey('menu-blank')));
+    await tester.pump();
     await tester.tap(find.byKey(const ValueKey('menu-blank')));
     await tester.pump();
     expect(pc.received.where((m) => m['t'] == 'ctrl' && m['op'] == 'blank').last['on'], isFalse);
