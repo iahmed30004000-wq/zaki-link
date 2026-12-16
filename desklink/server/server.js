@@ -239,6 +239,33 @@ const GET_FILES = new Map([
 ]);
 const getHandler = staticHandler('/get', GET_DIR, GET_FILES);
 
+// Stable "latest" links: /get/android.apk and /get/windows.exe send the person to whatever file the update feeds offer right now.
+// Nothing is built from the URL: the target is read from the feed (android.json / latest.json) and checked against the file-name rule.
+const LATEST_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,120}$/;
+function latestTarget(which) {
+  try {
+    const dir = path.join(DATA_DIR, 'updates');
+    if (which === 'android') {
+      const f = JSON.parse(fs.readFileSync(path.join(dir, 'android.json'), 'utf8')).file;
+      return typeof f === 'string' && LATEST_NAME.test(f) && f.endsWith('.apk') ? f : null;
+    }
+    const u = JSON.parse(fs.readFileSync(path.join(dir, 'latest.json'), 'utf8')).platforms?.['windows-x86_64']?.url;
+    const f = typeof u === 'string' ? decodeURIComponent(new URL(u).pathname.split('/').pop() || '') : '';
+    return LATEST_NAME.test(f) && f.endsWith('.exe') ? f : null;
+  } catch { return null; }
+}
+const latestHandler = (req, res) => {
+  const p = (req.url || '').split('?')[0];
+  const which = p === '/get/android.apk' ? 'android' : p === '/get/windows.exe' ? 'windows' : null;
+  if (!which) return false;
+  if (req.method !== 'GET' && req.method !== 'HEAD') { res.writeHead(405, { allow: 'GET, HEAD' }); res.end(); return true; }
+  const f = latestTarget(which);
+  if (!f) { res.writeHead(404, { 'cache-control': 'no-store' }); res.end(); return true; }
+  res.writeHead(302, { location: '/update/files/' + encodeURIComponent(f), 'cache-control': 'no-store' });
+  res.end();
+  return true;
+};
+
 const server = http.createServer((req, res) => {
   if (updateHandler(req, res)) return;
   if (req.url === '/health') {
@@ -247,6 +274,7 @@ const server = http.createServer((req, res) => {
     return;
   }
   if (mobileHandler(req, res)) return;
+  if (latestHandler(req, res)) return;
   if (getHandler(req, res)) return;
   res.writeHead(404); res.end();
 });

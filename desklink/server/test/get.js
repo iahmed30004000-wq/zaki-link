@@ -58,4 +58,22 @@ r = await get('/getx/'); assert.equal(r.status, 404);
 r = await get('/m/'); assert.equal(r.status, 200);
 console.log('ok  traversal / methods / neighbours');
 
+// the stable «latest» links follow the feeds
+{
+  const upd = path.join(process.env.DATA_DIR, 'updates');
+  fs.mkdirSync(upd, { recursive: true });
+  r = await get('/get/android.apk'); assert.equal(r.status, 404, 'no feed yet -> 404');
+  fs.writeFileSync(path.join(upd, 'android.json'), JSON.stringify({ version: '1.1.5', build: 5, file: 'zakilink-android-1.1.5-5.apk' }));
+  r = await get('/get/android.apk');
+  assert.equal(r.status, 302); assert.equal(r.headers.get('location'), '/update/files/zakilink-android-1.1.5-5.apk');
+  fs.writeFileSync(path.join(upd, 'android.json'), JSON.stringify({ file: '../../server.js.apk' }));
+  r = await get('/get/android.apk'); assert.equal(r.status, 404, 'a bad name in the feed is never followed');
+  fs.writeFileSync(path.join(upd, 'latest.json'), JSON.stringify({ version: '0.10.5', platforms: { 'windows-x86_64': { signature: 'x', url: 'https://link.example/update/files/ZakiLink_0.10.5_x64-setup.exe' } } }));
+  r = await get('/get/windows.exe');
+  assert.equal(r.status, 302); assert.equal(r.headers.get('location'), '/update/files/ZakiLink_0.10.5_x64-setup.exe');
+  r = await get('/get/windows.exe', { method: 'POST', body: 'x' }); assert.equal(r.status, 405);
+  r = await get('/get/android.apk/'); assert.equal(r.status, 404);
+  console.log('ok  latest links');
+}
+
 server.close(); setTimeout(() => process.exit(0), 50);
