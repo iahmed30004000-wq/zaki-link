@@ -424,7 +424,14 @@ function startConnect(rawId, opts = {}) {
     if (alias === S.alias) return toast(t('err_self'), true);
     if (!S.online) return toast(t('err_not_connected'), true);
     if (S.lookups.has(alias)) return;
-    const timer = setTimeout(() => { S.lookups.delete(alias); setConnecting(false); toast(t('err_timeout_lookup'), true); }, 8000);
+    // no answer: ask the relay something every version answers (`ping`). A relay that answers that but not the user name is an OLD one
+    // (before user names): say so, instead of blaming the internet.
+    const timer = setTimeout(() => {
+      S.lookups.delete(alias);
+      const before = S.lastPong;
+      send({ t: 'ping' });
+      setTimeout(() => { setConnecting(false); toast(t(S.lastPong > before ? 'err_relay_old' : 'err_timeout_lookup'), true); }, 3000);
+    }, 8000);
     S.lookups.set(alias, { opts, timer });
     setConnecting(true);
     return send({ t: 'lookup', alias });

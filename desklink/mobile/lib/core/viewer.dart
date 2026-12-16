@@ -247,6 +247,7 @@ class ViewerController extends ChangeNotifier {
   bool linkDown = false;
   bool inBackground = false;
   String connectingLabel = '';
+  int _pongs = 0; // answers to our pings (told apart from an old relay that never answers a user-name lookup)
   final Map<String, _Lookup> _lookups = {}; // user name -> the connect waiting for the relay's answer
   String error = '';
   ui.Image? frame;
@@ -574,6 +575,7 @@ class ViewerController extends ChangeNotifier {
       case 'registered':
         _onRegistered(m);
       case 'pong':
+        _pongs++;
         _link?.pong();
       case 'peer':
         _onPeer(m);
@@ -792,8 +794,13 @@ class ViewerController extends ChangeNotifier {
       if (pending != null || sess != null || _lookups.containsKey(alias)) return;
       _lookups[alias] = _Lookup(pwRaw, Timer(const Duration(seconds: 8), () {
         if (_lookups.remove(alias) == null) return;
-        connectingLabel = '';
-        _setError(t('err_timeout_lookup'));
+        // no answer: ask the relay something every version answers. An answer to that but not to the name = an OLD relay.
+        final before = _pongs;
+        _send({'t': 'ping'});
+        Timer(const Duration(seconds: 3), () {
+          connectingLabel = '';
+          _setError(t(_pongs > before ? 'err_relay_old' : 'err_timeout_lookup'));
+        });
       }));
       connectingLabel = t('connecting');
       notifyListeners();

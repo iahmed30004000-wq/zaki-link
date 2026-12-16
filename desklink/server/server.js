@@ -170,6 +170,8 @@ function endSession(s, reason, notify = true) {
   sendJson(online.get(s.host), { t: 'bye', from: s.viewer, reason });
 }
 
+// what this relay understands beyond the first version (shown by /health): the user-name lookup, the download page, the latest links
+const RELAY_FEATURES = ['lookup', 'get', 'latest'];
 const updateHandler = createUpdateHandler({ dataDir: DATA_DIR });
 
 // ---- mobile viewer (PWA) served from /m/ -------------------------------------------------
@@ -277,7 +279,10 @@ const server = http.createServer((req, res) => {
   if (updateHandler(req, res)) return;
   if (req.url === '/health') {
     res.writeHead(200, { 'content-type': 'application/json' });
-    res.end(JSON.stringify({ ok: true, online: online.size, sessions: sessions.size, rssMB: Math.round(process.memoryUsage().rss / 1048576) }));
+    // `features` lets a client (and a person looking at /health) tell an old relay from a new one without guessing; `commit` is what
+    // Coolify builds from (SOURCE_COMMIT), when it says so.
+    res.end(JSON.stringify({ ok: true, online: online.size, sessions: sessions.size, rssMB: Math.round(process.memoryUsage().rss / 1048576),
+      features: RELAY_FEATURES, commit: String(process.env.SOURCE_COMMIT || '').replace(/[^0-9a-f]/gi, '').slice(0, 12) || null }));
     return;
   }
   if (mobileHandler(req, res)) return;
