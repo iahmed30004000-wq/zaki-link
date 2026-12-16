@@ -115,5 +115,17 @@ await host.until((m) => m.t === 'bye');
 const a2 = await connect((n) => hmac(G.macKey(TOKEN), n));
 assert.match(a2.mac, /^[0-9a-f]{64}$/);
 ok('relay: ctrl trust and a TT-key answer take the normal challenge / auth / accept path');
+// the Windows app as a VIEWER keeps a key a host hands it and answers the next challenge with it (source-level: the app needs a window to run)
+{
+  const fs = await import('node:fs');
+  const src = fs.readFileSync(new URL('../../app/ui/app.js', import.meta.url), 'utf8');
+  assert.match(src, /if \(m\.op === 'trust'\) return void onTrustOffer\(m, s\)/, 'a key offered by the host we are in a session with is taken');
+  assert.match(src, /ZLTrust\.validToken\(m\.token\)/, 'only a well-formed key is kept');
+  assert.match(src, /hmacHex\(ZLTrust\.macKey\(tok\), m\.nonce\)/, 'the challenge is answered with HMAC(TT:key)');
+  assert.match(src, /S\.pending\.ttUsed\) \{[^]*?err_trust_gone/, 'a refused key is forgotten and the person is told');
+  const html = fs.readFileSync(new URL('../../app/ui/index.html', import.meta.url), 'utf8');
+  assert.match(html, /id="ct-tt-del"/, 'the person can forget the trust of a device');
+  ok('windows viewer: keeps a handed key (encrypted with the contact), answers with it, forgets a refused one');
+}
 host.ws.close(); viewer.ws.close(); server.close();
 console.log('trust: all checks passed');

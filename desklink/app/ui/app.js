@@ -521,6 +521,26 @@ function failPending(msg) {
 function onChallenge(m) {
   if (!S.pending || m.from !== S.pending.to || typeof m.nonce !== 'string') return;
   S.pending.nonce = m.nonce;
+  // a device that trusts us gave a key: answer with it first, no dialog and no password (a refused key falls back to the password, see
+  // onRejected); a key that cannot be read falls back at once
+  const known = contacts().find((c) => c.id === m.from);
+  if (known?.tte && !S.pending.ttTried) {
+    const pend = S.pending; pend.ttTried = true;
+    invoke('secret_unprotect', { data: known.tte }).then(async (tok) => {
+      if (S.pending !== pend) return;
+      if (!ZLTrust.validToken(tok)) return answerWithPassword(m);
+      const mac = await hmacHex(ZLTrust.macKey(tok), m.nonce);
+      if (S.pending !== pend) return;
+      pend.ttUsed = true;   // only now: the key really went out
+      send({ t: 'auth', to: pend.to, mac });
+      $('#btn-connect').textContent = t('waiting_accept');
+    }).catch(() => { if (S.pending === pend) answerWithPassword(m); });
+    return;
+  }
+  answerWithPassword(m);
+}
+function answerWithPassword(m) {
+  if (!S.pending || m.from !== S.pending.to) return;
   if (S.pending.pw) { // saved contact: answer the challenge without asking
     const pend = S.pending; pend.pwUsed = true;
     hmacHex(normPw(pend.pw), m.nonce).then((mac) => {
@@ -530,6 +550,10 @@ function onChallenge(m) {
     });
     return;
   }
+  showPasswordDialog(m);
+}
+function showPasswordDialog(m) {
+  if (!S.pending || m.from !== S.pending.to) return;
   // when the person typed a name, the dialog shows which number it turned out to be: a look-alike name is seen here
   $('#password-body').textContent = S.pending?.viaAlias ? t('password_body_alias', { name: S.pending.viaAlias, id: fmtId(m.from) }) : t('password_body', { id: fmtId(m.from) });
   const input = $('#pw-input');
@@ -590,6 +614,11 @@ function onRejected(m) {
   const reasons = { bad_password: 'err_bad_password', busy: 'err_busy', locked: 'err_locked', denied: 'err_denied', updating: 'err_updating', host_off: 'err_host_off', no_answer: 'err_no_answer' };
   if (S.pending && m.from === S.pending.to) {
     if (m.reason === 'bad_password') S.recall.delete(m.from);
+    if (m.reason === 'bad_password' && S.pending.ttUsed) {   // the key was refused (the other owner took the trust away): forget it, the password is asked next time
+      const c = contacts().find((x) => x.id === m.from);
+      if (c) storeContacts([contactEntry(c.id, c.name, c.label, c.note, c.pwe), ...contacts().filter((x) => x.id !== c.id)]);
+      return failPending(t('err_trust_gone'));
+    }
     if (m.reason === 'updating') {
       if (!S.pending.auto) { S.pending.auto = { id: m.from, left: UPDATE_TRIES, quiet: false, upd: true, pw: S.pending.pw }; toast(t('err_updating_wait')); }
       if (retryAuto()) return;
@@ -1090,7 +1119,20 @@ function renderRec() {
   renderRecViewer();
 }
 // the viewer's side: the host said it records this session. Persistent; only the host's "off" (or the end of the session) removes it.
+// the host's owner trusts this PC and hands it a key (from the device we are in a session with): kept encrypted with the device's
+// saved entry; the next connect answers the challenge with it, so no password is asked until that owner takes the trust away
+async function onTrustOffer(m, s) {
+  if (!ZLTrust.validToken(m.token) || s.trustGot) return;   // one key per session: a host cannot keep rewriting the saved entry
+  if (!contactOf(s.id) && contacts().length >= 40) return;   // and cannot push the person's own devices out of the list
+  s.trustGot = true;
+  const tte = await invoke('secret_protect', { text: m.token }).catch(() => null);
+  if (!tte || !S.sessions.has(s.id)) { s.trustGot = false; return; }
+  const old = contactOf(s.id);   // read again: the entry may have been saved while the key was being encrypted
+  storeContacts([contactEntry(s.id, old?.name || s.name || '', old?.label, old?.note, old?.pwe, tte), ...contacts().filter((c) => c.id !== s.id)]);
+  toast(t('trust_got'));
+}
 function onHostCtrl(m, s) {
+  if (m.op === 'trust') return void onTrustOffer(m, s);
   if (m.op === 'ctl_state') return onCtlState(m, s);
   if (m.op === 'ctl_denied') { s.mvWaiting = false; renderTakeButton(); return toast(t(m.reason === 'view_only' ? 'mv_denied_view_only' : 'mv_denied_off'), true); }
   if (m.op !== 'rec') return;
@@ -2714,8 +2756,8 @@ async function migrateContacts() {
 const contactOf = (id) => contacts().find((c) => c.id === id);
 // what to call a device: the name the user gave it, otherwise the name the device reports
 const deviceName = (id, reported) => contactOf(id)?.label || reported || '';
-function contactEntry(id, name, label, note, pwe) {
-  return { id, name: name || '', ...(label ? { label } : {}), ...(note ? { note } : {}), ...(pwe ? { pwe } : {}) };
+function contactEntry(id, name, label, note, pwe, tte) {
+  return { id, name: name || '', ...(label ? { label } : {}), ...(note ? { note } : {}), ...(pwe ? { pwe } : {}), ...(tte ? { tte } : {}) };
 }
 function storeContacts(list) {
   store.set('contacts', list.slice(0, 50));
@@ -2723,7 +2765,7 @@ function storeContacts(list) {
 }
 function saveContact(id, name, pwe) {
   const old = contactOf(id);   // the user's own name and note survive every reconnect / password refresh
-  storeContacts([contactEntry(id, name, old?.label, old?.note, pwe), ...contacts().filter((c) => c.id !== id)]);
+  storeContacts([contactEntry(id, name, old?.label, old?.note, pwe, old?.tte), ...contacts().filter((c) => c.id !== id)]);
 }
 function removeContact(id) { storeContacts(contacts().filter((c) => c.id !== id)); }
 
@@ -2741,6 +2783,8 @@ function openContactEditor(id) {
   $('#ct-pw').placeholder = t(c?.pwe ? 'ct_pw_keep' : 'ct_pw_none');
   $('#ct-pw-del').checked = false;
   $('#ct-pw-del-wrap').hidden = !c?.pwe;
+  $('#ct-tt-del').checked = false;
+  $('#ct-tt-del-wrap').hidden = !c?.tte;
   $('#dlg-contact').showModal();
 }
 async function submitContactEditor() {
@@ -2758,7 +2802,9 @@ async function submitContactEditor() {
     pwe = await invoke('secret_protect', { text: pw }).catch(() => null);
     if (!pwe) return toast(t('ct_pw_fail'), true);
   }
-  const entry = contactEntry(id, reported, $('#ct-label').value.trim().slice(0, 60), $('#ct-note').value.trim().slice(0, 200), pwe);
+  // a trust key belongs to the device it came from, and goes when the person ticks «forget the trust»
+  const tte = same && !$('#ct-tt-del').checked ? old?.tte ?? null : null;
+  const entry = contactEntry(id, reported, $('#ct-label').value.trim().slice(0, 60), $('#ct-note').value.trim().slice(0, 200), pwe, tte);
   const list = contacts();
   const at = list.findIndex((c) => c.id === from);
   if (at < 0) list.unshift(entry); else list[at] = entry;   // editing keeps the row where it was
@@ -2800,7 +2846,7 @@ function renderContacts() {
     const li = document.createElement('li'); li.className = 'contact-row';
     const b = document.createElement('button');
     b.type = 'button'; b.title = t('contact_quick');
-    b.append(...deviceRow(c.id, c.name, { star: !!c.pwe, note: c.note }));
+    b.append(...deviceRow(c.id, c.name, { star: !!c.pwe || !!c.tte, note: c.note }));
     b.onclick = () => {
       $('#remote-id').value = fmtId(c.id);
       if (!c.pwe) return startConnect(String(c.id));

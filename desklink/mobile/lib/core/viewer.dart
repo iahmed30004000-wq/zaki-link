@@ -203,6 +203,8 @@ class ViewerController extends ChangeNotifier {
       );
       h.core.isViewerPeer = (id) => sess?.id == id || pending?.to == id;
       h.core.onEnded = (id) => audio?.endPeer(id); // a viewer of ours left: its call and its sound stop with it
+      // a trusted device came in with no question: the person is told which one
+      h.onTrustedNotice = (id) => _notice(Notice(t('host_trusted_in', {'id': fmtId(id)}), seconds: 8));
       // somebody knocked and could not get in (sharing off / nobody answered): a short message on whatever screen is open, with what was missing
       h.onMissedNotice = (k) => _notice(Notice(t(k.why == 'off' ? 'host_missed_off' : 'host_missed_no_answer', {'id': fmtId(k.viewer)}), error: true, seconds: 8));
     }

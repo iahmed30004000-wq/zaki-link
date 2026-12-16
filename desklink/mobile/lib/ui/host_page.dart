@@ -244,6 +244,26 @@ class _HostPageState extends State<HostPage> with WidgetsBindingObserver {
                         child: Text(t('host_sound_now', {'n': '${a.sharingCount}'}), key: const ValueKey('host-sound-now')),
                       ),
                   ],
+                  if (!h.core.trust.isEmpty) ...[
+                    const Divider(height: 28),
+                    Text(t('host_trusted'), style: const TextStyle(fontWeight: FontWeight.w700)),
+                    const SizedBox(height: 4),
+                    Text(t('host_trusted_hint'), style: const TextStyle(fontSize: 12, color: kMutedColor)),
+                    for (final r in h.core.trust.list)
+                      ListTile(
+                        key: ValueKey('host-trusted-${r.viewer}'),
+                        contentPadding: EdgeInsets.zero,
+                        title: Text(r.name.isNotEmpty ? r.name : fmtId(r.viewer)),
+                        subtitle: Text('${fmtId(r.viewer)} · ${t(r.control ? 'host_with_control' : 'host_view_only')}'),
+                        trailing: TextButton(
+                          key: ValueKey('host-untrust-${r.viewer}'),
+                          onPressed: () => h.core.revokeTrust(r.viewer),
+                          child: Text(t('host_untrust')),
+                        ),
+                      ),
+                    if (h.core.trust.list.length > 1)
+                      TextButton(key: const ValueKey('host-untrust-all'), onPressed: h.core.revokeAllTrust, child: Text(t('host_untrust_all'))),
+                  ],
                   const Divider(height: 28),
                   Text(t('host_sessions'), style: const TextStyle(fontWeight: FontWeight.w700)),
                   const SizedBox(height: 6),
@@ -339,7 +359,8 @@ class HostAskLayer extends StatelessWidget {
                         constraints: const BoxConstraints(maxWidth: 420),
                         padding: const EdgeInsets.all(20),
                         decoration: BoxDecoration(color: kBarColor, borderRadius: BorderRadius.circular(14)),
-                        child: Column(
+                        child: SingleChildScrollView(
+                          child: Column(
                           mainAxisSize: MainAxisSize.min,
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
@@ -355,9 +376,19 @@ class HostAskLayer extends StatelessWidget {
                               FilledButton(key: const ValueKey('host-ask-control'), onPressed: () => h.answer(HostGrant.control), child: Text(t('host_ask_control'))),
                               Padding(padding: const EdgeInsets.only(top: 4), child: Text(t('host_ask_warn'), style: const TextStyle(fontSize: 12, color: kMutedColor))),
                             ],
+                            CheckboxListTile(
+                              key: const ValueKey('host-ask-trust'),
+                              contentPadding: EdgeInsets.zero,
+                              controlAffinity: ListTileControlAffinity.leading,
+                              title: Text(t('host_ask_trust')),
+                              subtitle: Text(t('host_ask_trust_hint'), style: const TextStyle(fontSize: 12, color: kMutedColor)),
+                              value: h.askTrust,
+                              onChanged: (v) => h.setAskTrust(v ?? false),
+                            ),
                             const SizedBox(height: 8),
                             OutlinedButton(key: const ValueKey('host-ask-deny'), onPressed: () => h.answer(HostGrant.deny), child: Text(t('host_ask_deny'))),
                           ],
+                          ),
                         ),
                       ),
                     ),

@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:zaki_link_mobile/core/host/frame_flow.dart';
 import 'package:zaki_link_mobile/core/host/host_core.dart';
 import 'package:zaki_link_mobile/core/host/host_input.dart';
+import 'package:zaki_link_mobile/core/host/host_trust.dart';
 import 'package:zaki_link_mobile/core/protocol.dart';
 
 class FakePlatform implements HostPlatform {
@@ -100,6 +101,145 @@ void main() {
     r.core.onFrame(Uint8List.fromList([1, 2, 3]));
     expect(s.sent, 1);
     expect(r.core.noPictures(s), isFalse);
+  });
+
+  group('trust this device', () {
+    Future<String> trustOnce(Rig r, int v, {HostGrant g = HostGrant.control}) async {
+      r.gate = Completer<HostGrant>(); // the question stays open while the person ticks the box
+      await r.join(v);
+      r.core.trustNext(v); // the person ticked «trust this device» in the question
+      r.gate!.complete(g);
+      await r.settle();
+      r.gate = null;
+      r.core.onText({'t': 'hello', 'from': v, 'name': 'لابتوب', 'caps': <String, Object?>{}});
+      final m = r.sent.lastWhere((x) => x['t'] == 'ctrl' && x['op'] == 'trust');
+      expect(m['to'], v);
+      return m['token'] as String;
+    }
+
+    Future<void> leave(Rig r, int v) async {
+      r.core.onText({'t': 'bye', 'from': v});
+      await r.settle();
+      expect(r.core.hasSession, isFalse);
+    }
+
+    test('ticked: the key goes out once after hello, is kept, and carries the control that was allowed', () async {
+      final r = Rig();
+      var saved = 0;
+      r.core.onTrustChanged = () => saved++;
+      final token = await trustOnce(r, 7);
+      expect(RegExp(r'^[0-9a-f]{64}$').hasMatch(token), isTrue);
+      expect(r.core.trust.byViewer(7)!.control, isTrue);
+      expect(saved, 1);
+      r.core.onText({'t': 'hello', 'from': 7, 'caps': <String, Object?>{}});
+      expect(r.sent.where((m) => m['t'] == 'ctrl' && m['op'] == 'trust'), hasLength(1), reason: 'handed out once');
+    });
+
+    test('not ticked: no key at all', () async {
+      final r = Rig();
+      await r.join(7);
+      r.core.onText({'t': 'hello', 'from': 7, 'caps': <String, Object?>{}});
+      expect(r.sent.where((m) => m['op'] == 'trust'), isEmpty);
+      expect(r.core.trust.isEmpty, isTrue);
+    });
+
+    test('a trusted device comes back with its key: in with NO question and no password, with the same control', () async {
+      final r = Rig();
+      final token = await trustOnce(r, 7);
+      await leave(r, 7);
+      r.asked.clear();
+      r.core.onIncoming(7);
+      final nonce = r.last('challenge')['nonce'] as String;
+      r.core.onText({'t': 'auth', 'from': 7, 'mac': hmacHex('TT:$token', nonce)});
+      await r.settle();
+      expect(r.asked, isEmpty, reason: 'nobody was asked');
+      expect(r.core.hasSession, isTrue);
+      expect((r.last('accept')['perms'] as Map)['control'], isTrue);
+      expect((r.last('accept')['perms'] as Map)['secure'], false, reason: 'trust never opens the secure screen');
+    });
+
+    test('control that is not available now is not granted: view only', () async {
+      final r = Rig();
+      final token = await trustOnce(r, 7);
+      await leave(r, 7);
+      r.platform.control = false;
+      r.core.onIncoming(7);
+      final nonce = r.last('challenge')['nonce'] as String;
+      r.core.onText({'t': 'auth', 'from': 7, 'mac': hmacHex('TT:$token', nonce)});
+      await r.settle();
+      expect((r.last('accept')['perms'] as Map)['control'], false);
+    });
+
+    test('another device cannot use the key of a trusted one; a wrong key falls back to the password and is refused', () async {
+      final r = Rig();
+      final token = await trustOnce(r, 7);
+      await leave(r, 7);
+      r.core.onIncoming(8);
+      var nonce = r.last('challenge')['nonce'] as String;
+      r.core.onText({'t': 'auth', 'from': 8, 'mac': hmacHex('TT:$token', nonce)});
+      await r.settle();
+      expect(r.last('reject')['reason'], 'bad_password');
+      expect(r.core.hasSession, isFalse);
+      r.core.onIncoming(7);
+      nonce = r.last('challenge')['nonce'] as String;
+      r.core.onText({'t': 'auth', 'from': 7, 'mac': hmacHex('TT:${'0' * 64}', nonce)});
+      await r.settle();
+      expect(r.last('reject')['reason'], 'bad_password');
+      expect(r.last('reject')['to'], 7, reason: 'the refusal is device 7\'s own, not the old one of device 8');
+      expect(r.core.hasSession, isFalse);
+    });
+
+    test('the person takes the trust away: the key stops working at once (one device, then all)', () async {
+      final r = Rig();
+      final token = await trustOnce(r, 7);
+      await leave(r, 7);
+      r.core.revokeTrust(7);
+      expect(r.core.trust.isEmpty, isTrue);
+      r.core.onIncoming(7);
+      final nonce = r.last('challenge')['nonce'] as String;
+      r.core.onText({'t': 'auth', 'from': 7, 'mac': hmacHex('TT:$token', nonce)});
+      await r.settle();
+      expect(r.last('reject')['reason'], 'bad_password');
+      final r2 = Rig();
+      await trustOnce(r2, 7);
+      await leave(r2, 7);
+      await trustOnce(r2, 9);
+      r2.core.revokeAllTrust();
+      expect(r2.core.trust.isEmpty, isTrue);
+    });
+
+    test('the trusted device is inside when the person takes the trust away: it is put out at once, and a trusted entry is announced', () async {
+      final r = Rig();
+      final token = await trustOnce(r, 7);
+      await leave(r, 7);
+      final came = <int>[];
+      r.core.onTrustedIn = came.add;
+      r.core.onIncoming(7);
+      final nonce = r.last('challenge')['nonce'] as String;
+      r.core.onText({'t': 'auth', 'from': 7, 'mac': hmacHex('TT:$token', nonce)});
+      await r.settle();
+      expect(r.core.hasSession, isTrue);
+      expect(came, [7], reason: 'the person is told a trusted device came in');
+      r.core.revokeTrust(7);
+      expect(r.core.hasSession, isFalse, reason: 'revoked means out');
+      expect(r.sent.last['t'], 'bye');
+    });
+
+    test('sharing off: even a trusted device is refused; the book survives a save and a load, and a damaged one is dropped', () async {
+      final r = Rig();
+      final token = await trustOnce(r, 7);
+      await leave(r, 7);
+      final saved = r.core.trust.encode();
+      r.core.enabled = false;
+      r.core.onIncoming(7);
+      expect(r.last('reject')['reason'], 'host_off');
+      final book = HostTrustBook()..load(saved);
+      expect(book.byViewer(7)!.token, token);
+      expect(book.byViewer(7)!.name, 'لابتوب');
+      final bad = HostTrustBook()..load('[{"v":7,"t":"nothex"},{"v":"x"},5]');
+      expect(bad.isEmpty, isTrue);
+      expect((HostTrustBook()..load('not json')).isEmpty, isTrue);
+    });
   });
 
   test('nothing is accepted before the person says yes (even with the right password)', () async {
