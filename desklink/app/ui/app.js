@@ -338,7 +338,7 @@ function onText(m) {
   switch (m.t) {
     case 'registered': onRegistered(m); break;
     case 'peer': onPeerState(m); break;
-    case 'pong': S.lastPong = Date.now(); if (S.pingAt) S.serverRtt = Math.round(performance.now() - S.pingAt); S.pingAt = 0; break;
+    case 'pong': S.pongs = (S.pongs || 0) + 1; S.lastPong = Date.now(); if (S.pingAt) S.serverRtt = Math.round(performance.now() - S.pingAt); S.pingAt = 0; break;
     case 'error': onServerError(m); break;
     case 'offline': if (!retryAuto()) failPending(t('err_offline')); break;
     case 'found': onFound(m); break;
@@ -371,6 +371,12 @@ function onText(m) {
 }
 
 function onServerError(m) {
+  // the relay answered a user-name lookup with an error (too many lookups): say that, never «old relay»
+  if ((m.code === 'rate_limited' || m.code === 'not_registered') && S.lookups.size) {
+    for (const w of S.lookups.values()) clearTimeout(w.timer);
+    S.lookups.clear(); setConnecting(false);
+    return toast(t(m.code === 'rate_limited' ? 'err_rate' : 'err_not_connected'), true);
+  }
   if (S.wsState !== 'on' && (m.code === 'id_taken' || m.code === 'bad_register')) {   // the relay refused `register`
     const act = ZLLink.registerError(m.code, S.regenCount);
     logEvent('register-refused', `${m.code} -> ${act}`);
@@ -424,7 +430,14 @@ function startConnect(rawId, opts = {}) {
     if (alias === S.alias) return toast(t('err_self'), true);
     if (!S.online) return toast(t('err_not_connected'), true);
     if (S.lookups.has(alias)) return;
-    const timer = setTimeout(() => { S.lookups.delete(alias); setConnecting(false); toast(t('err_timeout_lookup'), true); }, 8000);
+    // no answer: ask the relay something every version answers (`ping`). A relay that answers that but not the user name is an OLD one
+    // (before user names): say so, instead of blaming the internet.
+    const timer = setTimeout(() => {
+      S.lookups.delete(alias);
+      const before = S.pongs || 0, ws = S.ws;   // only pongs that come after this probe, on this same socket, count
+      send({ t: 'ping' });
+      setTimeout(() => { if (S.pending || S.lookups.size) return; setConnecting(false); toast(t((S.pongs || 0) > before && S.ws === ws ? 'err_relay_old' : 'err_timeout_lookup'), true); }, 3000);
+    }, 8000);
     S.lookups.set(alias, { opts, timer });
     setConnecting(true);
     return send({ t: 'lookup', alias });

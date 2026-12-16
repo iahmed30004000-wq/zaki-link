@@ -247,6 +247,7 @@ class ViewerController extends ChangeNotifier {
   bool linkDown = false;
   bool inBackground = false;
   String connectingLabel = '';
+  int _pongs = 0; // answers to our pings (told apart from an old relay that never answers a user-name lookup)
   final Map<String, _Lookup> _lookups = {}; // user name -> the connect waiting for the relay's answer
   String error = '';
   ui.Image? frame;
@@ -574,6 +575,7 @@ class ViewerController extends ChangeNotifier {
       case 'registered':
         _onRegistered(m);
       case 'pong':
+        _pongs++;
         _link?.pong();
       case 'peer':
         _onPeer(m);
@@ -759,7 +761,17 @@ class ViewerController extends ChangeNotifier {
         _send({'t': 'register', 'id': me.id, 'key': me.key});
       });
     } else if (code == 'rate_limited') {
-      _failPending(t('err_rate'));
+      if (_lookups.isNotEmpty) {
+        // a user-name lookup was refused (too many): say that, never «old relay»
+        for (final w in _lookups.values) {
+          w.timer.cancel();
+        }
+        _lookups.clear();
+        connectingLabel = '';
+        _setError(t('err_rate'));
+      } else {
+        _failPending(t('err_rate'));
+      }
     } else if (code == 'no_session') {
       final to = m['to'] is num ? (m['to'] as num).toInt() : -1;
       if (sess != null && to == sess!.id) {
@@ -792,8 +804,14 @@ class ViewerController extends ChangeNotifier {
       if (pending != null || sess != null || _lookups.containsKey(alias)) return;
       _lookups[alias] = _Lookup(pwRaw, Timer(const Duration(seconds: 8), () {
         if (_lookups.remove(alias) == null) return;
-        connectingLabel = '';
-        _setError(t('err_timeout_lookup'));
+        // no answer: ask the relay something every version answers. An answer to that but not to the name = an OLD relay.
+        final before = _pongs;
+        _send({'t': 'ping'});
+        Timer(const Duration(seconds: 3), () {
+          if (pending != null || _lookups.isNotEmpty) return; // the person has started something else meanwhile
+          connectingLabel = '';
+          _setError(t(_pongs > before ? 'err_relay_old' : 'err_timeout_lookup'));
+        });
       }));
       connectingLabel = t('connecting');
       notifyListeners();

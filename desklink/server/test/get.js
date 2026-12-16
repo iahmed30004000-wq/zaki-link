@@ -46,6 +46,10 @@ const js = fs.readFileSync(new URL('../get/get.js', import.meta.url), 'utf8');
 assert.ok(!/https?:\/\//.test(js), 'no external URL in get.js');
 assert.match(js, /\/update\/files\/android\.json/);
 assert.match(js, /\\\.apk/);
+r = await get('/health'); const hh = await r.json();
+assert.ok(Array.isArray(hh.features) && hh.features.includes('lookup') && hh.features.includes('get'), '/health says what this relay understands');
+assert.ok(hh.commit === null || /^[0-9a-f]{1,12}$/.test(hh.commit), 'commit is hex or null');
+console.log('ok  health features');
 console.log('ok  assets');
 
 for (const p of ['/get/../server.js', '/get/%2e%2e%2fserver.js', '/get/..%2fserver.js', '/get/nope', '/get/get.js/', '/get//get.js', '/get/%00', '/get/.env', '/get/GET.JS', '/get/sub/get.js']) {
