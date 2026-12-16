@@ -225,7 +225,9 @@ class ViewerController extends ChangeNotifier {
       );
       h.core.isViewerPeer = (id) => sess?.id == id || pending?.to == id;
       h.core.filesAllowed = () => settings.fileTransfer;
-      h.core.onFile = (from, m) => hostFiles.onMessage(m);
+      h.core.onFile = (from, m) {
+        if (from == _hostPeer) hostFiles.onMessage(m); // one viewer at a time on a phone: the transfers belong to it
+      };
       h.core.onPeerDown = (id) => hostFiles.cancelAll(notify: false); // pieces lost with the line would corrupt a file
       h.onChatNotice = (who, text) => _notice(Notice(t('host_chat_new', {'who': who, 'text': text.length > 80 ? '${text.substring(0, 80)}…' : text}), seconds: 5));
       h.core.onEnded = (id) {
@@ -280,6 +282,7 @@ class ViewerController extends ChangeNotifier {
     final p = _hostPeer;
     if (!settings.fileTransfer) return 'file_off';
     if (p == null) return 'file_no_session';
+    if (!online) return 'file_link_down'; // the phone's own line to the relay
     final s = host!.core.sessions.first;
     if (!s.files) return 'host_files_reopen'; // the switch was off when this viewer came in
     if (linkDown || s.peerDown) return 'file_link_down';

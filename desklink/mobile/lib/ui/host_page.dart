@@ -33,13 +33,13 @@ class _HostPageState extends State<HostPage> with WidgetsBindingObserver {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     h.refreshState();
-    h.setChatOpen(true); // the page is on screen: what arrives is read at once
+    h.setChatOpen(true, notify: false); // the page is on screen: what arrives is read at once (no notify while the tree is building)
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    h.setChatOpen(false);
+    h.setChatOpen(false, notify: false);
     _chatText.dispose();
     super.dispose();
   }
@@ -336,7 +336,9 @@ extension _HostTools on _HostPageState {
               key: const ValueKey('host-chat-input'),
               controller: _chatText,
               maxLength: 2000,
-              maxLines: null,
+              minLines: 1,
+              maxLines: 4,
+              textInputAction: TextInputAction.send,
               decoration: InputDecoration(hintText: t('host_chat_hint'), counterText: ''),
               onSubmitted: (_) => _sendChat(),
             ),

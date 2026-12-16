@@ -198,11 +198,12 @@ class HostController extends ChangeNotifier {
     _changed();
   }
 
-  void setChatOpen(bool v) {
+  /// [notify] false: called while a screen is being built or torn down (the screen reads the new state itself)
+  void setChatOpen(bool v, {bool notify = true}) {
     if (chatOpen == v) return;
     chatOpen = v;
     if (v) chatUnread = 0;
-    _changed();
+    if (notify) _changed();
   }
 
   void _saveTrust() => unawaited(identities.saveHostTrust(core.trust.encode()).catchError((Object _) {}));

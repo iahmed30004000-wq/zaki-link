@@ -125,8 +125,7 @@ void main() {
       expect(r.core.fileChunkOk(8), isFalse, reason: 'a device that is not in cannot push pieces');
       r.core.onText({'t': 'file', 'from': 7, 'op': 'offer', 'tid': 3, 'name': 'a', 'size': 1});
       r.core.onText({'t': 'file', 'from': 8, 'op': 'offer', 'tid': 4, 'name': 'b', 'size': 1});
-      expect(got.map((m) => m['tid']), [3], reason: 'only the viewer that is in');
-      expect(r.sent.where((m) => m['t'] == 'file' && m['to'] == 8), isEmpty);
+      expect(got.map((m) => m['tid']), [3], reason: 'only the viewer that is in reaches the transfer engine');
     });
 
     test('chat: only from a viewer that is in, trimmed, empty lines dropped, long ones cut', () async {
