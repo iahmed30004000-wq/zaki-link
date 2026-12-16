@@ -57,8 +57,8 @@ class HostController extends ChangeNotifier {
       ..onChanged = _onCoreChanged
       ..onMissed = _onMissed
       ..onTrustChanged = _saveTrust
-      ..onTrustedIn = (v) => onTrustedNotice?.call(v)
-      ..onChat = _onChatIn;
+      ..onChat = _onChatIn
+      ..onTrustedIn = (v) => onTrustedNotice?.call(v);
     device.onFrame = core.onFrame;
     device.onStopped = _onCaptureStopped;
   }
