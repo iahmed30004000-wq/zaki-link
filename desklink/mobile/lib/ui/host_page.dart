@@ -253,7 +253,15 @@ class _HostPageState extends State<HostPage> with WidgetsBindingObserver {
                       key: ValueKey('host-session-${s.id}'),
                       contentPadding: EdgeInsets.zero,
                       title: Text(s.name.isNotEmpty ? s.name : fmtId(s.id)),
-                      subtitle: Text(t(s.grant == HostGrant.control ? 'host_with_control' : 'host_view_only')),
+                      subtitle: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(t(s.grant == HostGrant.control ? 'host_with_control' : 'host_view_only')),
+                          Text(t('host_frames', {'n': '${s.sent}'}), key: ValueKey('host-frames-${s.id}'), style: const TextStyle(fontSize: 12, color: kMutedColor)),
+                          if (h.core.noPictures(s))
+                            Text(t('host_no_frames'), key: ValueKey('host-noframes-${s.id}'), style: const TextStyle(fontSize: 12, color: Color(0xFFE5675A))),
+                        ],
+                      ),
                       trailing: TextButton(
                         key: ValueKey('host-end-${s.id}'),
                         onPressed: () => h.endSession(s.id),
