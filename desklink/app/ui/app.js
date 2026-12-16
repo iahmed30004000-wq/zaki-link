@@ -557,7 +557,7 @@ function onAccepted(m) {
   const s = addSession(m.from, 'viewer', { perms: { control: !!m.perms?.control, files: !!m.perms?.files, secure: !!(m.perms?.control && m.perms?.secure) }, screens, name });
   setCaps(s, m.caps);
   rememberRecent(m.from, name);
-  if (m.note === 'no_control') toast(t('host_no_control'), true);
+  if (m.note === 'no_control' && !pend.quiet) toast(t('host_no_control'), true);
   const saved = contacts().find((c) => c.id === m.from);
   if (pend.save) {
     const nm = saved?.name || name;

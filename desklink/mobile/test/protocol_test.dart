@@ -54,6 +54,8 @@ void main() {
   test('reject reasons map to Arabic message keys; unknown reasons get the generic one', () {
     expect(rejectKey('bad_password'), 'err_bad_password');
     expect(rejectKey('updating'), 'err_updating');
+    expect(rejectKey('host_off'), 'err_host_off');
+    expect(rejectKey('no_answer'), 'err_no_answer');
     expect(rejectKey('locked'), 'err_locked');
     expect(rejectKey('whatever'), 'err_rejected');
     expect(rejectKey(null), 'err_rejected');

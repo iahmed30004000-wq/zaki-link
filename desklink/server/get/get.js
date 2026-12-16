@@ -8,7 +8,7 @@ fetch('/update/files/android.json', { cache: 'no-store' })
   .then((j) => {
     if (!ok(j.file)) throw new Error('file');
     link.href = '/update/files/' + encodeURIComponent(j.file);
-    link.textContent = 'تحميل التطبيق (نسخة ' + String(j.version).slice(0, 20) + ')';
+    link.textContent = typeof j.version === 'string' ? 'تحميل التطبيق (نسخة ' + j.version.slice(0, 20) + ')' : 'تحميل التطبيق';
     link.hidden = false;
     state.hidden = true;
     const mb = Number.isFinite(j.size) ? (j.size / 1048576).toFixed(1) + ' ميغا' : '';

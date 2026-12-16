@@ -146,6 +146,15 @@ void main() {
     expect(host.missed.single.why, 'off');
   }, skip: skip);
 
+  test('the same device knocking again while off: one entry, one notice (no flood on the screen)', () async {
+    var notices = 0;
+    host.onMissedNotice = (_) => notices++;
+    expect((await other.knock(phone.me.id, host.password))['reason'], 'host_off');
+    expect((await other.knock(phone.me.id, host.password))['reason'], 'host_off');
+    expect(host.missed, hasLength(1));
+    expect(notices, 1);
+  }, skip: skip);
+
   test('on, wrong password: refused with no question; right password + «no»: refused', () async {
     await host.turnOn();
     expect((await other.knock(phone.me.id, 'WRONGPW2'))['reason'], 'bad_password');

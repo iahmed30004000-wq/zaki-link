@@ -12,7 +12,7 @@ import 'support/fake_host_device.dart';
 
 void main() {
   testWidgets('the guide: four steps in order, Android\'s words, and honest about who presses what', (tester) async {
-    tester.view.physicalSize = const Size(1080, 4800);
+    tester.view.physicalSize = const Size(1080, 14000);
     tester.view.devicePixelRatio = 2.75;
     addTearDown(tester.view.reset);
     final dev = FakeHostDevice();
