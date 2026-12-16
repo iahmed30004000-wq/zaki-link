@@ -115,3 +115,29 @@ function mk() {
 }
 
 console.log('voice state machine: all checks passed');
+
+// 9. the call keeps the page alive behind other windows: a Web Lock is held exactly while a call is on, and a suspended sound is resumed
+{
+  const held = []; let released = 0;
+  const realNav = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { locks: { request: (name, f) => { held.push(name); return f().then(() => { released++; }); } } } });
+  let resumed = 0, ctxObj;
+  globalThis.AudioContext = class { constructor() { this.state = 'suspended'; ctxObj = this; } createGain() { return { connect() {} }; } get destination() { return {}; } resume() { resumed++; this.state = 'running'; return Promise.resolve(); } close() {} };
+  try {
+    let on = true;
+    const eng = new V.Engine({ sessions: () => (on ? [{ id: 1, voice: { active: true } }] : []), sendBin: () => true, onMicError() {} });
+    eng._openMic = async () => {};          // no real microphone here
+    await eng.sync();
+    assert.deepEqual(held, ['zl-voice-call'], 'a lock is held while the call is on');
+    await eng.sync();
+    assert.equal(held.length, 1, 'only one lock, however often it syncs');
+    ctxObj.state = 'suspended'; ctxObj.onstatechange();
+    assert.ok(resumed >= 2, 'a suspended sound is taken back while the call is on');
+    on = false;
+    await eng.sync();
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(released, 1, 'the lock is released when the call ends');
+    eng.dispose();
+    console.log('ok  the call holds a lock while on, resumes a suspended sound, releases at the end');
+  } finally { if (realNav) Object.defineProperty(globalThis, 'navigator', realNav); delete globalThis.AudioContext; }
+}

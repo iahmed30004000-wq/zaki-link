@@ -14,6 +14,7 @@
          accessibility service below, which the person turns on in Android's settings: it is not a permission of this list. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE"/>
 
     <application
         android:label="Zaki Link"
@@ -50,6 +51,12 @@
             android:name=".HostService"
             android:exported="false"
             android:foregroundServiceType="mediaProjection"/>
+        <!-- The voice call: while the microphone is open the app keeps running behind other apps, with a visible notification (like a
+             call in any messenger). Started only while the app is in front and only after the person said yes to the call. -->
+        <service
+            android:name=".VoiceService"
+            android:exported="false"
+            android:foregroundServiceType="microphone"/>
         <!-- Touches and typing for a viewer the phone's owner allowed WITH control. Off until the person turns it on in Android's
              accessibility settings; it reads only the field being typed into (res/xml/accessibility_service.xml). -->
         <service

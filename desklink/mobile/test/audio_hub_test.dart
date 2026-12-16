@@ -244,7 +244,7 @@ void main() {
     expect(hub.stateOf(5), VoiceState.on);
   });
 
-  test('the app leaves the screen: a live call ends (the microphone closes), a ring is declined; the phone\'s sound goes on', () async {
+  test('the app leaves the screen: a live call GOES ON (the microphone stays open), a ring is declined; the phone\'s sound goes on', () async {
     await make();
     await hub.setShare(true);
     await hub.onSoundAsk({'t': 'ctrl', 'from': 5, 'op': 'audio', 'on': true});
@@ -254,10 +254,14 @@ void main() {
     expect(dev.mic, isTrue);
     hub.onBackground();
     await Future<void>.delayed(Duration.zero);
+    expect(hub.livePeer, 5, reason: 'the call is not ended by going behind other apps');
+    expect(dev.mic, isTrue, reason: 'the microphone stays open as long as the call lasts');
+    expect(sent.last, isNot({'t': 'voice', 'to': 5, 'op': 'end'}));
+    expect(dev.capture, isTrue, reason: 'the phone\'s own sound goes on too');
+    await hub.toggleCall(5); // the person ends it
+    await Future<void>.delayed(Duration.zero);
     expect(hub.livePeer, isNull);
-    expect(dev.mic, isFalse);
-    expect(sent.last, {'t': 'voice', 'to': 5, 'op': 'end'});
-    expect(dev.capture, isTrue, reason: 'the phone\'s own sound is not the microphone');
+    expect(dev.mic, isFalse, reason: 'it closes only when the call is ended');
     hub.onVoice({'t': 'voice', 'from': 5, 'op': 'req'});
     hub.onBackground();
     expect(sent.last, {'t': 'voice', 'to': 5, 'op': 'no'});

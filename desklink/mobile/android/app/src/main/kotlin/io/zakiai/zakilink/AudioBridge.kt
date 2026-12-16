@@ -25,7 +25,7 @@ import java.util.concurrent.atomic.AtomicInteger
  * Sound for lib/core/audio/: the voice call (microphone <-> Opus <-> speaker) and the device sound (what this phone plays, for the person
  * looking at it; or what the other device plays, for us). Nothing here opens by itself: the app calls it only after the person said yes
  * (a call is answered, sound is switched on), and the microphone permission is asked from Android only at that moment.
- * Only while the app is on screen: no microphone service runs in the background.
+ * The microphone runs behind other apps only inside [VoiceService] (a foreground service with a visible notification) and only while a call lasts.
  */
 class AudioBridge(private val activity: Activity) : EventChannel.StreamHandler {
     @Volatile private var sink: EventChannel.EventSink? = null
@@ -169,6 +169,7 @@ class AudioBridge(private val activity: Activity) : EventChannel.StreamHandler {
             micEnc = enc
             mic = r
             micOn = true
+            VoiceService.start(activity) // the call keeps the microphone alive behind other apps, with its notification
             r.startRecording()
             Thread({
                 Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
@@ -218,6 +219,7 @@ class AudioBridge(private val activity: Activity) : EventChannel.StreamHandler {
         ns = null
         micEnc?.close()
         micEnc = null
+        VoiceService.stop(activity)
     }
 
     // ------------------------------------------------------------ playing what arrives
