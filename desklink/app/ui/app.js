@@ -3678,10 +3678,13 @@ function renderUpdate() {
 }
 // A new version: a window asks «download and install?» by itself (no button to look for). «Not now» = the next time the app is opened
 // (it is kept only in memory). Never in the middle of a session, a handshake or another open window.
+// installing without asking: the person's own switch, or a PC that is kept for others to connect to (nobody sits there to press a button)
+const updateAuto = () => upd.auto || S.unattended;
 function maybeAskUpdate() {
   const v = upd.found?.version;
-  if (!v || upd.busy || upd.askedFor === v || upd.failed === v || upd.auto) return;
   const d = $('#dlg-update');
+  if (d.open && inUse()) return void d.close('busy');   // a session or a handshake started meanwhile (a viewer may knock at an unattended PC): the question goes away, and comes back later
+  if (!v || upd.busy || upd.askedFor === v || upd.failed === v || updateAuto()) return;
   if (d.open || !updateIdle()) return;
   $('#update-dlg-body').textContent = t('update_dlg_body', { v });
   d.showModal();
@@ -3689,6 +3692,7 @@ function maybeAskUpdate() {
 $('#dlg-update').addEventListener('close', () => {
   const d = $('#dlg-update'), rv = d.returnValue; d.returnValue = '';
   if (rv === 'install') return void installUpdate();
+  if (rv === 'busy') return;   // closed by the app (a session started), not answered: it asks again when it is quiet
   if (upd.found) upd.askedFor = upd.found.version;   // «not now» (or Esc): not again until the app is opened next time
 });
 const setUpdateStatus = (text) => { for (const el of document.querySelectorAll('.upd-status')) el.textContent = text; };
@@ -3713,7 +3717,7 @@ const inUse = () => S.sessions.size > 0 || !!S.pending || S.hostPending.size > 0
 const updateIdle = () => !inUse() && !document.querySelector('dialog[open]')
   && !(document.activeElement?.matches('input, textarea') && document.activeElement.value);
 function scheduleAutoUpdate() {
-  if (!upd.auto || !upd.found || upd.busy || upd.failed === upd.found.version || !updateIdle()) return;
+  if (!updateAuto() || !upd.found || upd.busy || upd.failed === upd.found.version || !updateIdle()) return;
   if (Date.now() - S.lastBusyAt < UPDATE_QUIET_MS) return;
   toast(t('update_auto_soon'));
   logEvent('update', 'automatic install ' + upd.found.version);

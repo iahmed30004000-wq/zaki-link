@@ -19,10 +19,10 @@ class UpdatePromptLayer extends StatelessWidget {
     final u = controller.updates;
     if (u == null) return child;
     return ListenableBuilder(
-      listenable: Listenable.merge([controller, u]),
+      listenable: Listenable.merge([controller, u, ?controller.host, ?controller.audio]),
       builder: (context, _) {
         final i = u.info;
-        final busyWithPeople = controller.sess != null || (controller.host?.core.hasSession ?? false) || controller.host?.ask != null;
+        final busyWithPeople = controller.sess != null || (controller.host?.core.hasSession ?? false) || controller.host?.ask != null || controller.audio?.ringing != null;
         final offered = i != null &&
             !u.postponed &&
             !busyWithPeople &&
@@ -34,7 +34,12 @@ class UpdatePromptLayer extends StatelessWidget {
             child,
             if (offered)
               Positioned.fill(
-                child: Material(
+                child: PopScope(
+                  canPop: false, // Android's back button means «not now», it does not reach the screen behind
+                  onPopInvokedWithResult: (didPop, _) {
+                    if (!didPop && !working) u.postpone();
+                  },
+                  child: Material(
                   key: const ValueKey('upd-prompt'),
                   color: const Color(0xCC000000),
                   child: Center(
@@ -58,7 +63,9 @@ class UpdatePromptLayer extends StatelessWidget {
                                 Padding(
                                   padding: const EdgeInsets.only(top: 8),
                                   child: Text(
-                                    u.state == UpdateState.ready ? (u.lastInstall == 'needs_permission' ? t('upd_allow') : t('upd_ready')) : updateStatusText(u),
+                                    u.state == UpdateState.ready
+                                        ? (u.lastInstall == 'needs_permission' ? t('upd_allow') : (u.lastInstall == 'failed' ? t('upd_install_failed') : t('upd_ready')))
+                                        : updateStatusText(u),
                                     key: const ValueKey('upd-prompt-status'),
                                     style: const TextStyle(fontSize: 13),
                                   ),
@@ -72,6 +79,7 @@ class UpdatePromptLayer extends StatelessWidget {
                         ),
                       ),
                     ),
+                  ),
                   ),
                 ),
               ),
