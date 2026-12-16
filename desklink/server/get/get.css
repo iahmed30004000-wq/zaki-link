@@ -28,3 +28,5 @@ h3 { margin: 16px 0 4px; font-size: 1.05rem; }
 .shot .bt.hit { fill: var(--on-brand); font-weight: 700; }
 .shot .ring { fill: none; stroke: var(--hi); stroke-width: 3; stroke-dasharray: 5 4; }
 .honest { border-color: var(--hi); }
+.warn { border-color: var(--hi); }
+#dl-meta { word-break: break-all; direction: ltr; text-align: right; }

@@ -12,7 +12,7 @@ fetch('/update/files/android.json', { cache: 'no-store' })
     link.hidden = false;
     state.hidden = true;
     const mb = Number.isFinite(j.size) ? (j.size / 1048576).toFixed(1) + ' ميغا' : '';
-    meta.textContent = [mb, 'بصمة الملف ' + String(j.sha256 || '').slice(0, 12)].filter(Boolean).join(' · ');
+    meta.textContent = [mb, 'بصمة الملف (SHA-256) للمقارنة: ' + String(j.sha256 || '').slice(0, 64)].filter(Boolean).join(' · ');
     meta.hidden = false;
   })
   .catch(() => { state.textContent = 'ما قدرنا نجيب آخر نسخة هلق. جرّب بعد شوي.'; });

@@ -137,7 +137,6 @@ class HostBridge(private val activity: Activity) : EventChannel.StreamHandler {
         return true
     }
 
-    /** the app screen is closed: the sharing ends with it (a phone must not stay open with nobody looking at the app) */
     /**
      * Android 13+ keeps «restricted settings» from an app that did not come from a store (an APK from the browser or a file manager):
      * switching its accessibility service on says «App was denied access» until the person allows it, in the app's own info page. True when
@@ -168,6 +167,7 @@ class HostBridge(private val activity: Activity) : EventChannel.StreamHandler {
         }
     }
 
+    /** the app screen is closed: the sharing ends with it (a phone must not stay open with nobody looking at the app) */
     fun shutdown() {
         HostCapture.onFrame = null
         HostCapture.onStopped = null

@@ -586,7 +586,7 @@ function onRejected(m) {
       if (c) saveContact(c.id, c.name, null);
       return failPending(t('err_saved_pw'));
     }
-    failPending(t(reasons[m.reason] ?? 'err_rejected'));
+    failPending(t(Object.hasOwn(reasons, m.reason) ? reasons[m.reason] : 'err_rejected'));
   }
 }
 

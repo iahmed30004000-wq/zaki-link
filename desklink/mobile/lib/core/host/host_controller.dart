@@ -68,9 +68,9 @@ class HostController extends ChangeNotifier {
 
   void _onMissed(int viewer, String why) {
     final k = MissedKnock(viewer, _now(), why);
-    // one entry per viewer; a repeat within 10 s updates the entry silently (no new notice, no flood)
+    // one entry per viewer; a repeat within a minute updates the entry silently (no new notice, no flood)
     final i = missed.indexWhere((m) => m.viewer == viewer);
-    final repeat = i >= 0 && missed[i].why == why && k.at.difference(missed[i].at).inSeconds < 10;
+    final repeat = i >= 0 && missed[i].why == why && k.at.difference(missed[i].at).inSeconds < 60;
     if (i >= 0) missed.removeAt(i);
     missed.insert(0, k);
     if (repeat) {
