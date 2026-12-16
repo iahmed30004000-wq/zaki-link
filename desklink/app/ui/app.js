@@ -424,7 +424,7 @@ function startConnect(rawId, opts = {}) {
     if (alias === S.alias) return toast(t('err_self'), true);
     if (!S.online) return toast(t('err_not_connected'), true);
     if (S.lookups.has(alias)) return;
-    const timer = setTimeout(() => { S.lookups.delete(alias); setConnecting(false); toast(t('err_timeout'), true); }, 8000);
+    const timer = setTimeout(() => { S.lookups.delete(alias); setConnecting(false); toast(t('err_timeout_lookup'), true); }, 8000);
     S.lookups.set(alias, { opts, timer });
     setConnecting(true);
     return send({ t: 'lookup', alias });
@@ -442,7 +442,7 @@ function startConnect(rawId, opts = {}) {
   if (!opts.auto) clearTimeout(S.retryTimer);   // the person decided something else: stop retrying by ourselves
   S.pending = { to: id, viaAlias: opts.viaAlias || null, nonce: null, pw: opts.pw || null, pwUsed: false, save: false, savePw: false, typedPw: null,
                 usedPw: opts.pw || null, fromRecall: !!opts.recall, auto: opts.auto || null, quiet: !!opts.quiet,
-                timer: setTimeout(() => { if (!retryAuto()) failPending(t('err_timeout')); }, 90000) };
+                timer: setTimeout(() => { if (!retryAuto()) failPending(t(S.pending && S.pending.nonce ? 'err_timeout_ask' : 'err_timeout_silent')); }, 90000) };
   markBusy();
   setConnecting(true);
   send({ t: 'connect', to: id });
@@ -557,6 +557,7 @@ function onAccepted(m) {
   const s = addSession(m.from, 'viewer', { perms: { control: !!m.perms?.control, files: !!m.perms?.files, secure: !!(m.perms?.control && m.perms?.secure) }, screens, name });
   setCaps(s, m.caps);
   rememberRecent(m.from, name);
+  if (m.note === 'no_control') toast(t('host_no_control'), true);
   const saved = contacts().find((c) => c.id === m.from);
   if (pend.save) {
     const nm = saved?.name || name;
@@ -573,7 +574,7 @@ function onAccepted(m) {
   hostAudioSync();   // sharing sound while viewing too: our own playback must not leak into it
 }
 function onRejected(m) {
-  const reasons = { bad_password: 'err_bad_password', busy: 'err_busy', locked: 'err_locked', denied: 'err_denied', updating: 'err_updating' };
+  const reasons = { bad_password: 'err_bad_password', busy: 'err_busy', locked: 'err_locked', denied: 'err_denied', updating: 'err_updating', host_off: 'err_host_off', no_answer: 'err_no_answer' };
   if (S.pending && m.from === S.pending.to) {
     if (m.reason === 'bad_password') S.recall.delete(m.from);
     if (m.reason === 'updating') {

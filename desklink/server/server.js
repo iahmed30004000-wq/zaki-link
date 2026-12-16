@@ -191,36 +191,53 @@ const MOBILE_FILES = new Map([
   ['icon-192.png', ['image/png', DAY]],
   ['icon-512.png', ['image/png', DAY]],
 ]);
-function mobileHandler(req, res) {
-  const url = req.url || '';
-  const q = url.indexOf('?');
-  const p = q < 0 ? url : url.slice(0, q);
-  if (p !== '/m' && !p.startsWith('/m/')) return false;
-  if (req.method !== 'GET' && req.method !== 'HEAD') { res.writeHead(405, { allow: 'GET, HEAD' }); res.end(); return true; }
-  if (p === '/m') { res.writeHead(302, { location: '/m/' }); res.end(); return true; }
-  const name = p === '/m/' ? 'index.html' : p.slice(3);
-  const meta = MOBILE_FILES.get(name);
-  if (!meta) { res.writeHead(404); res.end(); return true; }
-  // connect-src 'self' alone is not honoured for ws:/wss: by every browser, so name the host too
-  const host = /^[A-Za-z0-9.\-:\[\]]{1,255}$/.test(req.headers.host || '') ? req.headers.host : '';
-  const csp = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob: data:; connect-src 'self'"
-    + (host ? ` ws://${host} wss://${host}` : '') + "; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
-  const headers = {
-    'content-type': meta[0], 'cache-control': meta[1], 'x-content-type-options': 'nosniff',
-    'x-frame-options': 'DENY', 'referrer-policy': 'no-referrer',
+// One tiny static handler per folder: exact names only, GET/HEAD, strict CSP on the page.
+function staticHandler(prefix, dir, files) {
+  return function handler(req, res) {
+    const url = req.url || '';
+    const q = url.indexOf('?');
+    const p = q < 0 ? url : url.slice(0, q);
+    if (p !== prefix && !p.startsWith(prefix + '/')) return false;
+    if (req.method !== 'GET' && req.method !== 'HEAD') { res.writeHead(405, { allow: 'GET, HEAD' }); res.end(); return true; }
+    if (p === prefix) { res.writeHead(302, { location: prefix + '/' }); res.end(); return true; }
+    const name = p === prefix + '/' ? 'index.html' : p.slice(prefix.length + 1);
+    const meta = files.get(name);
+    if (!meta) { res.writeHead(404); res.end(); return true; }
+    // connect-src 'self' alone is not honoured for ws:/wss: by every browser, so name the host too
+    const host = /^[A-Za-z0-9.\-:\[\]]{1,255}$/.test(req.headers.host || '') ? req.headers.host : '';
+    const csp = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob: data:; connect-src 'self'"
+      + (host ? ` ws://${host} wss://${host}` : '') + "; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
+    const headers = {
+      'content-type': meta[0], 'cache-control': meta[1], 'x-content-type-options': 'nosniff',
+      'x-frame-options': 'DENY', 'referrer-policy': 'no-referrer',
+    };
+    if (name === 'index.html') headers['content-security-policy'] = csp;
+    const file = path.join(dir, name);
+    fs.stat(file, (err, st) => {
+      if (err || !st.isFile()) { res.writeHead(404); res.end(); return; }
+      headers['content-length'] = st.size;
+      res.writeHead(200, headers);
+      if (req.method === 'HEAD') { res.end(); return; }
+      // pipeline destroys the read stream (closing its fd) when the client aborts or the read fails
+      pipeline(fs.createReadStream(file), res, () => {});
+    });
+    return true;
   };
-  if (name === 'index.html') headers['content-security-policy'] = csp;
-  const file = path.join(MOBILE_DIR, name);
-  fs.stat(file, (err, st) => {
-    if (err || !st.isFile()) { res.writeHead(404); res.end(); return; }
-    headers['content-length'] = st.size;
-    res.writeHead(200, headers);
-    if (req.method === 'HEAD') { res.end(); return; }
-    // pipeline destroys the read stream (closing its fd) when the client aborts or the read fails
-    pipeline(fs.createReadStream(file), res, () => {});
-  });
-  return true;
 }
+const mobileHandler = staticHandler('/m', MOBILE_DIR, MOBILE_FILES);
+
+// ---- the phone app's download page, served from /get/ ------------------------------------
+// Explains, in Arabic and with pictures, the system messages that appear when an app is installed
+// outside the store (Play Protect) and how to allow its accessibility service. It only explains: it
+// never tries to get around the protection.
+const GET_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), 'get');
+const GET_FILES = new Map([
+  ['index.html', ['text/html; charset=utf-8', NOCACHE]],
+  ['get.js', ['text/javascript; charset=utf-8', NOCACHE]],
+  ['get.css', ['text/css; charset=utf-8', NOCACHE]],
+  ['logo.svg', ['image/svg+xml', DAY]],
+]);
+const getHandler = staticHandler('/get', GET_DIR, GET_FILES);
 
 const server = http.createServer((req, res) => {
   if (updateHandler(req, res)) return;
@@ -230,6 +247,7 @@ const server = http.createServer((req, res) => {
     return;
   }
   if (mobileHandler(req, res)) return;
+  if (getHandler(req, res)) return;
   res.writeHead(404); res.end();
 });
 const wss = new WebSocketServer({ server, maxPayload: MAX_PAYLOAD, perMessageDeflate: false });

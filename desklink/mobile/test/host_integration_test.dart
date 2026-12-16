@@ -140,8 +140,10 @@ void main() {
   test('switched off: even the right password is refused, nothing is asked on the screen', () async {
     final r = await other.knock(phone.me.id, host.password);
     expect(r['t'], 'reject');
-    expect(r['reason'], 'denied');
+    expect(r['reason'], 'host_off', reason: 'the other side is told why: sharing is off on the phone');
     expect(host.ask, isNull);
+    expect(host.missed.single.viewer, other.id, reason: 'the phone remembers who knocked and what was missing');
+    expect(host.missed.single.why, 'off');
   }, skip: skip);
 
   test('on, wrong password: refused with no question; right password + «no»: refused', () async {
@@ -191,7 +193,7 @@ void main() {
     await host.turnOff();
     await other.wait('bye', after: n);
     expect(host.core.hasSession, isFalse);
-    expect((await other.knock(phone.me.id, host.password))['reason'], 'denied');
+    expect((await other.knock(phone.me.id, host.password))['reason'], 'host_off');
   }, skip: skip);
 
   test('control is not offered while the accessibility service is off', () async {
@@ -209,7 +211,7 @@ void main() {
     expect(await host.turnOn(), isFalse);
     expect(host.on, isFalse);
     expect(host.error, 'host_err_capture');
-    expect((await other.knock(phone.me.id, host.password))['reason'], 'denied');
+    expect((await other.knock(phone.me.id, host.password))['reason'], 'host_off');
   }, skip: skip);
 
   test('the recording ending from Android (the status bar) switches sharing off and says why', () async {
@@ -236,6 +238,35 @@ void main() {
       other.send({'t': 'lookup', 'alias': host.alias});
     }
     await other.wait('notfound', after: n);
+  }, skip: skip);
+
+  test('by USER NAME, the way the Windows app does it: lookup -> found (online) -> connect to that number -> password -> the question -> accept', () async {
+    await host.turnOn();
+    var n = other.texts.length;
+    for (var i = 0; i < 40 && !other.texts.skip(n).any((m) => m['t'] == 'found'); i++) {
+      other.send({'t': 'lookup', 'alias': host.alias.toLowerCase()});
+      await Future<void>.delayed(const Duration(milliseconds: 150));
+    }
+    final found = await other.wait('found', after: n);
+    expect(found['online'], isTrue, reason: 'the relay knows the phone is on');
+    expect(found['id'], phone.me.id);
+    n = other.texts.length;
+    final f = other.knock(found['id'] as int, host.password);
+    await until(() => host.ask != null, what: 'the question on the phone');
+    expect(host.ask!.viewer, other.id);
+    host.answer(HostGrant.view);
+    expect((await f)['t'], 'accept');
+  }, skip: skip);
+
+  test('nobody answers the question: the other side gets «no_answer» (not «refused») and the phone remembers the knock', () async {
+    await host.turnOn();
+    final f = other.knock(phone.me.id, host.password);
+    await until(() => host.ask != null, what: 'the question');
+    host.answer(HostGrant.noAnswer); // what the phone does by itself after a minute
+    final r = await f;
+    expect(r['t'], 'reject');
+    expect(r['reason'], 'no_answer');
+    expect(host.missed.single.why, 'no_answer');
   }, skip: skip);
 
   // ---------------------------------------------------------------- sound (voice call + device sound) on the real relay

@@ -112,11 +112,34 @@ void main() {
     expect((r.last('accept')['perms'] as Map)['control'], false);
   });
 
-  test('switched off (the default): every request is denied and no challenge is sent', () async {
+  test('nobody answers the question in time: the other side is told «no_answer» (not «refused») and the person sees what he missed', () async {
+    final r = Rig(answer: HostGrant.noAnswer);
+    final missed = <String>[];
+    r.core.onMissed = (v, why) => missed.add('$v:$why');
+    await r.join(7);
+    expect(r.last('reject')['reason'], 'no_answer');
+    expect(missed, ['7:no_answer']);
+    expect(r.platform.calls, isEmpty);
+  });
+
+  test('«view only» because the accessibility service is off: the accept says why (note: no_control); with control available there is no note', () async {
+    final r = Rig(answer: HostGrant.view);
+    r.platform.control = false;
+    await r.join(7);
+    expect(r.last('accept')['note'], 'no_control');
+    final q = Rig(answer: HostGrant.view);
+    await q.join(7);
+    expect(q.last('accept').containsKey('note'), isFalse);
+  });
+
+  test('switched off (the default): every request is refused with «host_off», no challenge is sent, and the knock is remembered', () async {
     final r = Rig();
     r.core.enabled = false;
+    final missed = <String>[];
+    r.core.onMissed = (v, why) => missed.add('$v:$why');
     r.core.onIncoming(7);
-    expect(r.last('reject')['reason'], 'denied');
+    expect(r.last('reject')['reason'], 'host_off');
+    expect(missed, ['7:off']);
     expect(r.sent.where((m) => m['t'] == 'challenge'), isEmpty);
     expect(HostCore(send: (_) {}, sendBinary: (_) {}, platform: FakePlatform(), consent: (_) async => HostGrant.deny).enabled, false);
   });

@@ -18,6 +18,15 @@ import 'host_platform.dart';
 const String kHostPasswordChars = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 const int kHostPasswordLength = 12; // 31^12 is about 60 bits: guessing it from what the relay sees is out of reach
 const int kHostAskSeconds = 60;
+const int kHostMissedKeep = 5;
+
+/// A request that could not get in. [why]: `off` (sharing was switched off) · `no_answer` (nobody answered the question in time).
+class MissedKnock {
+  const MissedKnock(this.viewer, this.at, this.why);
+  final int viewer;
+  final DateTime at;
+  final String why;
+}
 
 String newHostPassword([Random? rnd]) {
   final r = rnd ?? Random.secure();
@@ -34,7 +43,9 @@ class HostController extends ChangeNotifier {
       platform: device,
       consent: _consent,
       now: () => _now().millisecondsSinceEpoch,
-    )..onChanged = _onCoreChanged;
+    )
+      ..onChanged = _onCoreChanged
+      ..onMissed = _onMissed;
     device.onFrame = core.onFrame;
     device.onStopped = _onCaptureStopped;
   }
@@ -48,6 +59,26 @@ class HostController extends ChangeNotifier {
   void Function(Map<String, Object?>)? _send;
   void Function(Uint8List)? _sendBinary;
   void Function()? _aliasChanged;
+
+  /// Requests that could not get in (newest first, at most [kHostMissedKeep]): who knocked (the number only), when, and what was missing.
+  final List<MissedKnock> missed = [];
+
+  /// told once per request, for a short message on whatever screen is open
+  void Function(MissedKnock k)? onMissedNotice;
+
+  void _onMissed(int viewer, String why) {
+    final k = MissedKnock(viewer, _now(), why);
+    missed.insert(0, k);
+    if (missed.length > kHostMissedKeep) missed.removeRange(kHostMissedKeep, missed.length);
+    onMissedNotice?.call(k);
+    _changed();
+  }
+
+  void clearMissed() {
+    if (missed.isEmpty) return;
+    missed.clear();
+    _changed();
+  }
 
   String password = '';
   String alias = '';
@@ -228,7 +259,7 @@ class HostController extends ChangeNotifier {
     if (!on) return;
     core.tick();
     final at = _askAt;
-    if (ask != null && at != null && _now().difference(at).inSeconds >= kHostAskSeconds) _answerNow(HostGrant.deny);
+    if (ask != null && at != null && _now().difference(at).inSeconds >= kHostAskSeconds) _answerNow(HostGrant.noAnswer);
     // asking Android again is only needed while the accessibility service is still off (the person may be switching it on)
     if (!device.controlReady && ++_tickN % 3 == 0) {
       final before = device.controlReady;

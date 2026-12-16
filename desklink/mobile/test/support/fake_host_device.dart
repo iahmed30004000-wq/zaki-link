@@ -7,6 +7,7 @@ import 'package:zaki_link_mobile/core/host/host_platform.dart';
 
 class FakeHostDevice implements HostDevice {
   bool control = true; // the accessibility service is on
+  bool restricted = false; // Android 13+ from an APK: the system may refuse to let the service be switched on
   bool captureAnswer = true; // what the person says to Android's «start recording?»
   bool _capture = false;
   bool listening = false;
@@ -57,6 +58,10 @@ class FakeHostDevice implements HostDevice {
     calls.add('stopCapture');
   }
 
+  @override
+  bool get restrictedLikely => restricted;
+  @override
+  Future<void> openAppInfo() async => calls.add('openAppInfo');
   @override
   Future<void> openAccessibilitySettings() async => calls.add('openAccessibility');
   @override

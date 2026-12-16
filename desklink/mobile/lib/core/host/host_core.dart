@@ -11,7 +11,8 @@ import '../protocol.dart';
 import 'frame_flow.dart';
 import 'host_input.dart';
 
-enum HostGrant { deny, view, control }
+/// The person's answer to the question. [noAnswer]: nobody answered in time (the screen was not looked at).
+enum HostGrant { deny, view, control, noAnswer }
 
 /// What the person at the phone is asked.
 class HostAsk {
@@ -120,6 +121,10 @@ class HostCore {
   /// a viewer's session ended (for any reason): whoever hangs sound or a call on it lets go
   void Function(int id)? onEnded;
 
+  /// somebody knocked and could not get in: `off` (sharing is switched off here) or `no_answer` (nobody answered the question in time).
+  /// The person is shown what was missing; nothing about the knocker but its number is kept.
+  void Function(int viewer, String why)? onMissed;
+
   final Map<int, _Pend> _pending = {};
   final Map<int, HostSession> _sessions = {};
   int? _asking;
@@ -161,7 +166,10 @@ class HostCore {
   // ---------------------------------------------------------------- the handshake
   /// A viewer wants in (the relay says `incoming`).
   void onIncoming(int from) {
-    if (!enabled) return _reject(from, 'denied');
+    if (!enabled) {
+      onMissed?.call(from, 'off');
+      return _reject(from, 'host_off'); // the other side is told WHY (sharing is off here), not just «refused»
+    }
     if (locked || _lockedBy(from)) return _reject(from, 'locked');
     if (!_pending.containsKey(from) && _pending.length >= maxPending) return _reject(from, 'busy'); // a flood of knocks cannot fill the table
     if (_sessions.containsKey(from)) _endSession(from, 'replaced', notify: false); // the same device asks again: the old picture is dead
@@ -190,7 +198,7 @@ class HostCore {
   void onAuth(int from, Object? macObj) {
     final p = _pending[from];
     if (p == null || p.authed || macObj is! String) return;
-    if (!enabled) return _reject(from, 'denied');
+    if (!enabled) return _reject(from, 'host_off');
     if (locked || _lockedBy(from)) return _reject(from, 'locked');
     final expect = hmacHex(normPw(password), p.nonce);
     if (password.isEmpty || !_sameMac(expect, macObj)) {
@@ -218,7 +226,12 @@ class HostCore {
         _changed();
         return; // the viewer left (or asked again) while the person was thinking
       }
-      if (!enabled || g == HostGrant.deny) return _reject(from, 'denied');
+      if (!enabled) return _reject(from, 'host_off');
+      if (g == HostGrant.noAnswer) {
+        onMissed?.call(from, 'no_answer');
+        return _reject(from, 'no_answer'); // the other side is told nobody answered, not that the owner refused
+      }
+      if (g == HostGrant.deny) return _reject(from, 'denied');
       _accept(from, g == HostGrant.control && platform.controlReady ? HostGrant.control : HostGrant.view);
     }).catchError((_) {
       if (_asking == from) _asking = null;
@@ -242,6 +255,8 @@ class HostCore {
       ],
       'name': deviceName,
       'caps': caps,
+      // «view only» although control was possible to ask for: the other side is told why (the accessibility service is off here)
+      'note': ?(platform.controlReady ? null : 'no_control'),
     });
     platform.startFrames(_wanted());
     _changed();

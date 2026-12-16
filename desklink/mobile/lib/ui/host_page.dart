@@ -9,6 +9,7 @@ import '../core/host/host_core.dart';
 import '../core/protocol.dart';
 import '../core/viewer.dart';
 import '../l10n/ar.dart';
+import 'host_guide.dart';
 import 'theme.dart';
 
 class HostPage extends StatefulWidget {
@@ -69,6 +70,8 @@ class _HostPageState extends State<HostPage> with WidgetsBindingObserver {
     final err = await h.setAlias(v);
     if (err != null && mounted) _say(err);
   }
+
+  void _openGuide() => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => HostGuidePage(host: h)));
 
   @override
   Widget build(BuildContext context) {
@@ -168,6 +171,45 @@ class _HostPageState extends State<HostPage> with WidgetsBindingObserver {
                         child: Text(t('host_control_open')),
                       ),
                     ),
+                  // Android 13+ from an APK: the system may refuse the switch («App was denied access») until restricted settings are allowed
+                  if (!h.accessibilityOn && h.device.restrictedLikely)
+                    Container(
+                      key: const ValueKey('host-restricted'),
+                      margin: const EdgeInsets.only(top: 6),
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(color: kBarColor, borderRadius: BorderRadius.circular(12), border: Border.all(color: const Color(0xFFE5B83C))),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Text(t('host_restricted_title'), style: const TextStyle(fontWeight: FontWeight.w700)),
+                          const SizedBox(height: 4),
+                          Text(t('host_restricted_body')),
+                          const SizedBox(height: 10),
+                          FilledButton(key: const ValueKey('host-open-appinfo'), onPressed: h.device.openAppInfo, child: Text(t('guide_open_appinfo'))),
+                        ],
+                      ),
+                    )
+                  else if (!h.accessibilityOn)
+                    Align(
+                      alignment: AlignmentDirectional.centerStart,
+                      child: TextButton(key: const ValueKey('host-restricted-hint'), onPressed: _openGuide, child: Text(t('host_restricted_hint'))),
+                    ),
+                  Align(
+                    alignment: AlignmentDirectional.centerStart,
+                    child: TextButton.icon(key: const ValueKey('host-guide-open'), icon: const Icon(Icons.menu_book), onPressed: _openGuide, label: Text(t('host_guide_open'))),
+                  ),
+                  if (h.missed.isNotEmpty) ...[
+                    const Divider(height: 28),
+                    Text(t('host_missed_title'), style: const TextStyle(fontWeight: FontWeight.w700)),
+                    const SizedBox(height: 6),
+                    for (final k in h.missed)
+                      Padding(
+                        key: ValueKey('host-missed-${k.viewer}'),
+                        padding: const EdgeInsets.only(bottom: 6),
+                        child: Text(t(k.why == 'off' ? 'host_missed_off' : 'host_missed_no_answer', {'id': fmtId(k.viewer)})),
+                      ),
+                    TextButton(key: const ValueKey('host-missed-clear'), onPressed: h.clearMissed, child: Text(t('host_missed_clear'))),
+                  ],
                   if (c.audio case final a?) ...[
                     const Divider(height: 28),
                     SwitchListTile(

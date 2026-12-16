@@ -18,6 +18,13 @@ abstract class HostDevice implements HostPlatform {
   Future<bool> requestCapture();
   Future<void> stopCapture();
   Future<void> openAccessibilitySettings();
+
+  /// Android 13+ and the app came from an APK (not a store): the system may say «App was denied access» when the accessibility service
+  /// is switched on, until the person allows restricted settings for this app (App info -> ⋮ -> Allow restricted settings)
+  bool get restrictedLikely;
+
+  /// the system's page about this app (where «Allow restricted settings» is)
+  Future<void> openAppInfo();
   Future<void> notificationState(String state);
 }
 
@@ -27,6 +34,7 @@ class ChannelHostPlatform implements HostDevice {
   static const _e = EventChannel('io.zakiai.zakilink/host_events');
 
   bool _control = false;
+  bool _restricted = false;
   bool _capture = false;
   int _w = 1080, _h = 1920;
   StreamSubscription<dynamic>? _sub;
@@ -75,6 +83,7 @@ class ChannelHostPlatform implements HostDevice {
       final r = await _m.invokeMapMethod<String, dynamic>('status');
       if (r == null) return;
       _control = r['accessibility'] == true;
+      _restricted = r['restricted'] == true;
       _capture = r['capture'] == true;
       if (r['w'] is int && r['h'] is int && (r['w'] as int) > 0 && (r['h'] as int) > 0) {
         _w = r['w'] as int;
@@ -103,6 +112,16 @@ class ChannelHostPlatform implements HostDevice {
     _capture = false;
     try {
       await _m.invokeMethod<void>('stopCapture');
+    } catch (_) {}
+  }
+
+  @override
+  bool get restrictedLikely => _restricted;
+
+  @override
+  Future<void> openAppInfo() async {
+    try {
+      await _m.invokeMethod<void>('openAppInfo');
     } catch (_) {}
   }
 
