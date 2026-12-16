@@ -32,6 +32,7 @@
   </div>
   <svg width="0" height="0" style="position:absolute" aria-hidden="true">
     <symbol id="i-edit" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M4 20h4L19 9l-4-4L4 16zM13 7l4 4"/></symbol>
+    <symbol id="i-shot" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></g></symbol>
     <symbol id="i-copy" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M9 9h10v10H9zM5 15V5h10"/></symbol>
     <symbol id="i-refresh" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/></symbol>
     <symbol id="i-gear" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1 7 17M17 7l2.1-2.1"/></g></symbol>
@@ -151,6 +152,7 @@
         <label class="inline" id="viewonly-wrap"><input type="checkbox" id="viewonly"><span data-i18n="view_only"></span></label>
         <button type="button" class="btn small" id="btn-take" hidden></button>
         <button type="button" class="icon-btn" id="btn-side" data-i18n-label="chat" data-i18n-title="chat" aria-pressed="false"><svg><use href="#i-chat"/></svg><span id="unread" class="unread" hidden></span></button>
+        <button type="button" class="icon-btn" id="btn-shot" data-i18n-label="shot_btn" data-i18n-title="shot_btn" hidden><svg><use href="#i-shot"/></svg></button>
         <button type="button" class="icon-btn" id="btn-sound" aria-pressed="false" data-i18n-label="audio_toggle" data-i18n-title="audio_toggle" hidden><svg><use href="#i-sound"/></svg></button>
         <button type="button" class="icon-btn" id="btn-voice" aria-pressed="false" data-i18n-label="voice_toggle" data-i18n-title="voice_toggle" hidden><svg><use href="#i-mic"/></svg></button>
         <button type="button" class="icon-btn live" id="btn-mute" aria-pressed="true" data-i18n-label="voice_mute" data-i18n-title="voice_mute" hidden><svg><use href="#i-mic"/></svg><span id="mute-txt"></span></button>
@@ -162,6 +164,10 @@
     </div>
 
     <div class="body">
+      <div id="shot-menu" class="shot-menu" role="menu" hidden>
+        <button type="button" class="btn" id="shot-save" role="menuitem" data-i18n="shot_save"></button>
+        <button type="button" class="btn" id="shot-copy" role="menuitem" data-i18n="shot_copy"></button>
+      </div>
       <div class="stage" id="stage">
         <!-- one <canvas class="screen"> + cursor layer per open session is created by app.js -->
         <div id="waiting" class="overlay" role="status"></div>

@@ -222,6 +222,7 @@ class _SessionPageState extends State<SessionPage> {
         badge: c.files.offers.length,
         onTap: act(() => showFilesSheet(context, c)),
       ),
+      MenuEntry(id: 'shot', icon: Icons.photo_camera, label: t('m_shot'), onTap: act(c.saveShot)),
       MenuEntry(
         id: 'screens',
         icon: Icons.desktop_windows,

@@ -2044,6 +2044,7 @@ function renderActive() {
   if (viewer && a) a.canvas.classList.toggle('protected', ds === 'protected');   // never show a stale picture behind the notice
   renderSecureBanner();
   renderRecViewer();
+  $('#btn-shot').hidden = !viewer || !a;
   $('#btn-sound').hidden = !a || !audioSupported();
   $('#btn-sound').setAttribute('aria-pressed', String(!!a?.audioOn));
   renderVoice();
@@ -2217,6 +2218,52 @@ function applyCfgAll() {
 $('#quality').addEventListener('change', () => { const a = activeViewer(); if (!a) return; a.quality = $('#quality').value; a.aq = false; sendCfg(a); renderRoute(); });
 $('#monitor').addEventListener('change', () => { const a = activeViewer(); if (!a) return; a.monitor = Number($('#monitor').value) || 0; a.waiting = true; a.waitLong = false; a.bornAt = performance.now(); renderActive(); sendCfg(a); });
 
+/* ---- screenshots of the screen being looked at: save to the Downloads folder, copy to the clipboard (PNG of what is on the canvas now) ---- */
+let shotSeq = 0;
+const shotBlob = (s) => new Promise((res) => {
+  const cv = s?.canvas;
+  if (!cv || !(cv.width > 1) || s.waiting || s.deskState === 'protected') return res(null);   // nothing to take, or a screen that must not be copied
+  cv.toBlob((b) => res(b), 'image/png');
+});
+const shotStamp = () => { const d = new Date(), p = (n) => String(n).padStart(2, '0'); return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`; };
+async function saveShot(s, blob) {
+  const buf = new Uint8Array(await blob.arrayBuffer());
+  const id = 0xF0000000 + (++shotSeq % 0xffff);   // a transfer slot of its own, apart from the random ones of file transfers
+  const name = `ZakiLink-${String(s.id)}-${shotStamp()}.png`;
+  try {
+    await invoke('file_open_write', { id, name, size: buf.length });
+    await invoke('file_write_chunk', buf, { headers: { 'x-id': String(id) } });
+    const path = await invoke('file_close', { id, complete: true });
+    toast(t('shot_saved', { name: String(path || name).split(/[\\/]/).pop() }));
+    return true;
+  } catch { invoke('file_close', { id, complete: false }).catch(() => {}); toast(t('shot_fail'), true); return false; }
+}
+async function copyShot(blob) {
+  try { await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]); toast(t('shot_copied')); return true; }
+  catch { toast(t('shot_copy_fail'), true); return false; }
+}
+async function takeShot(s, what) {
+  const blob = await shotBlob(s);
+  if (!blob) return toast(t('shot_none'), true);
+  if (what === 'save' || what === 'both') await saveShot(s, blob);
+  if (what === 'copy' || what === 'both') await copyShot(blob);
+}
+let shotFor = null;
+function closeShotMenu() { $('#shot-menu').hidden = true; shotFor = null; }
+function openShotMenu(s, x, y) {
+  const m = $('#shot-menu');
+  shotFor = s;
+  m.hidden = false;
+  m.style.left = Math.max(4, Math.min(x, innerWidth - m.offsetWidth - 4)) + 'px';
+  m.style.top = Math.max(4, Math.min(y, innerHeight - m.offsetHeight - 4)) + 'px';
+  $('#shot-save').focus();
+}
+$('#shot-save').addEventListener('click', () => { const s = shotFor; closeShotMenu(); if (s) takeShot(s, 'save'); });
+$('#shot-copy').addEventListener('click', () => { const s = shotFor; closeShotMenu(); if (s) takeShot(s, 'copy'); });
+document.addEventListener('pointerdown', (e) => { if (!$('#shot-menu').hidden && !e.target.closest('#shot-menu')) closeShotMenu(); }, true);
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('#shot-menu').hidden) closeShotMenu(); });
+$('#btn-shot').addEventListener('click', () => { const a = activeViewer(); if (a) takeShot(a, 'both'); });   // the toolbar button: saved AND copied
+
 function wireCanvas(s) {
   const cv = s.canvas;
   const can = () => s.perms.control && !s.viewonly;
@@ -2236,6 +2283,7 @@ function wireCanvas(s) {
   cv.addEventListener('pointerdown', (e) => {
     cv.focus();
     if (!can()) return;
+    if (e.button === 2 && e.shiftKey) return;   // Shift + right-click is the screenshot menu, not a click on the other screen
     e.preventDefault();
     cv.setPointerCapture(e.pointerId);
     sendIn({ k: 'mm', ...norm(e) });
@@ -2243,10 +2291,16 @@ function wireCanvas(s) {
   });
   cv.addEventListener('pointerup', (e) => {
     if (!can()) return;
+    if (e.button === 2 && e.shiftKey) return;
     sendIn({ k: 'mm', ...norm(e) });
     sendIn({ k: 'mu', b: e.button });
   });
-  cv.addEventListener('contextmenu', (e) => e.preventDefault());
+  // right-click: a menu «save / copy a screenshot» when nothing can be sent to the other screen (view only), or with Shift held
+  // (then the click is not sent either); otherwise the click belongs to the remote screen
+  cv.addEventListener('contextmenu', (e) => {
+    e.preventDefault();
+    if (!can() || e.shiftKey) openShotMenu(s, e.clientX, e.clientY);
+  });
   cv.addEventListener('wheel', (e) => {
     if (!can()) return;
     e.preventDefault();
