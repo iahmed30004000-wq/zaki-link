@@ -239,6 +239,40 @@ const GET_FILES = new Map([
 ]);
 const getHandler = staticHandler('/get', GET_DIR, GET_FILES);
 
+// Stable "latest" links: /get/android.apk and /get/windows.exe send the person to whatever file the update feeds offer right now.
+// Nothing is built from the URL: the target is read from the feed (android.json / latest.json) and checked against the file-name rule.
+const LATEST_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,120}$/;
+function latestTarget(which) {
+  try {
+    const dir = path.join(DATA_DIR, 'updates');
+    // a feed is a few hundred bytes: refuse to parse anything big on the relay's event loop
+    const read = (name) => {
+      const file = path.join(dir, name);
+      if (fs.statSync(file).size > 64 * 1024) throw new Error('feed too big');
+      return JSON.parse(fs.readFileSync(file, 'utf8'));
+    };
+    if (which === 'android') {
+      const f = read('android.json').file;
+      return typeof f === 'string' && LATEST_NAME.test(f) && f.endsWith('.apk') ? f : null;
+    }
+    const u = read('latest.json').platforms?.['windows-x86_64']?.url;
+    const f = typeof u === 'string' ? decodeURIComponent(new URL(u).pathname.split('/').pop() || '') : '';
+    return LATEST_NAME.test(f) && f.endsWith('.exe') ? f : null;
+  } catch { return null; }
+}
+const latestHandler = (req, res) => {
+  const p = (req.url || '').split('?')[0];
+  const which = p === '/get/android.apk' ? 'android' : p === '/get/windows.exe' ? 'windows' : null;
+  if (!which) return false;
+  // GET only: the update files answer GET and PUT, so a HEAD that followed the redirect would end in 404
+  if (req.method !== 'GET') { res.writeHead(405, { allow: 'GET' }); res.end(); return true; }
+  const f = latestTarget(which);
+  if (!f || !fs.existsSync(path.join(DATA_DIR, 'updates', f))) { res.writeHead(404, { 'cache-control': 'no-store' }); res.end(); return true; }
+  res.writeHead(302, { location: '/update/files/' + encodeURIComponent(f), 'cache-control': 'no-store' });
+  res.end();
+  return true;
+};
+
 const server = http.createServer((req, res) => {
   if (updateHandler(req, res)) return;
   if (req.url === '/health') {
@@ -247,6 +281,7 @@ const server = http.createServer((req, res) => {
     return;
   }
   if (mobileHandler(req, res)) return;
+  if (latestHandler(req, res)) return;
   if (getHandler(req, res)) return;
   res.writeHead(404); res.end();
 });
