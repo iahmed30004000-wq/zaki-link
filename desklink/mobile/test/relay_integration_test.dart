@@ -1066,7 +1066,7 @@ void main() {
       expect(acks.last['done'], greaterThanOrEqualTo(262144));
     }, skip: skip);
 
-    test('«Share -> Zaki Link»: files shared by another app are offered to the connected PC (it still has to accept); with no session they are let go and the person is told', () async {
+    test('«Share -> Zaki Link»: files shared by another app wait for THIS phone owner\'s yes (names shown), then go to the connected PC (it still accepts each); no session or «no»: they are let go', () async {
       await filesViewer();
       host.files = true;
       // nobody is connected yet
@@ -1075,14 +1075,33 @@ void main() {
       await v.takeShared();
       expect(notices.map((n) => n.text), contains(t('share_no_session')));
       expect(lonely.released, isTrue, reason: 'nothing waits behind the scenes');
-      expect(host.fileMsgs('offer'), isEmpty);
+      expect(v.shareAsk, isNull);
       await connected();
-      io.shared = [FakePicked('shared.txt', patternBytes(10)), FakePicked('b.bin', patternBytes(20))];
+      final a = FakePicked('shared.txt', patternBytes(10)), b = FakePicked('b.bin', patternBytes(20));
+      io.shared = [a, b];
       await v.takeShared();
+      expect(v.shareAsk, hasLength(2), reason: 'the owner is asked first');
+      await Future<void>.delayed(const Duration(milliseconds: 150));
+      expect(host.fileMsgs('offer'), isEmpty, reason: 'nothing reached the PC before the yes');
+      // a second share while the question is open is not stacked
+      final c = FakePicked('c.txt', patternBytes(3));
+      io.shared = [c];
+      await v.takeShared();
+      expect(c.released, isTrue);
+      expect(notices.map((n) => n.text), contains(t('share_busy')));
+      v.confirmShare();
       await until(() => host.fileMsgs('offer').length == 2, what: 'two offers');
       expect(host.fileMsgs('offer').map((m) => m['name']), ['shared.txt', 'b.bin']);
       expect(notices.map((n) => n.text), contains(t('share_offered', {'n': '2'})));
-      expect((await io.takeShared()), isEmpty, reason: 'taken once');
+      expect(v.shareAsk, isNull);
+      // «no»
+      final d = FakePicked('d.txt', patternBytes(4));
+      io.shared = [d];
+      await v.takeShared();
+      v.cancelShare();
+      expect(d.released, isTrue);
+      expect(v.shareAsk, isNull);
+      expect(host.fileMsgs('offer'), hasLength(2), reason: 'nothing more was sent');
     }, skip: skip);
 
     test('declining: the PC is told, nothing is created', () async {

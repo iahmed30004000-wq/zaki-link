@@ -29,7 +29,11 @@ pub(crate) fn sanitize(name: &str) -> String {
     let base = name.rsplit(['/', '\\']).next().unwrap_or("");
     let mut s: String = base
         .chars()
-        .map(|c| if c.is_control() || "<>:\"|?*".contains(c) { '_' } else { c })
+        .map(|c| {
+            // control characters and the ones that turn a name around (U+202E «photo<RLO>gpj.exe») are not part of a name
+            let flips = matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+            if c.is_control() || flips || "<>:\"|?*".contains(c) { '_' } else { c }
+        })
         .collect();
     s = s.trim_matches(|c| c == '.' || c == ' ').to_string();
     if s.chars().count() > 120 {
@@ -112,6 +116,7 @@ mod tests {
         assert_eq!(sanitize(""), "_");
         assert_eq!(sanitize("..."), "_");
         assert_eq!(sanitize("a. "), "a");
+        assert_eq!(sanitize("photo\u{202e}gpj.exe"), "photo_gpj.exe");
         assert_eq!(sanitize("con.txt"), "_con.txt");
     }
 }

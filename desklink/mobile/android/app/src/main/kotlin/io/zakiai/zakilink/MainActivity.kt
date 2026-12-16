@@ -21,10 +21,12 @@ class MainActivity : FlutterActivity() {
     private val audio = AudioBridge(this)
     private var filesChannel: MethodChannel? = null
 
-    // «Share -> Zaki Link»: the files are opened here and the app is told to take them (cold start: it takes them when it starts)
+    // «Share -> Zaki Link»: the files are opened here and the app is told to take them. Only for a fresh launch: an activity brought back by
+    // Android (a restart, the recent-apps list) still carries the old share intent, which must not be offered again.
     override fun onCreate(savedInstanceState: android.os.Bundle?) {
         super.onCreate(savedInstanceState)
-        files.onShareIntent(intent) { filesChannel?.invokeMethod("shared", null) }
+        val fromHistory = (intent?.flags ?: 0) and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0
+        if (savedInstanceState == null && !fromHistory) files.onShareIntent(intent) { filesChannel?.invokeMethod("shared", null) }
     }
 
     override fun onNewIntent(intent: Intent) {

@@ -218,7 +218,7 @@ class ViewerController extends ChangeNotifier {
     if (fileIO == null) {
       // the real phone: Android's «Share -> Zaki Link» tells the app when something was shared (files are taken then, and at start)
       ChannelFileIO.listenShared();
-      ChannelFileIO.onShared = () => unawaited(takeShared());
+      ChannelFileIO.onShared = _sharedHook;
     }
     settings.addListener(_onSettings);
     final h = host;
@@ -302,16 +302,54 @@ class ViewerController extends ChangeNotifier {
     final list = await files.io.takeShared();
     if (list.isEmpty) return;
     final FileTransfers? target = sess != null ? files : (_hostPeer != null ? hostFiles : null);
-    final why = target == null ? 'share_no_session' : target.blocked();
+    final why = target == null ? 'share_no_session' : (shareAsk != null ? 'share_busy' : target.blocked());
     if (why != null) {
-      for (final f in list) {
-        unawaited(f.release().catchError((_) {}));
-      }
+      _releaseAll2(list);
       _notice(Notice(t(why), error: true, seconds: 5));
       return;
     }
-    target!.offerFiles(list);
-    _notice(Notice(t('share_offered', {'n': '${list.length}'}), seconds: 4));
+    // any app can hand files to this one: nothing is offered to the other device until THIS phone's owner says yes (names shown)
+    shareAsk = list;
+    _shareTarget = target;
+    notifyListeners();
+  }
+
+  void _sharedHook() => unawaited(takeShared());
+
+  /// The files another app shared, waiting for the owner's yes (the question on screen); null = no question.
+  List<PickedFile>? shareAsk;
+  FileTransfers? _shareTarget;
+
+  void _releaseAll2(List<PickedFile> list) {
+    for (final f in list) {
+      unawaited(f.release().catchError((_) {}));
+    }
+  }
+
+  /// The owner said yes: the files are offered (the other side still has to accept each one).
+  void confirmShare() {
+    final list = shareAsk, target = _shareTarget;
+    shareAsk = null;
+    _shareTarget = null;
+    if (list == null || target == null) return;
+    final why = target.blocked();
+    if (why != null) {
+      _releaseAll2(list);
+      _notice(Notice(t(why), error: true, seconds: 5));
+    } else {
+      final n = target.offerFiles(list);
+      if (n > 0) _notice(Notice(t('share_offered', {'n': '$n'}), seconds: 4));
+    }
+    notifyListeners();
+  }
+
+  /// The owner said no: the files are let go.
+  void cancelShare() {
+    final list = shareAsk;
+    shareAsk = null;
+    _shareTarget = null;
+    if (list != null) _releaseAll2(list);
+    notifyListeners();
   }
 
   /// Why files cannot move between this phone (as a host) and the viewer right now, or null.
@@ -606,6 +644,10 @@ class ViewerController extends ChangeNotifier {
     unawaited(_link?.close());
     frame?.dispose();
     frame = null;
+    if (ChannelFileIO.onShared == _sharedHook) ChannelFileIO.onShared = null; // (a tear-off of the same method on the same object is equal)
+    final pendingShare = shareAsk;
+    shareAsk = null;
+    if (pendingShare != null) _releaseAll2(pendingShare);
     files.dispose();
     hostFiles.dispose();
     audio?.removeListener(notifyListeners);
