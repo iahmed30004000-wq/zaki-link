@@ -245,11 +245,17 @@ const LATEST_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,120}$/;
 function latestTarget(which) {
   try {
     const dir = path.join(DATA_DIR, 'updates');
+    // a feed is a few hundred bytes: refuse to parse anything big on the relay's event loop
+    const read = (name) => {
+      const file = path.join(dir, name);
+      if (fs.statSync(file).size > 64 * 1024) throw new Error('feed too big');
+      return JSON.parse(fs.readFileSync(file, 'utf8'));
+    };
     if (which === 'android') {
-      const f = JSON.parse(fs.readFileSync(path.join(dir, 'android.json'), 'utf8')).file;
+      const f = read('android.json').file;
       return typeof f === 'string' && LATEST_NAME.test(f) && f.endsWith('.apk') ? f : null;
     }
-    const u = JSON.parse(fs.readFileSync(path.join(dir, 'latest.json'), 'utf8')).platforms?.['windows-x86_64']?.url;
+    const u = read('latest.json').platforms?.['windows-x86_64']?.url;
     const f = typeof u === 'string' ? decodeURIComponent(new URL(u).pathname.split('/').pop() || '') : '';
     return LATEST_NAME.test(f) && f.endsWith('.exe') ? f : null;
   } catch { return null; }
