@@ -24,5 +24,5 @@ assert.match(js, /invoke\('updates_disabled'\)/);
 const rs = fs.readFileSync(new URL('../../app/src-tauri/src/main.rs', import.meta.url), 'utf8');
 assert.match(rs, /fn updates_disabled\(\) -> bool/);
 assert.match(rs, /#\[cfg\(not\(debug_assertions\)\)\]\s*let off = false;/, 'the shipped build is never switched off');
-assert.match(rs, /\n\s+updates_disabled,\n/, 'registered as a command');
+assert.match(rs, /\n\s+updates_disabled,\r?\n/, 'registered as a command');
 console.log('update prompt: all checks passed');
