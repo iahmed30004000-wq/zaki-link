@@ -13,6 +13,7 @@ COPY package.json package-lock.json ./
 RUN npm ci --omit=dev && npm cache clean --force
 COPY server.js updates.js ./
 COPY mobile ./mobile
+COPY get ./get
 
 # /data holds keys.json (which id belongs to which client) and aliases.json (the user names; back it up with keys.json). Mount a Coolify
 # persistent volume here; without it ids can be re-claimed after a redeploy.

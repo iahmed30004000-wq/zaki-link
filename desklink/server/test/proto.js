@@ -58,7 +58,7 @@ assert.equal(P.frameSizeOk(null), false);
 console.log('ok  jpeg size guard');
 
 // reject reasons
-for (const r of ['bad_password', 'busy', 'locked', 'denied', 'timeout', 'offline', 'rate_limited']) assert.ok(P.REJECT_KEYS[r], r);
+for (const r of ['bad_password', 'busy', 'locked', 'denied', 'timeout', 'offline', 'rate_limited', 'host_off', 'no_answer']) assert.ok(P.REJECT_KEYS[r], r);
 assert.equal(P.rejectKey('bad_password'), 'err_bad_password');
 assert.equal(P.rejectKey('whatever'), 'err_rejected');
 assert.equal(P.shouldRetryUpdate('updating', 0), true);

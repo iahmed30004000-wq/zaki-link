@@ -122,6 +122,8 @@ const Map<String, String> rejectKeys = {
   'busy': 'err_busy',
   'locked': 'err_locked',
   'denied': 'err_denied',
+  'host_off': 'err_host_off',
+  'no_answer': 'err_no_answer',
   'updating': 'err_updating',
   'timeout': 'err_timeout',
   'offline': 'err_offline',

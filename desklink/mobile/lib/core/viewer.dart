@@ -203,6 +203,8 @@ class ViewerController extends ChangeNotifier {
       );
       h.core.isViewerPeer = (id) => sess?.id == id || pending?.to == id;
       h.core.onEnded = (id) => audio?.endPeer(id); // a viewer of ours left: its call and its sound stop with it
+      // somebody knocked and could not get in (sharing off / nobody answered): a short message on whatever screen is open, with what was missing
+      h.onMissedNotice = (k) => _notice(Notice(t(k.why == 'off' ? 'host_missed_off' : 'host_missed_no_answer', {'id': fmtId(k.viewer)}), error: true, seconds: 8));
     }
     final a = audio;
     if (a != null) {
@@ -791,7 +793,7 @@ class ViewerController extends ChangeNotifier {
       _lookups[alias] = _Lookup(pwRaw, Timer(const Duration(seconds: 8), () {
         if (_lookups.remove(alias) == null) return;
         connectingLabel = '';
-        _setError(t('err_timeout'));
+        _setError(t('err_timeout_lookup'));
       }));
       connectingLabel = t('connecting');
       notifyListeners();
@@ -808,7 +810,7 @@ class ViewerController extends ChangeNotifier {
     if (!online) return _setError(t('err_not_connected'));
     if (pending != null || sess != null) return;
     final p = Pending(id, pw.isEmpty ? null : pw)..trust = key;
-    p.timer = Timer(_handshakeTimeout, () => _failPending(t('err_timeout')));
+    p.timer = Timer(_handshakeTimeout, () => _failPending(t(p.nonce != null ? 'err_timeout_ask' : 'err_timeout_silent')));
     pending = p;
     connectingLabel = t('connecting');
     notifyListeners();
@@ -843,7 +845,7 @@ class ViewerController extends ChangeNotifier {
     _setError(t('err_updating_wait'));
     p.timer = Timer(_updateRetryEvery, () {
       if (pending != p) return;
-      p.timer = Timer(_handshakeTimeout, () => _failPending(t('err_timeout')));
+      p.timer = Timer(_handshakeTimeout, () => _failPending(t(p.nonce != null ? 'err_timeout_ask' : 'err_timeout_silent')));
       if (online) {
         _send({'t': 'connect', 'to': p.to});
       } else if (!_retryUpdating(p, 'updating')) {

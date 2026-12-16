@@ -1,11 +1,14 @@
 package io.zakiai.zakilink
 
 import android.app.Activity
+import android.app.AppOpsManager
 import android.content.Context
 import android.content.Intent
 import android.media.projection.MediaProjectionManager
 import android.os.Handler
+import android.os.Build
 import android.os.Looper
+import android.os.Process
 import android.provider.Settings
 import androidx.core.content.ContextCompat
 import io.flutter.plugin.common.EventChannel
@@ -51,8 +54,22 @@ class HostBridge(private val activity: Activity) : EventChannel.StreamHandler {
             "status" -> {
                 val (w, h) = HostCapture.realSize(activity)
                 result.success(
-                    mapOf("accessibility" to (ZakiAccessibilityService.instance != null), "capture" to HostCapture.active, "w" to w, "h" to h)
+                    mapOf(
+                        "accessibility" to (ZakiAccessibilityService.instance != null),
+                        "restricted" to restrictedLikely(),
+                        "capture" to HostCapture.active,
+                        "w" to w,
+                        "h" to h,
+                    )
                 )
+            }
+            "openAppInfo" -> {
+                // the system's own page about this app: ⋮ -> «Allow restricted settings» is there
+                activity.startActivity(
+                    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.fromParts("package", activity.packageName, null))
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+                result.success(true)
             }
             "openAccessibility" -> {
                 activity.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
@@ -120,6 +137,36 @@ class HostBridge(private val activity: Activity) : EventChannel.StreamHandler {
         return true
     }
 
+    /**
+     * Android 13+ keeps «restricted settings» from an app that did not come from a store (an APK from the browser or a file manager):
+     * switching its accessibility service on says «App was denied access» until the person allows it, in the app's own info page. True when
+     * that is probably the case: the system says so itself (the app-op), or the app was installed outside a store and the service is still
+     * off. Only a hint for the guide; it never changes anything.
+     */
+    private fun restrictedLikely(): Boolean {
+        if (Build.VERSION.SDK_INT < 33) return false
+        if (ZakiAccessibilityService.instance != null) return false
+        try {
+            val ops = activity.getSystemService(Context.APP_OPS_SERVICE) as AppOpsManager
+            val mode = ops.unsafeCheckOpNoThrow("android:access_restricted_settings", Process.myUid(), activity.packageName)
+            if (mode == AppOpsManager.MODE_ALLOWED) return false
+            if (mode == AppOpsManager.MODE_IGNORED || mode == AppOpsManager.MODE_ERRORED) return true
+        } catch (_: Throwable) {
+            // an app-op this system does not know: go by where the app came from
+        }
+        return installedOutsideStore
+    }
+
+    // where the app came from never changes for an install: ask the system once
+    private val installedOutsideStore: Boolean by lazy {
+        try {
+            val src = activity.packageManager.getInstallSourceInfo(activity.packageName).installingPackageName
+            src == null || src !in STORES
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
     /** the app screen is closed: the sharing ends with it (a phone must not stay open with nobody looking at the app) */
     fun shutdown() {
         HostCapture.onFrame = null
@@ -130,6 +177,7 @@ class HostBridge(private val activity: Activity) : EventChannel.StreamHandler {
     }
 
     companion object {
+        private val STORES = setOf("com.android.vending", "com.sec.android.app.samsungapps", "com.huawei.appmarket", "com.amazon.venezia")
         private const val REQUEST_CODE = 4108
     }
 }

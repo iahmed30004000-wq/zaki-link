@@ -1,0 +1,32 @@
+/* the download page: no inline style, colours as tokens, one filled button */
+:root { --bg:#f4f8fa; --panel:#fff; --ink:#11222c; --muted:#5b6f7a; --line:#d6e0e6; --brand:#0e4c66; --on-brand:#fff; --hi:#e8a317; }
+@media (prefers-color-scheme: dark) {
+  :root { --bg:#0b1d27; --panel:#12303f; --ink:#e8f1f5; --muted:#9bb2bd; --line:#25485a; --brand:#17a5bf; --on-brand:#04202b; }
+}
+* { box-sizing: border-box; }
+body { margin:0; background:var(--bg); color:var(--ink); font:16px/1.7 system-ui,-apple-system,"Segoe UI",Tahoma,"Noto Naskh Arabic",sans-serif; }
+main { max-width: 640px; margin: 0 auto; padding: 24px 16px 48px; }
+.logo { display:block; margin: 8px auto 0; border-radius: 18px; }
+h1 { text-align:center; margin: 8px 0 0; font-size: 1.6rem; }
+h2 { margin: 0 0 8px; font-size: 1.2rem; }
+h3 { margin: 16px 0 4px; font-size: 1.05rem; }
+.lead { text-align:center; color: var(--muted); }
+.card { background:var(--panel); border:1px solid var(--line); border-radius:16px; padding:16px; margin-top:16px; }
+.muted { color: var(--muted); } .small { font-size: .875rem; }
+.primary { display:block; text-align:center; background:var(--brand); color:var(--on-brand); border-radius:14px; padding:14px 16px; font-weight:700; font-size:1.1rem; text-decoration:none; }
+.primary:focus-visible { outline: 3px solid var(--hi); outline-offset: 2px; }
+.n { display:inline-block; min-width:1.8em; height:1.8em; line-height:1.8em; text-align:center; border-radius:50%; background:var(--brand); color:var(--on-brand); margin-inline-end:6px; }
+.step { border-top: 1px solid var(--line); padding-bottom: 8px; }
+.step:first-of-type { border-top: 0; }
+.shot { width:100%; max-width:360px; display:block; margin: 8px auto 0; }
+.shot .bg { fill: var(--bg); stroke: var(--line); stroke-width: 2; }
+.shot .h { fill: var(--ink); font-size: 15px; font-weight: 700; }
+.shot .b { fill: var(--muted); font-size: 13px; }
+.shot .btn { fill: var(--panel); stroke: var(--line); stroke-width: 2; }
+.shot .btn.hi { fill: var(--brand); stroke: var(--brand); }
+.shot .bt { fill: var(--ink); font-size: 13px; }
+.shot .bt.hit { fill: var(--on-brand); font-weight: 700; }
+.shot .ring { fill: none; stroke: var(--hi); stroke-width: 3; stroke-dasharray: 5 4; }
+.honest { border-color: var(--hi); }
+.warn { border-color: var(--hi); }
+#dl-meta { word-break: break-all; direction: ltr; text-align: right; }
