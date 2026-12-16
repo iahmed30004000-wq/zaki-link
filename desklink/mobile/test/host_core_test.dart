@@ -105,9 +105,12 @@ void main() {
 
   group('trust this device', () {
     Future<String> trustOnce(Rig r, int v, {HostGrant g = HostGrant.control}) async {
-      r.answer = g;
-      r.core.trustNext(v); // the person ticked «trust this device» in the question
+      r.gate = Completer<HostGrant>(); // the question stays open while the person ticks the box
       await r.join(v);
+      r.core.trustNext(v); // the person ticked «trust this device» in the question
+      r.gate!.complete(g);
+      await r.settle();
+      r.gate = null;
       r.core.onText({'t': 'hello', 'from': v, 'name': 'لابتوب', 'caps': <String, Object?>{}});
       final m = r.sent.lastWhere((x) => x['t'] == 'ctrl' && x['op'] == 'trust');
       expect(m['to'], v);
