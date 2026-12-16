@@ -8,6 +8,10 @@ ENV NODE_ENV=production \
     # the relay only forwards bytes; a small heap is plenty and keeps RAM low
     NODE_OPTIONS=--max-old-space-size=128
 
+# Coolify passes the commit it builds from; /health shows its first 12 characters (empty when it does not)
+ARG SOURCE_COMMIT=
+ENV SOURCE_COMMIT=$SOURCE_COMMIT
+
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev && npm cache clean --force

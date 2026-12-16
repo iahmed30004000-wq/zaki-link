@@ -282,7 +282,7 @@ const server = http.createServer((req, res) => {
     // `features` lets a client (and a person looking at /health) tell an old relay from a new one without guessing; `commit` is what
     // Coolify builds from (SOURCE_COMMIT), when it says so.
     res.end(JSON.stringify({ ok: true, online: online.size, sessions: sessions.size, rssMB: Math.round(process.memoryUsage().rss / 1048576),
-      features: RELAY_FEATURES, commit: String(process.env.SOURCE_COMMIT || '').replace(/[^0-9a-f]/gi, '').slice(0, 12) || null }));
+      features: RELAY_FEATURES, commit: /^[0-9a-f]{7,40}$/i.test(process.env.SOURCE_COMMIT || '') ? process.env.SOURCE_COMMIT.slice(0, 12) : null }));
     return;
   }
   if (mobileHandler(req, res)) return;

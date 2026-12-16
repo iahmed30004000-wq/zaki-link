@@ -338,7 +338,7 @@ function onText(m) {
   switch (m.t) {
     case 'registered': onRegistered(m); break;
     case 'peer': onPeerState(m); break;
-    case 'pong': S.lastPong = Date.now(); if (S.pingAt) S.serverRtt = Math.round(performance.now() - S.pingAt); S.pingAt = 0; break;
+    case 'pong': S.pongs = (S.pongs || 0) + 1; S.lastPong = Date.now(); if (S.pingAt) S.serverRtt = Math.round(performance.now() - S.pingAt); S.pingAt = 0; break;
     case 'error': onServerError(m); break;
     case 'offline': if (!retryAuto()) failPending(t('err_offline')); break;
     case 'found': onFound(m); break;
@@ -434,9 +434,9 @@ function startConnect(rawId, opts = {}) {
     // (before user names): say so, instead of blaming the internet.
     const timer = setTimeout(() => {
       S.lookups.delete(alias);
-      const before = S.lastPong;
+      const before = S.pongs || 0, ws = S.ws;   // only pongs that come after this probe, on this same socket, count
       send({ t: 'ping' });
-      setTimeout(() => { if (S.pending || S.lookups.size) return; setConnecting(false); toast(t(S.lastPong > before ? 'err_relay_old' : 'err_timeout_lookup'), true); }, 3000);
+      setTimeout(() => { if (S.pending || S.lookups.size) return; setConnecting(false); toast(t((S.pongs || 0) > before && S.ws === ws ? 'err_relay_old' : 'err_timeout_lookup'), true); }, 3000);
     }, 8000);
     S.lookups.set(alias, { opts, timer });
     setConnecting(true);
