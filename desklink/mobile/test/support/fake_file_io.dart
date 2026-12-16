@@ -56,6 +56,14 @@ class FakeFileIO implements FileIO {
     return r;
   }
 
+  List<FakePicked> shared = [];
+  @override
+  Future<List<PickedFile>> takeShared() async {
+    final r = shared;
+    shared = [];
+    return r;
+  }
+
   @override
   Future<int?> freeBytes() async => free;
 

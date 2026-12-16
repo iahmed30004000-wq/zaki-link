@@ -13,6 +13,7 @@ import 'ui/connect_page.dart';
 import 'ui/host_page.dart';
 import 'ui/notice_layer.dart';
 import 'ui/session_page.dart';
+import 'ui/share_ask.dart';
 import 'ui/theme.dart';
 
 class ZakiApp extends StatefulWidget {
@@ -94,7 +95,14 @@ class _ZakiAppState extends State<ZakiApp> with WidgetsBindingObserver {
       theme: buildTheme(fontFamily: widget.fontFamily),
       builder: (context, child) => Directionality(
         textDirection: TextDirection.rtl,
-        child: HostAskLayer(host: c.host, files: c.hostFiles, child: VoiceAskLayer(controller: c, child: NoticeLayer(controller: c, child: child ?? const SizedBox()))),
+        child: HostAskLayer(
+          host: c.host,
+          files: c.hostFiles,
+          child: ShareAskLayer(
+            controller: c,
+            child: VoiceAskLayer(controller: c, child: NoticeLayer(controller: c, child: child ?? const SizedBox())),
+          ),
+        ),
       ),
       home: ListenableBuilder(
         listenable: c,

@@ -39,6 +39,9 @@ abstract class FileIO {
   /// The system file picker (several files). Empty when the person cancelled.
   Future<List<PickedFile>> pick();
 
+  /// Files other apps shared to this one («Share -> Zaki Link») that wait to be sent; asking takes them (an empty list the next time).
+  Future<List<PickedFile>> takeShared();
+
   /// Free bytes where received files go; null when unknown.
   Future<int?> freeBytes();
 
@@ -144,6 +147,7 @@ class FileTransfers extends ChangeNotifier {
   final Map<int, FileTransfer> _byTid = {};
   final List<FileTransfer> _items = [];
   static const _keep = 12; // finished entries kept in the list
+  static const _waitingOutMax = 20; // our offers the other side has not answered yet (each holds an open file)
 
   List<FileTransfer> get items => List.unmodifiable(_items);
   List<FileTransfer> get offers => [for (final x in _items) if (x.state == TransferState.offered) x];
@@ -215,17 +219,32 @@ class FileTransfers extends ChangeNotifier {
     } catch (_) {
       return say(t('file_pick_failed'), error: true);
     }
+    offerFiles(files);
+  }
+
+  /// Offers files that are already open (the picker's, or what another app shared): the other side's owner must accept each one.
+  /// What cannot go now is released and said.
+  int offerFiles(List<PickedFile> files) {
+    var offered = 0;
     for (final f in files) {
+      // a name another app chose is cleaned before it is shown or sent; no more than a few offers wait at once
+      if (_items.where((e) => e.out && e.state == TransferState.waiting).length >= _waitingOutMax) {
+        say(t('file_blocked_now', {'name': f.name}), error: true);
+        unawaited(f.release().catchError((_) {}));
+        continue;
+      }
       if (blocked() != null || f.size > maxBytes() || f.size < 0) {
         say(t(f.size > maxBytes() ? 'file_too_big' : 'file_blocked_now', {'name': f.name}), error: true);
         unawaited(f.release().catchError((_) {}));
         continue;
       }
-      final x = FileTransfer(tid: _newTid(), out: true, name: f.name, size: f.size)..source = f;
+      final x = FileTransfer(tid: _newTid(), out: true, name: sanitizeFileName(f.name, max: kFile.nameMax), size: f.size)..source = f;
       _add(x);
       sendJson({'t': 'file', 'op': 'offer', 'tid': x.tid, 'name': x.name, 'size': x.size});
       _armOfferTimer(x);
+      offered++;
     }
+    return offered;
   }
 
   Future<void> _stream(FileTransfer x) async {

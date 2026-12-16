@@ -82,6 +82,34 @@ class ChannelFileIO implements FileIO {
     ];
   }
 
+  /// Android told the app that files were shared to it («Share -> Zaki Link»): the app takes them now.
+  static void Function()? onShared;
+
+  static bool _wired = false;
+
+  /// Starts listening to Android's «something was shared to you» (once).
+  static void listenShared() {
+    if (_wired) return;
+    _wired = true;
+    _channel.setMethodCallHandler((call) async {
+      if (call.method == 'shared') onShared?.call();
+      return null;
+    });
+  }
+
+  @override
+  Future<List<PickedFile>> takeShared() async {
+    try {
+      final r = await _channel.invokeListMethod<Map<Object?, Object?>>('takeShared') ?? const [];
+      return [
+        for (final m in r)
+          _ChannelPicked(m['id']! as int, m['name']! as String, (m['size']! as num).toInt()),
+      ];
+    } catch (_) {
+      return const [];
+    }
+  }
+
   @override
   Future<int?> freeBytes() async {
     try {

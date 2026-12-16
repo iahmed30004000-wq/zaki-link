@@ -40,9 +40,75 @@ class FileBridge(private val activity: Activity) {
     private val ids = AtomicInteger(1)
     private var pickResult: MethodChannel.Result? = null
 
+    /** files other apps shared to this one (Share -> Zaki Link): opened already, waiting for the app to take them (see [takeShared]) */
+    private val shared = java.util.Collections.synchronizedList(ArrayList<Map<String, Any>>())
+    private val maxShared = 20
+    private val maxOpen = 40 // files open for sending at once, picked or shared
+
+    /**
+     * Android's «Share» to this app (ACTION_SEND / ACTION_SEND_MULTIPLE). Only `content://` addresses another app has granted us are
+     * opened (a `file://` address could point at this app's own private files), never our own providers, at most [maxShared] at
+     * once. Nothing is sent from here: the app decides whether a session can take them (and the other side must still accept).
+     * Returns true when the intent was a share (handled or refused).
+     */
+    fun onShareIntent(intent: Intent?, done: () -> Unit): Boolean {
+        if (intent == null) return false
+        val action = intent.action
+        if (action != Intent.ACTION_SEND && action != Intent.ACTION_SEND_MULTIPLE) return false
+        // anything another app puts in the intent may be broken (a null address, an unknown class): a bad share is dropped, never a crash
+        val safe: List<Uri> = try {
+            val uris = ArrayList<Uri?>()
+            @Suppress("DEPRECATION")
+            if (action == Intent.ACTION_SEND) {
+                uris.add(if (Build.VERSION.SDK_INT >= 33) intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java) else intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM))
+            } else {
+                val l = if (Build.VERSION.SDK_INT >= 33) intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java) else intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)
+                if (l != null) uris.addAll(l)
+            }
+            // handled once: a rotation or a restart must not offer the same files again
+            intent.action = null
+            intent.removeExtra(Intent.EXTRA_STREAM)
+            uris.filterNotNull().filter { shareable(it) }.take(maxShared)
+        } catch (_: Exception) {
+            intent.action = null
+            emptyList()
+        }
+        if (safe.isEmpty()) return true
+        worker.execute {
+            for (u in safe) {
+                // a hard limit on what is open at once (each is a file descriptor): a flood of shares cannot exhaust the app
+                if (sources.size >= maxOpen || shared.size >= maxShared) break
+                try {
+                    val s = openSource(u)
+                    val id = ids.getAndIncrement()
+                    sources[id] = s
+                    shared.add(mapOf("id" to id, "name" to s.name, "size" to s.size))
+                } catch (_: Exception) {
+                    // a file that cannot be opened is simply not offered
+                }
+            }
+            activity.runOnUiThread(done)
+        }
+        return true
+    }
+
+    /** Only a content:// address another app granted: never file://, never an address of this app's own providers (also through «userId@authority»). */
+    private fun shareable(u: Uri): Boolean {
+        if (u.scheme != "content") return false
+        val auth = u.authority ?: return false
+        if (auth.contains('@')) return false
+        @Suppress("DEPRECATION")
+        val info = activity.packageManager.resolveContentProvider(auth, 0) ?: return true // not a provider we can see: the grant decides
+        return info.packageName != activity.packageName
+    }
+
     fun handle(call: MethodCall, result: MethodChannel.Result) {
         when (call.method) {
             "pick" -> pick(result)
+            "takeShared" -> {
+                val out = synchronized(shared) { ArrayList(shared).also { shared.clear() } }
+                result.success(out)
+            }
             "free" -> run(result) {
                 StatFs((activity.getExternalFilesDir(null) ?: activity.filesDir).path).availableBytes
             }
@@ -159,7 +225,7 @@ class FileBridge(private val activity: Activity) {
         activity.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { c ->
             if (c.moveToFirst()) {
                 val ni = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                if (ni >= 0 && !c.isNull(ni)) name = c.getString(ni)
+                if (ni >= 0 && !c.isNull(ni)) name = c.getString(ni).take(255)
                 val si = c.getColumnIndex(OpenableColumns.SIZE)
                 if (si >= 0 && !c.isNull(si)) size = c.getLong(si)
             }
