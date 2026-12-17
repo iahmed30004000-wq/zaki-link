@@ -81,4 +81,19 @@ assert.equal(G.touchDecision({ ...T, k: 'mm', mode: 'ask' }), 'move');
 assert.equal(G.touchDecision(), null);
 ok('touch mode');
 
+// «host first»: while the person at the PC moves the mouse, the viewers' pointer waits; releases and keys never wait; OFF by default
+const HF = { enabled: true, idleMs: 200, hold: 1500 };
+assert.equal(G.hostFirstDecision({ ...HF, k: 'mm' }), 'drop');
+assert.equal(G.hostFirstDecision({ ...HF, k: 'md' }), 'drop');
+assert.equal(G.hostFirstDecision({ ...HF, k: 'wh' }), 'drop');
+assert.equal(G.hostFirstDecision({ ...HF, k: 'mu' }), 'ok', 'a button must not stay stuck');
+assert.equal(G.hostFirstDecision({ ...HF, k: 'kd' }), 'ok');
+assert.equal(G.hostFirstDecision({ ...HF, k: 'ku' }), 'ok');
+assert.equal(G.hostFirstDecision({ ...HF, k: 'mm', idleMs: 1500 }), 'ok', 'the person stopped long enough');
+assert.equal(G.hostFirstDecision({ ...HF, k: 'mm', idleMs: 1e13 }), 'ok', 'nobody there');
+assert.equal(G.hostFirstDecision({ ...HF, k: 'mm', enabled: false }), 'ok', 'OFF by default');
+assert.equal(G.hostFirstDecision(), 'ok');
+assert.equal(G.holdMs(1), 300); assert.equal(G.holdMs(99999), 10000); assert.equal(G.holdMs('x'), 1500); assert.equal(G.holdMs(2000), 2000);
+ok('host first');
+
 console.log('mvgate: all passed');

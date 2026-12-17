@@ -18,6 +18,7 @@ mod helper_shared;
 mod helper_client;
 mod h264;
 mod input;
+mod local;
 mod overlay;
 mod own_window;
 mod picture;
@@ -271,6 +272,12 @@ fn release_all_input(state: State<AppState>) {
 
 /// «Touch mode» (several viewers on; the person at this PC switched it on in Settings): one more viewer acts as a finger. The decision
 /// who may is made in ui/mv-gate.js. It is never made on the lock screen / UAC (the helper there has no touch): every finger is lifted instead.
+/// ms since the person at this PC last moved the real mouse (u64::MAX = never); the UI uses it for «host first» (ui/mv-gate.js).
+#[tauri::command]
+fn local_idle_ms() -> u64 {
+    local::idle_ms()
+}
+
 #[tauri::command]
 fn set_touch_mode(on: bool) {
     touch::set_on(on);
@@ -725,6 +732,7 @@ fn main() {
             inject_input,
             inject_touch,
             set_touch_mode,
+            local_idle_ms,
             release_all_input,
             file_open_write,
             file_write_chunk,
