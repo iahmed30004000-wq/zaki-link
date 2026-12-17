@@ -1268,6 +1268,7 @@ function mvTouchSlot(s) {
   return null;
 }
 function mvFinger(s, ev) {
+  if (!S.mvTouch) return;   // OFF (the default): nothing at all
   const phase = ZLMv.touchDecision({ enabled: S.mvEnabled, touch: S.mvTouch, holder: S.controller, id: s.id, control: s.perms.control, k: ev.k, b: ev.b });
   if (!phase || (phase === 'move' && !s.touching) || (phase === 'up' && !s.touching)) return;
   const id = mvTouchSlot(s);
@@ -1540,6 +1541,7 @@ function mvSync() {   // after anybody joined / left / went away: the control mu
 function mvSetHolder(id) {
   if (S.controller === id) return;
   S.controller = id; S.controllerAt = Date.now(); S.mvHostHeld = id === null; S.mvAsks.delete(id);
+  for (const x of S.sessions.values()) x.touching = false;   // Rust lifts every finger below
   invoke('release_all_input').catch(() => {});   // never leave the previous holder's keys held
   audit('control handed over: ' + (id === null ? 'this PC' : maskId(id)));
   renderHostPeers(); scheduleCursors(); broadcastCtlState();
@@ -1562,6 +1564,7 @@ function mvSetControl(id, on) {
   const s = S.sessions.get(id);
   if (!S.mvEnabled || s?.role !== 'host') return;
   s.perms.control = !!on;
+  if (!on) mvFingerLift(s);
   if (!on && S.controller === id) { mvSetHolder(null); return; }
   renderHostPeers(); if (s.caps?.mv) sendTo(s, mvState(s));
 }
@@ -3081,8 +3084,9 @@ $('#dlg-settings').addEventListener('close', () => {
     S.mvPointers = $('#set-mvptr').checked; store.set('mvptr', S.mvPointers);
     S.mvMode = ZLMv.normMode($('#set-mvmode').value); store.set('mvmode', S.mvMode);
     S.mvLabels = $('#set-mvlbl').checked; store.set('mvlbl', S.mvLabels);
+    const wasTouch = S.mvTouch && was;
     S.mvTouch = $('#set-mvtouch').checked; store.set('mvtouch', S.mvTouch);
-    if (!S.mvTouch || !S.mvEnabled) invoke('release_all_input').catch(() => {});   // fingers off when the mode goes off
+    if (wasTouch && !(S.mvTouch && $('#set-mv').checked)) { for (const x of S.sessions.values()) x.touching = false; invoke('release_all_input').catch(() => {}); }   // fingers off when the mode goes off (and only then)
     if (was !== S.mvEnabled) audit('several viewers ' + (S.mvEnabled ? 'on' : 'off'));
     mvApply(was);
     if (was !== S.mvEnabled) broadcastCaps();

@@ -96,7 +96,7 @@ static TABLE: Mutex<Table> = Mutex::new([None; MAX_CONTACTS]);
 
 pub fn apply(g: Geometry, id: u8, phase: &str, nx: f64, ny: f64) {
     let (Some(phase), Some(pt)) = (Phase::parse(phase), pixel(g, nx, ny)) else { return };
-    let list = plan(&mut TABLE.lock().unwrap(), id as usize, phase, pt);
+    let list = plan(&mut TABLE.lock().unwrap_or_else(|e| e.into_inner()), id as usize, phase, pt);
     #[cfg(windows)]
     win::inject(&list);
     #[cfg(not(windows))]
@@ -104,7 +104,7 @@ pub fn apply(g: Geometry, id: u8, phase: &str, nx: f64, ny: f64) {
 }
 
 pub fn release_all() {
-    let list = plan_release(&mut TABLE.lock().unwrap());
+    let list = plan_release(&mut TABLE.lock().unwrap_or_else(|e| e.into_inner()));
     #[cfg(windows)]
     win::inject(&list);
     #[cfg(not(windows))]
