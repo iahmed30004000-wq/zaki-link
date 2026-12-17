@@ -236,12 +236,14 @@ class ViewerController extends ChangeNotifier {
       h.core.onFile = (from, m) {
         if (from == _hostPeer) hostFiles.onMessage(m); // one viewer at a time on a phone: the transfers belong to it
       };
-      h.core.onPeerDown = (id) => hostFiles.cancelAll(notify: false); // pieces lost with the line would corrupt a file
+      h.core.onPeerDown = (id) {
+        if (id == _hostPeer) hostFiles.cancelAll(notify: false); // pieces lost with the line would corrupt a file (the transfers belong to the first viewer)
+      };
       h.onChatNotice = (who, text) => _notice(Notice(t('host_chat_new', {'who': who, 'text': text.length > 80 ? '${text.substring(0, 80)}…' : text}), seconds: 5));
       h.core.onEnded = (id) {
-        hostFiles.cancelAll(notify: false); // a piece lost with the viewer would corrupt the file
         audio?.endPeer(id);
-      }; // a viewer of ours left: its call and its sound stop with it
+      };
+      h.core.onFilesPeerEnded = () => hostFiles.cancelAll(notify: false); // a piece lost with the viewer would corrupt the file // a viewer of ours left: its call and its sound stop with it
       // a trusted device came in with no question: the person is told which one
       h.onTrustedNotice = (id) => _notice(Notice(t('host_trusted_in', {'id': fmtId(id)}), seconds: 8));
       // somebody knocked and could not get in (sharing off / nobody answered): a short message on whatever screen is open, with what was missing
