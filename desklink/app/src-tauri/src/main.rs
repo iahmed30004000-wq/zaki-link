@@ -270,14 +270,13 @@ fn release_all_input(state: State<AppState>) {
     state.secure.release();
 }
 
-/// «Touch mode» (several viewers on; the person at this PC switched it on in Settings): one more viewer acts as a finger. The decision
-/// who may is made in ui/mv-gate.js. It is never made on the lock screen / UAC (the helper there has no touch): every finger is lifted instead.
 /// ms since the person at this PC last moved the real mouse (u64::MAX = never); the UI uses it for «host first» (ui/mv-gate.js).
 #[tauri::command]
 fn local_idle_ms() -> u64 {
     local::idle_ms()
 }
 
+/// «Touch mode» (several viewers on; the person at this PC switched it on in Settings): the switch the UI pushes. While it is off, `inject_touch` refuses everything.
 #[tauri::command]
 fn set_touch_mode(on: bool) {
     touch::set_on(on);

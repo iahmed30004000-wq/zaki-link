@@ -148,6 +148,9 @@ mod win {
         });
         let mut infos: Vec<POINTER_TOUCH_INFO> = Vec::with_capacity(list.len());
         for &(id, kind, (x, y)) in list {
+            if kind != Kind::Up {
+                crate::local::note_injected((x, y)); // Windows may move its real cursor with a finger: that is not the person at this PC
+            }
             let mut t: POINTER_TOUCH_INFO = unsafe { std::mem::zeroed() };
             t.pointerInfo.pointerType = PT_TOUCH;
             t.pointerInfo.pointerId = id as u32;
