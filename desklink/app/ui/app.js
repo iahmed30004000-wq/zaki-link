@@ -1247,7 +1247,10 @@ function onRemoteInput(m, s) {
   }
   if (ev.k === 'mm') { s.cursor = { x: ev.x, y: ev.y }; scheduleCursors(); }
   // «host first» (OFF by default): the person at this PC moves the real mouse → the pointer from viewers waits until they stop
-  if (S.hostFirst && ZLMv.hostFirstDecision({ enabled: true, idleMs: Date.now() - S.localLastAt, hold: S.hostFirstMs, k: ev.k }) === 'drop') return;
+  if (S.hostFirst) {
+    if (ev.k === 'mu' && s.mdDropped) { s.mdDropped = false; return; }   // its press was held back: its release has nothing to release
+    if (ZLMv.hostFirstDecision({ enabled: true, idleMs: Date.now() - S.localLastAt, hold: S.hostFirstMs, k: ev.k }) === 'drop') { if (ev.k === 'md') s.mdDropped = true; return; }
+  }
   if (S.mvEnabled) {   // several viewers: the real mouse belongs to the one who was given it (never to whoever moves)
     if (ZLMv.inputDecision({ enabled: true, holder: S.controller, id: s.id, control: s.perms.control }) !== 'ok') {
       mvFinger(s, ev);   // «touch mode»: whoever does not hold the mouse acts as a finger (off by default)
@@ -1571,7 +1574,6 @@ function mvSetControl(id, on) {
   if (!on && S.controller === id) { mvSetHolder(null); return; }
   renderHostPeers(); if (s.caps?.mv) sendTo(s, mvState(s));
 }
-// the switch / mode / labels were changed in Settings: everybody learns the new state; turning it off puts everything back as it was
 // «host first»: ask Rust now and then how long ago the person at this PC moved the mouse (only while the switch is on and somebody is connected)
 let hostFirstTimer = null;
 function hostFirstSync() {
@@ -1584,6 +1586,7 @@ function hostFirstSync() {
   } else if (!want && hostFirstTimer) { clearInterval(hostFirstTimer); hostFirstTimer = null; S.localLastAt = 0; }
 }
 function pushTouchMode() { invoke('set_touch_mode', { on: S.mvEnabled && S.mvTouch }).catch(() => {}); }
+// the switch / mode / labels were changed in Settings: everybody learns the new state; turning it off puts everything back as it was
 function mvApply(was) {
   pushTouchMode();
   if (S.mvEnabled) { mvSync(); broadcastRoster(); }
@@ -3814,6 +3817,7 @@ window.addEventListener('beforeunload', () => { for (const id of S.sessions.keys
   applyI18n();
   applyPtrSize();
   pushTouchMode();
+  hostFirstSync();
   migrateContacts();
   renderIdentity();
   try { S.deviceName = await invoke('device_name'); } catch { /* ignore */ }

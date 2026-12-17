@@ -4,16 +4,19 @@
 //!
 //! Our own injected moves must not count as local: every position we inject is remembered (a short ring), and a cursor position that
 //! matches one of them (within a few pixels: absolute coordinates are rounded) is ours. Anything else that moved the cursor is a person.
+#![cfg_attr(not(windows), allow(dead_code))]
 use std::sync::Mutex;
 
 pub const TOLERANCE: i32 = 3;
 const RING: usize = 24;
+const STALE_MS: u64 = 1000;
 
 #[derive(Default)]
 pub struct Watch {
     last_seen: Option<(i32, i32)>,
     injected: Vec<(i32, i32)>,
     local_at: Option<u64>,
+    last_at: Option<u64>, // when `seen` last ran: after a long gap the old position means nothing
 }
 
 fn near(a: (i32, i32), b: (i32, i32)) -> bool {
@@ -31,6 +34,11 @@ impl Watch {
 
     /// the cursor is at `pos` at time `now` (ms, any steady clock)
     pub fn seen(&mut self, pos: (i32, i32), now: u64) {
+        if self.last_at.map_or(true, |t| now.saturating_sub(t) > STALE_MS) {
+            self.last_seen = None; // a new look (first poll, or the polling was off for a while): nothing to compare with
+            self.injected.clear();
+        }
+        self.last_at = Some(now);
         let moved = self.last_seen.map_or(false, |p| p != pos);
         self.last_seen = Some(pos);
         if moved && !self.injected.iter().any(|&i| near(i, pos)) {
@@ -45,7 +53,7 @@ impl Watch {
     }
 }
 
-static WATCH: Mutex<Watch> = Mutex::new(Watch { last_seen: None, injected: Vec::new(), local_at: None });
+static WATCH: Mutex<Watch> = Mutex::new(Watch { last_seen: None, injected: Vec::new(), local_at: None, last_at: None });
 
 fn clock_ms() -> u64 {
     use std::sync::OnceLock;
@@ -123,6 +131,16 @@ mod tests {
         w.seen((5, 500), 1000);
         assert_eq!(w.idle(1000), 0);
         assert!(w.injected.is_empty());
+    }
+
+    #[test]
+    fn a_long_gap_between_looks_forgets_the_old_position() {
+        let mut w = Watch::default();
+        w.seen((0, 0), 0);
+        w.seen((900, 900), 5000); // polling was off, the cursor is simply somewhere else now
+        assert_eq!(w.idle(5000), u64::MAX);
+        w.seen((10, 10), 5100);
+        assert_eq!(w.idle(5100), 0);
     }
 
     #[test]
