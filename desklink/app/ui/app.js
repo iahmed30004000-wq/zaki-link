@@ -97,7 +97,7 @@ const S = {
   // session recording (rec-gate.js, recorder.rs): OFF by default, every value comes from Settings
   recEnabled: store.get('rec', false), recFps: store.get('recfps', ZLRec.DEFAULTS.fps), recSegMin: store.get('recseg', ZLRec.DEFAULTS.segmentMin), recCapMb: store.get('reccap', ZLRec.DEFAULTS.capMb),
   // more than one mouse (mv-gate.js): OFF by default, every value comes from Settings
-  mvEnabled: store.get('mv', ZLMv.DEFAULTS.enabled) === true, mvMax: ZLMv.limits.max(store.get('mvmax', ZLMv.DEFAULTS.max)), mvPointers: store.get('mvptr', ZLMv.DEFAULTS.pointers) !== false, mvTouch: store.get('mvtouch', ZLMv.DEFAULTS.touch) === true, hostFirst: store.get('hostfirst', false) === true, hostFirstMs: ZLMv.holdMs(store.get('hostfirstms', ZLMv.HOLD.def)), localLastAt: 0,
+  mvEnabled: store.get('mv', ZLMv.DEFAULTS.enabled) === true, mvMax: ZLMv.limits.max(store.get('mvmax', ZLMv.DEFAULTS.max)), mvPointers: store.get('mvptr', ZLMv.DEFAULTS.pointers) !== false, mvTouch: store.get('mvtouch', ZLMv.DEFAULTS.touch) === true, hostFirst: store.get('hostfirst', true) !== false, hostFirstMs: ZLMv.holdMs(store.get('hostfirstms', ZLMv.HOLD.def)), localLastAt: 0,
   mvMode: ZLMv.normMode(store.get('mvmode', ZLMv.DEFAULTS.mode)), mvLabels: store.get('mvlbl', ZLMv.DEFAULTS.labels) !== false, mvAsks: new Set(), mvHostHeld: false,
   ptrSize: clampPtr(store.get('ptrsize', 0.6)),   // size of the other viewers' pointers, 1 = the old size; Settings, remembered per device
   recOn: false, recSince: 0, recKey: '', recWhy: '', recFailed: false, recErr: '', recLastAt: 0, recPend: null, recTimer: null,
