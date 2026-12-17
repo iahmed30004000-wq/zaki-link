@@ -48,12 +48,21 @@
     return null;
   }
 
+  // «host first» (OFF by default): while the person at this PC has moved the real mouse within the last `holdMs`, what viewers send for the pointer waits.
+  // The release of a button and the keyboard are never held back (a button must not stay stuck). 'drop' | 'ok'.
+  const HOLD = { min: 300, max: 10000, def: 1500 };
+  const holdMs = (v) => { const n = Math.round(Number(v)); return Number.isFinite(n) ? Math.min(HOLD.max, Math.max(HOLD.min, n)) : HOLD.def; };
+  function hostFirstDecision({ enabled, idleMs, hold, k } = {}) {
+    if (enabled !== true || !(k === 'mm' || k === 'md' || k === 'wh')) return 'ok';
+    return Number(idleMs) < holdMs(hold) ? 'drop' : 'ok';
+  }
+
   const mayRelease = ({ holder, id } = {}) => holder != null && holder === id;
 
   // optional fields added to roster / cursors messages: none at all while OFF
   const extras = ({ enabled, labels } = {}) => (enabled === true && labels === false ? { lbl: false } : {});
 
-  const api = { DEFAULTS, limits, normMode, maxViewers, canAdmit, inputDecision, autoHolder, takeDecision, mayRelease, extras, touchDecision };
+  const api = { DEFAULTS, limits, normMode, maxViewers, canAdmit, inputDecision, autoHolder, takeDecision, mayRelease, extras, touchDecision, hostFirstDecision, holdMs, HOLD };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.ZLMv = api;
 })(typeof self !== 'undefined' ? self : this);

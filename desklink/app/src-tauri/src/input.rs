@@ -133,6 +133,7 @@ pub fn apply(held: &HeldState, geo: Geometry, ev: InputEvent) {
     match ev {
         InputEvent::MouseMove { x, y } => {
             if let Some(pt) = win::move_to(geo, x, y) {
+                crate::local::note_injected(pt);
                 held.own.moved(pt);
             }
         }
