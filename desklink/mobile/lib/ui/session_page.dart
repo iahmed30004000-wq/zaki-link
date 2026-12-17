@@ -230,6 +230,15 @@ class _SessionPageState extends State<SessionPage> {
       ),
       if (control)
         MenuEntry(
+          id: 'drag',
+          icon: Icons.open_with,
+          label: t('m_drag'),
+          detail: t(c.dragMode ? 'drag_on' : 'drag_off'),
+          active: c.dragMode,
+          onTap: act(c.toggleDragMode),
+        ),
+      if (control)
+        MenuEntry(
           id: 'pointer',
           icon: Icons.near_me,
           label: t('m_pointer'),

@@ -469,7 +469,7 @@ void main() {
       await boot(tester, control: false);
       await enterSession(tester);
       await openMenu(tester);
-      for (final id in ['keyboard', 'keys', 'mouse', 'clip', 'pointer']) {
+      for (final id in ['keyboard', 'keys', 'mouse', 'clip', 'pointer', 'drag']) {
         expect(find.byKey(ValueKey('menu-$id')), findsNothing, reason: id);
       }
       for (final id in ['screens', 'shot', 'settings', 'end']) {
@@ -1394,6 +1394,8 @@ void main() {
     await openMenu(tester);
     expect(find.byKey(const ValueKey('menu-blank')), findsOneWidget, reason: 'on by default');
     expect(find.text(t('m_blank')), findsOneWidget);
+    await tester.ensureVisible(find.byKey(const ValueKey('menu-blank')));
+    await tester.pump();
     await tester.tap(find.byKey(const ValueKey('menu-blank')));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
@@ -1406,6 +1408,8 @@ void main() {
     expect(c.sess!.blanked, isTrue);
     await openMenu(tester);
     expect(find.text(t('m_blank_show')), findsOneWidget, reason: 'now the entry brings the screen back');
+    await tester.ensureVisible(find.byKey(const ValueKey('menu-blank')));
+    await tester.pump();
     await tester.tap(find.byKey(const ValueKey('menu-blank')));
     await tester.pump();
     expect(pc.received.where((m) => m['t'] == 'ctrl' && m['op'] == 'blank').last['on'], isFalse);

@@ -9,6 +9,8 @@
 // TRACKPAD mode (phones): a virtual cursor is moved by finger deltas.
 //   1 finger tap = left click | 2 finger tap = right click | long press = right click
 //   double tap, then hold and drag = left drag | pinch = local zoom
+//   DRAG MODE (switched on from the menu): the moment a one-finger touch starts to MOVE the left button goes down and the finger drags
+//   what is under the pointer; lifting drops it. A tap is still a click, a held touch still a right click, two fingers still scroll / pinch.
 //   2 fingers dragging: zoom 1 -> host wheel | zoomed in -> pans the zoomed picture locally
 // DIRECT mode (tablets): the finger position IS the pointer position.
 // A pressed button is ALWAYS paired with a release, also on cancel.
@@ -178,6 +180,22 @@ class GestureEngine {
   Rect get _vp => _viewport?.call() ?? base();
 
   TouchMode get mode => _mode;
+  bool _dragMode = false;
+  bool get dragMode => _dragMode;
+
+  /// Drag mode: a touch presses the left button at once and the finger drags what is under the pointer (a file, a window), without
+  /// having to time a double tap. A tap without moving is still a click. Turning it off lets go of anything held.
+  void setDragMode(bool on) {
+    if (_dragMode == on) return;
+    _dragMode = on;
+    final held = _held.isNotEmpty;
+    _pointers.clear();
+    _s = null;
+    _lastTap = null;
+    _liftAll();
+    if (held) emit(const Release()); // only when something was held: a toggle from the menu does not send a needless «let go of everything»
+  }
+
   void setMode(TouchMode m) {
     _mode = m;
     cancel();
@@ -332,6 +350,11 @@ class GestureEngine {
         if (_mode == TouchMode.direct && !s.armed) {
           final n = norm(p.x0, p.y0);
           _moveTo(n.x, n.y);
+          _press(0);
+          s.dragging = true;
+        } else if (_dragMode && !s.armed) {
+          // drag mode (trackpad): the button goes down when the finger STARTS to move, not when it lands: a second finger that comes
+          // down for a scroll / pinch / right-click never leaves a stray left click on the host
           _press(0);
           s.dragging = true;
         }
