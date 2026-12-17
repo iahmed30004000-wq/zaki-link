@@ -61,6 +61,7 @@ class HostSession {
   final int id;
   HostGrant grant; // the person may take the touch away from one viewer while it is in (only with «more than one person» on)
   final String color; // the pointer's colour for the others (`roster`)
+  int lastTakeAt = 0;
   bool wantFrame = false; // a picture was ready while this viewer's line was full: it gets one when it acknowledges
   bool pointed = false; // it moved its pointer at least once (only then is it drawn for the others)
   bool mv = false; // this viewer understands the messages about who holds the control (its hello said so)
@@ -114,6 +115,7 @@ class HostCore {
   static const int maxPending = 8; // handshakes open at once
   static const int lockMs = 60000;
   static const int maxViewers = 1; // one person at a time on a phone, unless the person switched «more than one person» on
+  static final RegExp _lineBreakers = RegExp(r'[\u0000-\u001f\u007f\u200e\u200f\u202a-\u202e\u2066-\u2069]+');
   static const Map<String, Object?> caps = {'v': 2, 'h264': false, 'rtc': false, 'fa': true, 'aq': false, 'rec': false, 'rc': true};
 
   // ---------------------------------------------------------------- more than one person (OFF by default; every value comes from Settings)
@@ -394,11 +396,16 @@ class HostCore {
         final s = _sessions[from];
         if (s == null) return;
         final c = m['caps'];
+        final again = s.hello; // a repeated hello must not make everybody redraw again and again
         s.hello = true;
         s.fa = c is Map && c['fa'] == true;
         s.mv = c is Map && c['mv'] != null && c['mv'] != false && c['mv'] != 0;
         final n = m['name'];
-        if (n is String) s.name = n.length > 60 ? n.substring(0, 60) : n;
+        if (n is String) {
+          // plain text on one line, like a chat line: the name is shown to the other people in the room
+          final clean = n.replaceAll(_lineBreakers, ' ').replaceAll(RegExp(r' {2,}'), ' ').trim();
+          s.name = clean.length > 60 ? clean.substring(0, 60) : clean;
+        }
         if (_trustNext.remove(from)) {
           _offerTrust(s);
         } else {
@@ -408,7 +415,7 @@ class HostCore {
             onTrustChanged?.call();
           }
         }
-        if (mvOn) {
+        if (mvOn && !again) {
           _broadcastRoster(); // its name is known now
           _sendCtlState(s);
           _sendCursors(force: true);
@@ -436,6 +443,7 @@ class HostCore {
         final s = _sessions[from];
         final t = m['text'];
         if (s == null || !s.control || t is! String || t.length > 20000) return;
+        if (mvOn && mvInputDecision(holder: _holder, id: from, control: s.control) != 'ok') return; // only whoever touches the phone fills its clipboard
         s.input.setClip(t);
         platform.input([
           {'op': 'clip', 's': t},
@@ -458,7 +466,7 @@ class HostCore {
         final tx = m['text'];
         if (cs == null || tx is! String) return;
         // plain text on one line: control and direction-override characters are spaces, so a line cannot imitate another sender
-        final line = tx.replaceAll(RegExp(r'[\u0000-\u001f\u007f\u200e\u200f\u202a-\u202e\u2066-\u2069]+'), ' ').replaceAll(RegExp(r' {2,}'), ' ').trim();
+        final line = tx.replaceAll(_lineBreakers, ' ').replaceAll(RegExp(r' {2,}'), ' ').trim();
         if (line.isEmpty) return;
         onChat?.call(from, line.length > 2000 ? line.substring(0, 2000) : line);
       case 'ctrl':
@@ -520,6 +528,7 @@ class HostCore {
     if (s == null) return;
     s.peerDown = down;
     if (down) {
+      if (mvOn && _holder == from) _setHolder(null); // a holder whose line is gone does not keep the touch from everybody else
       onPeerDown?.call(from);
       s.input.release();
       s.flow.flush();
@@ -569,7 +578,7 @@ class HostCore {
 
   void _broadcastRoster() {
     if (!mvOn) return;
-    final list = [for (final s in _sessions.values) {'id': s.id, 'name': s.name, 'color': s.color}];
+    final list = [for (final s in _sessions.values) {'id': s.id, 'name': mvLabels ? s.name : '', 'color': s.color}];
     for (final s in _sessions.values) {
       if (s.mv && !s.peerDown) send({'t': 'roster', 'to': s.id, 'list': list, if (!mvLabels) 'lbl': false});
     }
@@ -625,7 +634,11 @@ class HostCore {
       send({'t': 'ctrl', 'to': s.id, 'op': 'ctl_denied', 'reason': 'off'});
       return;
     }
-    final d = mvTakeDecision(mode: mvMode, control: s.control, holder: _holder, id: s.id);
+    final t = _now();
+    if (t - s.lastTakeAt < 500) return; // a viewer pressing again and again does not make everybody redraw again and again
+    s.lastTakeAt = t;
+    var d = mvTakeDecision(mode: mvMode, control: s.control, holder: _holder, id: s.id);
+    if (d == 'grant' && _hostHeld && _holder == null) d = 'ask'; // the person took the touch for themselves: nobody takes it from them, they give it
     if (d == 'grant') {
       _setHolder(s.id);
     } else if (d == 'ask') {
@@ -665,11 +678,13 @@ class HostCore {
     s.grant = on && platform.controlReady ? HostGrant.control : HostGrant.view;
     if (!s.control) {
       s.input.release();
+      s.files = false; // watch-only means no files either
       if (_holder == id) {
         _setHolder(null);
         return;
       }
     }
+    _mvSync(); // a lone viewer given the touch back holds it at once
     _sendCtlState(s);
     _changed();
   }
@@ -682,7 +697,14 @@ class HostCore {
       for (final s in _sessions.values) {
         if (s.mv && !s.peerDown) send({'t': 'ctrl', 'to': s.id, 'op': 'ctl_state', 'off': true});
       }
-      // one person at a time again: the first one who came stays
+      // one person at a time again: the first one who came stays — with the touch only if it was the one touching a moment ago
+      if (_sessions.isNotEmpty) {
+        final first = _sessions.values.first;
+        if (_hostHeld || _holder != first.id) {
+          first.grant = HostGrant.view;
+          first.files = false;
+        }
+      }
       for (final s in _sessions.values.skip(1).toList()) {
         _endSession(s.id, 'closed', notify: true);
       }

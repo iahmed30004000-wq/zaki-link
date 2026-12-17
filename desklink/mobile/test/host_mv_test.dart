@@ -224,6 +224,63 @@ void main() {
     expect(r.to(8, 'ctrl', 'ctl_state'), isEmpty);
   });
 
+
+  test('only the holder fills the phone clipboard', () async {
+    final r = _Rig();
+    await r.join(7);
+    await r.join(8);
+    r.core.onText({'t': 'clip', 'from': 8, 'text': 'not yours'});
+    expect(r.platform.cmds.where((c) => c['op'] == 'clip'), isEmpty);
+    r.core.onText({'t': 'clip', 'from': 7, 'text': 'mine'});
+    expect(r.platform.cmds.where((c) => c['op'] == 'clip').length, 1);
+  });
+
+  test('mode «ask» while the person holds the touch: a viewer\'s «take» waits for the person', () async {
+    final r = _Rig();
+    await r.join(7);
+    await r.join(8);
+    r.core.mvHostTake();
+    r.now += 1000;
+    r.core.onText({'t': 'ctrl', 'from': 8, 'op': 'ctl_take'});
+    expect(r.core.holder, isNull);
+    expect(r.core.asked, {8});
+  });
+
+  test('turning it OFF when the first viewer was not the one touching: it stays, but only watching', () async {
+    final r = _Rig();
+    await r.join(7);
+    await r.join(8);
+    r.core.onText({'t': 'ctrl', 'from': 8, 'op': 'ctl_take'});
+    r.core.mvOn = false;
+    r.core.mvApply(was: true);
+    expect(r.core.sessions.single.id, 7);
+    expect(r.core.sessions.single.control, isFalse);
+  });
+
+  test('names off: nobody is sent another person\'s name; a name with control characters is cleaned', () async {
+    final r = _Rig();
+    r.core.mvLabels = false;
+    await r.join(7, name: 'a\u202eb\nc');
+    await r.join(8, name: 'x');
+    final list = r.to(8, 'roster').last['list'] as List;
+    expect(list.every((e) => (e as Map)['name'] == ''), isTrue);
+    expect(r.to(8, 'roster').last['lbl'], false);
+    expect(r.core.sessions.first.name, 'a b c');
+  });
+
+  test('a watch-only viewer loses its files; a repeated «take» within half a second is ignored', () async {
+    final r = _Rig(mode: 'host');
+    r.core.filesAllowed = () => true;
+    await r.join(7);
+    await r.join(8);
+    r.core.mvSetControl(7, false);
+    expect(r.core.fileChunkOk(7), isFalse);
+    r.core.onText({'t': 'ctrl', 'from': 8, 'op': 'ctl_take'});
+    final n = r.sent.length;
+    r.core.onText({'t': 'ctrl', 'from': 8, 'op': 'ctl_take'});
+    expect(r.sent.length, n, reason: 'the second press right after the first says nothing');
+  });
+
   test('the pure decisions', () {
     expect(mvCapacity(on: false, max: 8), 1);
     expect(mvCapacity(on: true, max: 99), 8);
