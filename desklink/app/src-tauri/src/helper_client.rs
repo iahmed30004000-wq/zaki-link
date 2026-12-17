@@ -672,6 +672,9 @@ impl SecureCtl {
 
     /// The helper reported a desktop change: lift what the side that just lost the input still holds.
     fn on_desktop(&self, secure: bool, held: &HeldState) {
+        if secure {
+            crate::touch::release_all(); // a finger cannot follow onto the lock screen / UAC: lift them before they become ghosts
+        }
         if let Some(Side::Local) = self.router.lock().unwrap().on_desktop(secure) {
             input::release_all(held);
         }

@@ -1269,12 +1269,13 @@ function mvTouchSlot(s) {
 }
 function mvFinger(s, ev) {
   if (!S.mvTouch) return;   // OFF (the default): nothing at all
-  const phase = ZLMv.touchDecision({ enabled: S.mvEnabled, touch: S.mvTouch, holder: S.controller, id: s.id, control: s.perms.control, k: ev.k, b: ev.b });
+  const phase = ZLMv.touchDecision({ enabled: S.mvEnabled, touch: S.mvTouch, mode: S.mvMode, holder: S.controller, id: s.id, control: s.perms.control, k: ev.k, b: ev.b });
   if (!phase || (phase === 'move' && !s.touching) || (phase === 'up' && !s.touching)) return;
   const id = mvTouchSlot(s);
   if (id === null) return;
+  if (!s.cursor && phase === 'down') return;   // a click before its first pointer move has no place to land
   const c = s.cursor ?? { x: 0, y: 0 };
-  if (phase === 'down') s.touching = true;
+  if (phase === 'down') { if (!s.touching) audit('touch mode: ' + maskId(s.id) + ' acts as a finger'); s.touching = true; }
   if (phase === 'up') s.touching = false;
   invoke('inject_touch', { id, phase, x: c.x, y: c.y }).catch(() => {});
 }
@@ -1569,7 +1570,9 @@ function mvSetControl(id, on) {
   renderHostPeers(); if (s.caps?.mv) sendTo(s, mvState(s));
 }
 // the switch / mode / labels were changed in Settings: everybody learns the new state; turning it off puts everything back as it was
+function pushTouchMode() { invoke('set_touch_mode', { on: S.mvEnabled && S.mvTouch }).catch(() => {}); }
 function mvApply(was) {
+  pushTouchMode();
   if (S.mvEnabled) { mvSync(); broadcastRoster(); }
   else {
     if (was) {
@@ -3794,6 +3797,7 @@ window.addEventListener('beforeunload', () => { for (const id of S.sessions.keys
 (async function init() {
   applyI18n();
   applyPtrSize();
+  pushTouchMode();
   migrateContacts();
   renderIdentity();
   try { S.deviceName = await invoke('device_name'); } catch { /* ignore */ }

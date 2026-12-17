@@ -40,8 +40,9 @@
   // «touch mode» (OFF by default, only with several viewers on): Windows has one real mouse, so a viewer who does not hold it acts as a FINGER
   // instead (Windows takes several touch contacts at once). Returns what its pointer event does as a finger: 'down' | 'move' | 'up', or null (nothing).
   // Only the left button; the wheel and the keyboard stay with the holder. The holder keeps the real mouse.
-  function touchDecision({ enabled, touch, holder, id, control, k, b } = {}) {
-    if (enabled !== true || touch !== true || control === false || (holder != null && holder === id)) return null;
+  function touchDecision({ enabled, touch, mode, holder, id, control, k, b } = {}) {
+    // in mode «host» the person hands the mouse over himself: nobody becomes a finger on their own
+    if (enabled !== true || touch !== true || normMode(mode) === 'host' || control === false || (holder != null && holder === id)) return null;
     if (k === 'mm') return 'move';
     if ((k === 'md' || k === 'mu') && (b === 0 || b === undefined || b === null)) return k === 'md' ? 'down' : 'up';
     return null;
