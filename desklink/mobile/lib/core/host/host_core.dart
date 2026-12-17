@@ -128,6 +128,7 @@ class HostCore {
   final Set<int> _asks = {}; // viewers waiting for the person's yes («host» mode)
   int _lastCursorsAt = 0;
   bool _cursorsDirty = false;
+  bool _cursorsShown = false; // pointers of other people were sent last time (so one empty list clears them when the room empties)
   static const int cursorEveryMs = 80;
   int? get holder => _holder;
   bool get hostHeld => _hostHeld;
@@ -146,6 +147,9 @@ class HostCore {
 
   /// a viewer's session ended (for any reason): whoever hangs sound or a call on it lets go
   void Function(int id)? onEnded;
+
+  /// the first viewer (the one the file transfers belong to) is gone
+  void Function()? onFilesPeerEnded;
 
   /// somebody knocked and could not get in: `off` (sharing is switched off here) or `no_answer` (nobody answered the question in time).
   /// The person is shown what was missing; nothing about the knocker but its number is kept.
@@ -519,7 +523,7 @@ class HostCore {
         send({'t': 'ctrl', 'to': from, 'op': 'restart_denied', 'what': m['op'] == 'restart' ? 'pc' : 'app', 'reason': 'disabled'});
       case 'sas':
         send({'t': 'desk', 'to': from, 'state': 'sas_fail', 'code': 'denied'});
-      // `lock`, `echo`, `audio`, `ctl_take`...: nothing to do on a phone
+      // `lock`, `echo`, `audio`...: nothing to do on a phone
     }
   }
 
@@ -534,6 +538,11 @@ class HostCore {
       s.flow.flush();
     } else {
       _refresh(s);
+      if (mvOn) {
+        _broadcastRoster(); // it missed everything while its line was down
+        _sendCtlState(s);
+        _sendCursors(force: true);
+      }
     }
     // nobody is receiving while every link is down: the capture rests (and starts again when one comes back)
     if (_sessions.values.every((x) => x.peerDown)) {
@@ -588,8 +597,15 @@ class HostCore {
   void _sendCursors({bool force = false}) {
     if (!mvOn || _sessions.length < 2) {
       _cursorsDirty = false;
+      if (_cursorsShown && mvOn) {
+        _cursorsShown = false; // the last other person left: whoever is still here must not keep a ghost pointer
+        for (final s in _sessions.values) {
+          if (s.mv && !s.peerDown) send({'t': 'cursors', 'to': s.id, 'ctl': _holder, 'list': <Object?>[], if (!mvLabels) 'lbl': false});
+        }
+      }
       return;
     }
+    _cursorsShown = true;
     final t = _now();
     if (!force && t - _lastCursorsAt < cursorEveryMs) return;
     _lastCursorsAt = t;
@@ -679,6 +695,7 @@ class HostCore {
     if (!s.control) {
       s.input.release();
       s.files = false; // watch-only means no files either
+      _asks.remove(id);
       if (_holder == id) {
         _setHolder(null);
         return;
@@ -692,6 +709,10 @@ class HostCore {
   /// the switch / mode / names were changed in Settings: everybody learns the new state; turning it off puts everything back as it was
   void mvApply({required bool was}) {
     if (mvOn) {
+      // fewer places than people (the number was lowered): the newest ones leave
+      for (final s in _sessions.values.skip(_capacity).toList()) {
+        _endSession(s.id, 'closed', notify: true);
+      }
       _mvSync();
     } else if (was) {
       for (final s in _sessions.values) {
@@ -751,9 +772,11 @@ class HostCore {
   // ---------------------------------------------------------------- ending
   void _endSession(int id, String reason, {required bool notify}) {
     _trustNext.remove(id);
+    final wasFirst = _sessions.isNotEmpty && _sessions.keys.first == id;
     final s = _sessions.remove(id);
     if (s == null) return;
     onEnded?.call(id);
+    if (wasFirst) onFilesPeerEnded?.call();
     s.input.release();
     if (s.control) platform.input([{'op': 'clipClear'}]); // what the other side put on the clipboard does not stay behind
     if (notify) send({'t': 'bye', 'to': id, 'reason': reason});
@@ -797,6 +820,7 @@ class HostCore {
     for (final s in _sessions.values) {
       s.peerDown = false;
     }
+    _mvSync(); // everybody is told again who holds the touch (a no-op while it is off)
     _changed();
   }
 

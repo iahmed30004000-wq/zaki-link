@@ -311,7 +311,13 @@ class _HostPageState extends State<HostPage> with WidgetsBindingObserver {
                             Text(t('host_no_frames'), key: ValueKey('host-noframes-${s.id}'), style: const TextStyle(fontSize: 12, color: Color(0xFFE5675A))),
                         ],
                       ),
-                      trailing: Wrap(
+                      trailing: !h.core.mvOn
+                          ? TextButton(
+                              key: ValueKey('host-end-${s.id}'),
+                              onPressed: () => h.endSession(s.id),
+                              child: Text(t('host_end')),
+                            )
+                          : Wrap(
                         crossAxisAlignment: WrapCrossAlignment.center,
                         children: [
                           if (h.core.mvOn && s.control && h.core.holder != s.id)

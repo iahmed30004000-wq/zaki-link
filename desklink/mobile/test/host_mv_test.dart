@@ -281,6 +281,47 @@ void main() {
     expect(r.sent.length, n, reason: 'the second press right after the first says nothing');
   });
 
+
+  test('a viewer whose line came back is told again who holds the touch; a number lowered sends the newest home', () async {
+    final r = _Rig();
+    await r.join(7);
+    await r.join(8);
+    r.core.onText({'t': 'peer', 'from': 8, 'state': 'down'});
+    r.core.onText({'t': 'ctrl', 'from': 7, 'op': 'ctl_release'});
+    final n = r.to(8, 'ctrl', 'ctl_state').length;
+    r.core.onText({'t': 'peer', 'from': 8, 'state': 'up'});
+    expect(r.to(8, 'ctrl', 'ctl_state').length, n + 1);
+    expect(r.state(8)['host'], true);
+    r.core.mvMax = 2;
+    await r.join(9, hello: false);
+    r.core.mvMax = 2;
+    r.core.mvApply(was: true);
+    expect(r.core.sessions.length, 2);
+  });
+
+  test('the last other person leaves: the one still here gets one empty pointer list', () async {
+    final r = _Rig();
+    await r.join(7);
+    await r.join(8);
+    r.tap(8, 0.3, 0.3);
+    r.tap(7, 0.6, 0.6);
+    r.core.endSession(8);
+    final last = r.to(7, 'cursors').last;
+    expect(last['list'], isEmpty);
+  });
+
+  test('only the first viewer\'s leaving cancels the file transfers', () async {
+    final r = _Rig();
+    var cancelled = 0;
+    r.core.onFilesPeerEnded = () => cancelled++;
+    await r.join(7);
+    await r.join(8);
+    r.core.endSession(8);
+    expect(cancelled, 0);
+    r.core.endSession(7);
+    expect(cancelled, 1);
+  });
+
   test('the pure decisions', () {
     expect(mvCapacity(on: false, max: 8), 1);
     expect(mvCapacity(on: true, max: 99), 8);
