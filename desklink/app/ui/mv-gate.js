@@ -8,7 +8,7 @@
  *     mode 'host' -> the request goes to the host, who gives it.
  *   The host may also take it back for itself, or make one person watch-only. */
 (function (root) {
-  const DEFAULTS = { enabled: false, max: 4, pointers: true, mode: 'ask', labels: true };
+  const DEFAULTS = { enabled: false, max: 4, pointers: true, mode: 'ask', labels: true, touch: false };
   const MAX_LO = 2, MAX_HI = 8;
 
   const limits = {
@@ -37,12 +37,22 @@
     return normMode(mode) === 'host' ? { act: 'ask' } : { act: 'grant' };
   }
 
+  // «touch mode» (OFF by default, only with several viewers on): Windows has one real mouse, so a viewer who does not hold it acts as a FINGER
+  // instead (Windows takes several touch contacts at once). Returns what its pointer event does as a finger: 'down' | 'move' | 'up', or null (nothing).
+  // Only the left button; the wheel and the keyboard stay with the holder. The holder keeps the real mouse.
+  function touchDecision({ enabled, touch, holder, id, control, k, b } = {}) {
+    if (enabled !== true || touch !== true || control === false || (holder != null && holder === id)) return null;
+    if (k === 'mm') return 'move';
+    if ((k === 'md' || k === 'mu') && (b === 0 || b === undefined || b === null)) return k === 'md' ? 'down' : 'up';
+    return null;
+  }
+
   const mayRelease = ({ holder, id } = {}) => holder != null && holder === id;
 
   // optional fields added to roster / cursors messages: none at all while OFF
   const extras = ({ enabled, labels } = {}) => (enabled === true && labels === false ? { lbl: false } : {});
 
-  const api = { DEFAULTS, limits, normMode, maxViewers, canAdmit, inputDecision, autoHolder, takeDecision, mayRelease, extras };
+  const api = { DEFAULTS, limits, normMode, maxViewers, canAdmit, inputDecision, autoHolder, takeDecision, mayRelease, extras, touchDecision };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.ZLMv = api;
 })(typeof self !== 'undefined' ? self : this);

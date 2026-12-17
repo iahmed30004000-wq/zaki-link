@@ -24,6 +24,7 @@ mod picture;
 mod power;
 mod recorder;
 mod route;
+mod touch;
 mod restart;
 mod secret;
 mod watchdog;
@@ -242,6 +243,7 @@ fn request_frame(state: State<AppState>) {
 fn stop_capture(state: State<AppState>) {
     capture::stop(&state.capture);
     input::release_all(&state.held);
+    touch::release_all();
     state.secure.arm(false, &state.capture, &state.held, None, None);
 }
 
@@ -263,7 +265,19 @@ fn lock_workstation() -> Result<(), String> {
 #[tauri::command]
 fn release_all_input(state: State<AppState>) {
     input::release_all(&state.held);
+    touch::release_all();
     state.secure.release();
+}
+
+/// «Touch mode» (several viewers on; the person at this PC switched it on in Settings): one more viewer acts as a finger. The decision
+/// who may is made in ui/mv-gate.js. It is never made on the lock screen / UAC (the helper there has no touch): every finger is lifted instead.
+#[tauri::command]
+fn inject_touch(id: u8, phase: String, x: f64, y: f64, state: State<AppState>) {
+    if state.capture.secure.load(std::sync::atomic::Ordering::Relaxed) {
+        touch::release_all();
+        return;
+    }
+    touch::apply(state.capture.geometry(), id, &phase, x, y);
 }
 
 #[tauri::command]
@@ -704,6 +718,7 @@ fn main() {
             request_frame,
             stop_capture,
             inject_input,
+            inject_touch,
             release_all_input,
             file_open_write,
             file_write_chunk,
