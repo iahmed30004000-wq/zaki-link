@@ -97,7 +97,7 @@ const S = {
   // session recording (rec-gate.js, recorder.rs): OFF by default, every value comes from Settings
   recEnabled: store.get('rec', false), recFps: store.get('recfps', ZLRec.DEFAULTS.fps), recSegMin: store.get('recseg', ZLRec.DEFAULTS.segmentMin), recCapMb: store.get('reccap', ZLRec.DEFAULTS.capMb),
   // more than one mouse (mv-gate.js): OFF by default, every value comes from Settings
-  mvEnabled: store.get('mv', ZLMv.DEFAULTS.enabled) === true, mvMax: ZLMv.limits.max(store.get('mvmax', ZLMv.DEFAULTS.max)), mvPointers: store.get('mvptr', ZLMv.DEFAULTS.pointers) !== false, mvTouch: store.get('mvtouch', ZLMv.DEFAULTS.touch) === true,
+  mvEnabled: store.get('mv', ZLMv.DEFAULTS.enabled) === true, mvMax: ZLMv.limits.max(store.get('mvmax', ZLMv.DEFAULTS.max)), mvPointers: store.get('mvptr', ZLMv.DEFAULTS.pointers) !== false, mvTouch: store.get('mvtouch', ZLMv.DEFAULTS.touch) === true, hostFirst: store.get('hostfirst', true) !== false, hostFirstMs: ZLMv.holdMs(store.get('hostfirstms', ZLMv.HOLD.def)), localLastAt: 0,
   mvMode: ZLMv.normMode(store.get('mvmode', ZLMv.DEFAULTS.mode)), mvLabels: store.get('mvlbl', ZLMv.DEFAULTS.labels) !== false, mvAsks: new Set(), mvHostHeld: false,
   ptrSize: clampPtr(store.get('ptrsize', 0.6)),   // size of the other viewers' pointers, 1 = the old size; Settings, remembered per device
   recOn: false, recSince: 0, recKey: '', recWhy: '', recFailed: false, recErr: '', recLastAt: 0, recPend: null, recTimer: null,
@@ -1246,6 +1246,11 @@ function onRemoteInput(m, s) {
     default: return;
   }
   if (ev.k === 'mm') { s.cursor = { x: ev.x, y: ev.y }; scheduleCursors(); }
+  // «host first» (OFF by default): the person at this PC moves the real mouse → the pointer from viewers waits until they stop
+  if (S.hostFirst) {
+    if (ev.k === 'mu' && s.mdDropped) { s.mdDropped = false; return; }   // its press was held back: its release has nothing to release
+    if (ZLMv.hostFirstDecision({ enabled: true, idleMs: Date.now() - S.localLastAt, hold: S.hostFirstMs, k: ev.k }) === 'drop') { if (ev.k === 'md') s.mdDropped = true; return; }
+  }
   if (S.mvEnabled) {   // several viewers: the real mouse belongs to the one who was given it (never to whoever moves)
     if (ZLMv.inputDecision({ enabled: true, holder: S.controller, id: s.id, control: s.perms.control }) !== 'ok') {
       mvFinger(s, ev);   // «touch mode»: whoever does not hold the mouse acts as a finger (off by default)
@@ -1569,8 +1574,19 @@ function mvSetControl(id, on) {
   if (!on && S.controller === id) { mvSetHolder(null); return; }
   renderHostPeers(); if (s.caps?.mv) sendTo(s, mvState(s));
 }
-// the switch / mode / labels were changed in Settings: everybody learns the new state; turning it off puts everything back as it was
+// «host first»: ask Rust now and then how long ago the person at this PC moved the mouse (only while the switch is on and somebody is connected)
+let hostFirstTimer = null;
+function hostFirstSync() {
+  const want = S.hostFirst;
+  if (want && !hostFirstTimer) {
+    hostFirstTimer = setInterval(() => {
+      if (!isHosting()) { S.localLastAt = 0; return; }
+      invoke('local_idle_ms').then((ms) => { S.localLastAt = ms >= 1e12 ? 0 : Date.now() - ms; }).catch(() => {});
+    }, 100);
+  } else if (!want && hostFirstTimer) { clearInterval(hostFirstTimer); hostFirstTimer = null; S.localLastAt = 0; }
+}
 function pushTouchMode() { invoke('set_touch_mode', { on: S.mvEnabled && S.mvTouch }).catch(() => {}); }
+// the switch / mode / labels were changed in Settings: everybody learns the new state; turning it off puts everything back as it was
 function mvApply(was) {
   pushTouchMode();
   if (S.mvEnabled) { mvSync(); broadcastRoster(); }
@@ -3033,7 +3049,7 @@ $('#btn-settings').addEventListener('click', async () => {
   $('#set-remotelock').checked = S.remoteLock === true;
   $('#set-blankout').checked = S.blankAllowed;
   $('#set-rec').checked = S.recEnabled;
-  $('#set-mv').checked = S.mvEnabled; $('#set-mvmax').value = String(S.mvMax); $('#set-mvptr').checked = S.mvPointers; $('#set-mvmode').value = S.mvMode; $('#set-mvlbl').checked = S.mvLabels; $('#set-mvtouch').checked = S.mvTouch;
+  $('#set-mv').checked = S.mvEnabled; $('#set-mvmax').value = String(S.mvMax); $('#set-mvptr').checked = S.mvPointers; $('#set-mvmode').value = S.mvMode; $('#set-mvlbl').checked = S.mvLabels; $('#set-mvtouch').checked = S.mvTouch; $('#set-hostfirst').checked = S.hostFirst; $('#set-hostfirstms').value = String(S.hostFirstMs);
   $('#set-ptrsize').value = String(Math.round(S.ptrSize * 100)); $('#set-ptrsize-out').textContent = `${Math.round(S.ptrSize * 100)}%`;
   { const c = recCfg(); $('#set-rec-fps').value = String(c.fps); $('#set-rec-seg').value = String(c.seg); $('#set-rec-cap').value = String(c.cap); }
   $('#set-remoterestart').checked = S.remoteRestart; $('#set-remoteapprestart').checked = S.remoteAppRestart;
@@ -3087,6 +3103,9 @@ $('#dlg-settings').addEventListener('close', () => {
     S.mvPointers = $('#set-mvptr').checked; store.set('mvptr', S.mvPointers);
     S.mvMode = ZLMv.normMode($('#set-mvmode').value); store.set('mvmode', S.mvMode);
     S.mvLabels = $('#set-mvlbl').checked; store.set('mvlbl', S.mvLabels);
+    S.hostFirst = $('#set-hostfirst').checked; store.set('hostfirst', S.hostFirst);
+    S.hostFirstMs = ZLMv.holdMs($('#set-hostfirstms').value); store.set('hostfirstms', S.hostFirstMs);
+    hostFirstSync();
     const wasTouch = S.mvTouch && was;
     S.mvTouch = $('#set-mvtouch').checked; store.set('mvtouch', S.mvTouch);
     if (wasTouch && !(S.mvTouch && $('#set-mv').checked)) { for (const x of S.sessions.values()) x.touching = false; invoke('release_all_input').catch(() => {}); }   // fingers off when the mode goes off (and only then)
@@ -3798,6 +3817,7 @@ window.addEventListener('beforeunload', () => { for (const id of S.sessions.keys
   applyI18n();
   applyPtrSize();
   pushTouchMode();
+  hostFirstSync();
   migrateContacts();
   renderIdentity();
   try { S.deviceName = await invoke('device_name'); } catch { /* ignore */ }
