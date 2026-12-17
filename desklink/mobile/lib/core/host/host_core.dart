@@ -10,6 +10,7 @@ import 'dart:typed_data';
 import '../protocol.dart';
 import 'frame_flow.dart';
 import 'host_input.dart';
+import 'host_mv.dart';
 import 'host_trust.dart';
 
 /// The person's answer to the question. [noAnswer]: nobody answered in time (the screen was not looked at).
@@ -56,9 +57,14 @@ abstract class HostPlatform {
 }
 
 class HostSession {
-  HostSession(this.id, this.grant, int Function() now) : flow = FrameFlow(now: now), started = now(), lastAck = now();
+  HostSession(this.id, this.grant, int Function() now, {this.color = '#888888'}) : flow = FrameFlow(now: now), started = now(), lastAck = now();
   final int id;
-  final HostGrant grant;
+  HostGrant grant; // the person may take the touch away from one viewer while it is in (only with «more than one person» on)
+  final String color; // the pointer's colour for the others (`roster`)
+  int lastTakeAt = 0;
+  bool wantFrame = false; // a picture was ready while this viewer's line was full: it gets one when it acknowledges
+  bool pointed = false; // it moved its pointer at least once (only then is it drawn for the others)
+  bool mv = false; // this viewer understands the messages about who holds the control (its hello said so)
   final FrameFlow flow;
   final HostInput input = HostInput();
   bool fa = false; // the viewer acknowledges pictures
@@ -108,8 +114,27 @@ class HostCore {
   static const int maxFailsAll = 25; // from everybody together before the phone stops answering for a minute
   static const int maxPending = 8; // handshakes open at once
   static const int lockMs = 60000;
-  static const int maxViewers = 1; // one person at a time on a phone
+  static const int maxViewers = 1; // one person at a time on a phone, unless the person switched «more than one person» on
+  static final RegExp _lineBreakers = RegExp(r'[\u0000-\u001f\u007f\u200e\u200f\u202a-\u202e\u2066-\u2069]+');
   static const Map<String, Object?> caps = {'v': 2, 'h264': false, 'rtc': false, 'fa': true, 'aq': false, 'rec': false, 'rc': true};
+
+  // ---------------------------------------------------------------- more than one person (OFF by default; every value comes from Settings)
+  bool mvOn = false;
+  int mvMax = kMvDefaultMax;
+  String mvMode = kMvDefaultMode; // 'ask' | 'host'
+  bool mvLabels = true; // the viewers' names are shown to each other
+  int? _holder; // who touches the phone now (null = nobody: the person at the phone, or nobody yet)
+  bool _hostHeld = false; // the person took the control for themselves
+  final Set<int> _asks = {}; // viewers waiting for the person's yes («host» mode)
+  int _lastCursorsAt = 0;
+  bool _cursorsDirty = false;
+  bool _cursorsShown = false; // pointers of other people were sent last time (so one empty list clears them when the room empties)
+  static const int cursorEveryMs = 80;
+  int? get holder => _holder;
+  bool get hostHeld => _hostHeld;
+  Set<int> get asked => Set.unmodifiable(_asks);
+  int get _capacity => mvCapacity(on: mvOn, max: mvMax);
+  bool get _full => _sessions.length >= _capacity;
 
   /// switched on by the person (default OFF): while off, every request is answered «denied»
   bool enabled = false;
@@ -122,6 +147,9 @@ class HostCore {
 
   /// a viewer's session ended (for any reason): whoever hangs sound or a call on it lets go
   void Function(int id)? onEnded;
+
+  /// the first viewer (the one the file transfers belong to) is gone
+  void Function()? onFilesPeerEnded;
 
   /// somebody knocked and could not get in: `off` (sharing is switched off here) or `no_answer` (nobody answered the question in time).
   /// The person is shown what was missing; nothing about the knocker but its number is kept.
@@ -183,7 +211,6 @@ class HostCore {
   final Map<int, int> _lockBy = {};
   int _lockUntil = 0;
   Uint8List? _last;
-  bool _wantFrame = false;
 
   static final Random _secure = Random.secure();
   static Uint8List _secureRand(int n) => Uint8List.fromList(List<int>.generate(n, (_) => _secure.nextInt(256)));
@@ -227,7 +254,7 @@ class HostCore {
     if (locked || _lockedBy(from)) return _reject(from, 'locked');
     if (!_pending.containsKey(from) && _pending.length >= maxPending) return _reject(from, 'busy'); // a flood of knocks cannot fill the table
     if (_sessions.containsKey(from)) _endSession(from, 'replaced', notify: false); // the same device asks again: the old picture is dead
-    if (_sessions.length >= maxViewers || isViewerPeer(from)) return _reject(from, 'busy'); // one at a time; not the device this phone is itself looking at (the relay keeps one session per pair of devices)
+    if (_full || isViewerPeer(from)) return _reject(from, 'busy'); // one at a time (or as many as the person allowed); not the device this phone is itself looking at (the relay keeps one session per pair of devices)
     final nonce = _hex(_rand(16));
     _pending[from] = _Pend(nonce, _now());
     send({'t': 'challenge', 'to': from, 'nonce': nonce});
@@ -259,7 +286,7 @@ class HostCore {
     final tr = trust.byViewer(from);
     if (tr != null && _sameMac(hmacHex('TT:${tr.token}', p.nonce), macObj)) {
       _failsBy.remove(from);
-      if (_asking != null || _sessions.isNotEmpty) return _reject(from, 'busy');
+      if (_asking != null || _full) return _reject(from, 'busy');
       p.authed = true;
       _accept(from, tr.control && platform.controlReady ? HostGrant.control : HostGrant.view);
       onTrustedIn?.call(from);
@@ -281,7 +308,7 @@ class HostCore {
       return _reject(from, 'bad_password');
     }
     _failsBy.remove(from);
-    if (_asking != null || _sessions.isNotEmpty) return _reject(from, 'busy'); // one question at a time, one person inside at a time
+    if (_asking != null || _full) return _reject(from, 'busy'); // one question at a time, one person inside at a time (or as many as the person allowed)
     p.authed = true;
     _asking = from;
     _changed();
@@ -318,10 +345,10 @@ class HostCore {
 
   void _accept(int from, HostGrant grant) {
     _pending.remove(from);
-    if (_sessions.isNotEmpty) return _reject(from, 'busy');
+    if (_full) return _reject(from, 'busy');
     _last = null;
-    final s = HostSession(from, grant, _now);
-    s.files = filesAllowed();
+    final s = HostSession(from, grant, _now, color: mvColorFor(_sessions.values.map((x) => x.color), _sessions.length));
+    s.files = filesAllowed() && _sessions.isEmpty; // with several people in, files go with the first one only (the transfer engine serves one)
     _sessions[from] = s;
     final sz = platform.screenSize;
     send({
@@ -332,11 +359,12 @@ class HostCore {
         {'index': 0, 'width': sz.w, 'height': sz.h, 'primary': true},
       ],
       'name': deviceName,
-      'caps': caps,
+      'caps': {...caps, if (mvOn) 'mv': 1},
       // «view only» although control was possible to ask for: the other side is told why (the accessibility service is off here)
       'note': ?(platform.controlReady ? null : 'no_control'),
     });
     platform.startFrames(_wanted());
+    _mvSync();
     _changed();
   }
 
@@ -372,10 +400,16 @@ class HostCore {
         final s = _sessions[from];
         if (s == null) return;
         final c = m['caps'];
+        final again = s.hello; // a repeated hello must not make everybody redraw again and again
         s.hello = true;
         s.fa = c is Map && c['fa'] == true;
+        s.mv = c is Map && c['mv'] != null && c['mv'] != false && c['mv'] != 0;
         final n = m['name'];
-        if (n is String) s.name = n.length > 60 ? n.substring(0, 60) : n;
+        if (n is String) {
+          // plain text on one line, like a chat line: the name is shown to the other people in the room
+          final clean = n.replaceAll(_lineBreakers, ' ').replaceAll(RegExp(r' {2,}'), ' ').trim();
+          s.name = clean.length > 60 ? clean.substring(0, 60) : clean;
+        }
         if (_trustNext.remove(from)) {
           _offerTrust(s);
         } else {
@@ -385,16 +419,35 @@ class HostCore {
             onTrustChanged?.call();
           }
         }
+        if (mvOn && !again) {
+          _broadcastRoster(); // its name is known now
+          _sendCtlState(s);
+          _sendCursors(force: true);
+        }
         _changed();
       case 'input':
         final s = _sessions[from];
         if (s == null || !s.control || s.peerDown) return;
         final cmds = s.input.handle(m);
+        if (mvOn) {
+          final k = m['k'];
+          if (k == 'mm' || k == 'md' || k == 'mu') {
+            s.pointed = true;
+            _cursorsDirty = true;
+            _sendCursors();
+          }
+          // everybody's pointer is shown to everybody; only the holder's touches are made
+          if (mvInputDecision(holder: _holder, id: from, control: s.control) != 'ok') {
+            s.input.release();
+            return;
+          }
+        }
         if (cmds.isNotEmpty) platform.input(cmds);
       case 'clip':
         final s = _sessions[from];
         final t = m['text'];
         if (s == null || !s.control || t is! String || t.length > 20000) return;
+        if (mvOn && mvInputDecision(holder: _holder, id: from, control: s.control) != 'ok') return; // only whoever touches the phone fills its clipboard
         s.input.setClip(t);
         platform.input([
           {'op': 'clip', 's': t},
@@ -417,7 +470,7 @@ class HostCore {
         final tx = m['text'];
         if (cs == null || tx is! String) return;
         // plain text on one line: control and direction-override characters are spaces, so a line cannot imitate another sender
-        final line = tx.replaceAll(RegExp(r'[\u0000-\u001f\u007f\u200e\u200f\u202a-\u202e\u2066-\u2069]+'), ' ').replaceAll(RegExp(r' {2,}'), ' ').trim();
+        final line = tx.replaceAll(_lineBreakers, ' ').replaceAll(RegExp(r' {2,}'), ' ').trim();
         if (line.isEmpty) return;
         onChat?.call(from, line.length > 2000 ? line.substring(0, 2000) : line);
       case 'ctrl':
@@ -443,8 +496,8 @@ class HostCore {
         if (l is int) {
           s.flow.onAck(l);
           s.lastAck = _now();
-          if (_wantFrame && s.flow.canSend()) {
-            _wantFrame = false;
+          if (s.wantFrame && s.flow.canSend()) {
+            s.wantFrame = false;
             final l2 = _last;
             if (l2 != null) {
               _sendFrame(s, l2); // the same picture we already hold: no second trip to Android
@@ -455,6 +508,10 @@ class HostCore {
         }
       case 'release':
         s.input.release();
+      case 'ctl_take':
+        _onTake(s);
+      case 'ctl_release':
+        if (mvOn && mvMayRelease(holder: _holder, id: from)) _setHolder(null);
       case 'blank':
         if (m['on'] == false) {
           send({'t': 'ctrl', 'to': from, 'op': 'blank_ok', 'on': false});
@@ -466,7 +523,7 @@ class HostCore {
         send({'t': 'ctrl', 'to': from, 'op': 'restart_denied', 'what': m['op'] == 'restart' ? 'pc' : 'app', 'reason': 'disabled'});
       case 'sas':
         send({'t': 'desk', 'to': from, 'state': 'sas_fail', 'code': 'denied'});
-      // `lock`, `echo`, `audio`, `ctl_take`...: nothing to do on a phone
+      // `lock`, `echo`, `audio`...: nothing to do on a phone
     }
   }
 
@@ -475,11 +532,17 @@ class HostCore {
     if (s == null) return;
     s.peerDown = down;
     if (down) {
+      if (mvOn && _holder == from) _setHolder(null); // a holder whose line is gone does not keep the touch from everybody else
       onPeerDown?.call(from);
       s.input.release();
       s.flow.flush();
     } else {
       _refresh(s);
+      if (mvOn) {
+        _broadcastRoster(); // it missed everything while its line was down
+        _sendCtlState(s);
+        _sendCursors(force: true);
+      }
     }
     // nobody is receiving while every link is down: the capture rests (and starts again when one comes back)
     if (_sessions.values.every((x) => x.peerDown)) {
@@ -500,6 +563,182 @@ class HostCore {
     }
   }
 
+  // ---------------------------------------------------------------- more than one person: who holds the touch, and what everybody is told
+  Map<String, Object?> _stateOf(HostSession s) => {
+    't': 'ctrl',
+    'to': s.id,
+    'op': 'ctl_state',
+    'holder': _holder,
+    'host': _hostHeld && _holder == null,
+    'mode': mvModeOf(mvMode),
+    'control': s.control,
+    if (_asks.contains(s.id)) 'asked': true,
+  };
+
+  void _sendCtlState(HostSession s) {
+    if (mvOn && s.mv && !s.peerDown) send(_stateOf(s));
+  }
+
+  void _broadcastCtlState() {
+    for (final s in _sessions.values) {
+      _sendCtlState(s);
+    }
+  }
+
+  void _broadcastRoster() {
+    if (!mvOn) return;
+    final list = [for (final s in _sessions.values) {'id': s.id, 'name': mvLabels ? s.name : '', 'color': s.color}];
+    for (final s in _sessions.values) {
+      if (s.mv && !s.peerDown) send({'t': 'roster', 'to': s.id, 'list': list, if (!mvLabels) 'lbl': false});
+    }
+  }
+
+  /// everybody's pointer to everybody else (a few times a second at most; `force` for a change of who is in)
+  void _sendCursors({bool force = false}) {
+    if (!mvOn || _sessions.length < 2) {
+      _cursorsDirty = false;
+      if (_cursorsShown && mvOn) {
+        _cursorsShown = false; // the last other person left: whoever is still here must not keep a ghost pointer
+        for (final s in _sessions.values) {
+          if (s.mv && !s.peerDown) send({'t': 'cursors', 'to': s.id, 'ctl': _holder, 'list': <Object?>[], if (!mvLabels) 'lbl': false});
+        }
+      }
+      return;
+    }
+    _cursorsShown = true;
+    final t = _now();
+    if (!force && t - _lastCursorsAt < cursorEveryMs) return;
+    _lastCursorsAt = t;
+    _cursorsDirty = false;
+    final shown = [for (final s in _sessions.values) if (s.pointed && !s.peerDown) s];
+    for (final s in _sessions.values) {
+      if (!s.mv || s.peerDown) continue;
+      final others = [for (final o in shown) if (o.id != s.id) {'id': o.id, 'x': o.input.x, 'y': o.input.y}];
+      send({'t': 'cursors', 'to': s.id, 'ctl': _holder, 'list': others, if (!mvLabels) 'lbl': false});
+    }
+  }
+
+  /// somebody joined / left / went away: the control must still belong to somebody who is here
+  void _mvSync() {
+    if (!mvOn) return;
+    if (_holder != null && !_sessions.containsKey(_holder)) _holder = null;
+    _asks.removeWhere((id) => !_sessions.containsKey(id));
+    if (_sessions.isEmpty) _hostHeld = false;
+    if (_sessions.length == 1) {
+      final one = _sessions.values.first;
+      if (mvAutoHolder(holder: _holder, hostHeld: _hostHeld, count: 1, control: one.control)) _holder = one.id;
+    }
+    _broadcastRoster();
+    _broadcastCtlState();
+    _sendCursors(force: true);
+  }
+
+  void _setHolder(int? id) {
+    if (_holder == id) return;
+    final old = _holder;
+    if (old != null) _sessions[old]?.input.release(); // never leave the previous holder's finger half down
+    _holder = id;
+    _hostHeld = id == null;
+    if (id != null) _asks.remove(id);
+    _broadcastCtlState();
+    _sendCursors(force: true);
+    _changed();
+  }
+
+  void _onTake(HostSession s) {
+    if (!mvOn) {
+      send({'t': 'ctrl', 'to': s.id, 'op': 'ctl_denied', 'reason': 'off'});
+      return;
+    }
+    final t = _now();
+    if (t - s.lastTakeAt < 500) return; // a viewer pressing again and again does not make everybody redraw again and again
+    s.lastTakeAt = t;
+    var d = mvTakeDecision(mode: mvMode, control: s.control, holder: _holder, id: s.id);
+    if (d == 'grant' && _hostHeld && _holder == null) d = 'ask'; // the person took the touch for themselves: nobody takes it from them, they give it
+    if (d == 'grant') {
+      _setHolder(s.id);
+    } else if (d == 'ask') {
+      _asks.add(s.id);
+      _broadcastCtlState();
+      _changed(); // the screen shows who is asking
+    } else if (d == 'same') {
+      _sendCtlState(s);
+    } else {
+      send({'t': 'ctrl', 'to': s.id, 'op': 'ctl_denied', 'reason': d.substring(5)});
+    }
+  }
+
+  /// the person at the phone gives the touch to one viewer (it must be allowed to control)
+  void mvGive(int id) {
+    final s = _sessions[id];
+    if (mvOn && s != null && s.control) _setHolder(id);
+  }
+
+  /// the person takes the touch back for themselves
+  void mvHostTake() {
+    if (!mvOn) return;
+    _hostHeld = true;
+    _asks.clear();
+    if (_holder == null) {
+      _broadcastCtlState();
+      _changed();
+    } else {
+      _setHolder(null);
+    }
+  }
+
+  /// the person lets one viewer touch the phone (`on`) or only watch (`!on`), while it stays in
+  void mvSetControl(int id, bool on) {
+    final s = _sessions[id];
+    if (!mvOn || s == null) return;
+    s.grant = on && platform.controlReady ? HostGrant.control : HostGrant.view;
+    if (!s.control) {
+      s.input.release();
+      s.files = false; // watch-only means no files either
+      _asks.remove(id);
+      if (_holder == id) {
+        _setHolder(null);
+        return;
+      }
+    }
+    _mvSync(); // a lone viewer given the touch back holds it at once
+    _sendCtlState(s);
+    _changed();
+  }
+
+  /// the switch / mode / names were changed in Settings: everybody learns the new state; turning it off puts everything back as it was
+  void mvApply({required bool was}) {
+    if (mvOn) {
+      // fewer places than people (the number was lowered): the newest ones leave
+      for (final s in _sessions.values.skip(_capacity).toList()) {
+        _endSession(s.id, 'closed', notify: true);
+      }
+      _mvSync();
+    } else if (was) {
+      for (final s in _sessions.values) {
+        if (s.mv && !s.peerDown) send({'t': 'ctrl', 'to': s.id, 'op': 'ctl_state', 'off': true});
+      }
+      // one person at a time again: the first one who came stays — with the touch only if it was the one touching a moment ago
+      if (_sessions.isNotEmpty) {
+        final first = _sessions.values.first;
+        if (_hostHeld || _holder != first.id) {
+          first.grant = HostGrant.view;
+          first.files = false;
+        }
+      }
+      for (final s in _sessions.values.skip(1).toList()) {
+        _endSession(s.id, 'closed', notify: true);
+      }
+      _holder = null;
+      _hostHeld = false;
+      _asks.clear();
+      for (final s in _sessions.values) {
+        s.input.release();
+      }
+    }
+    _changed();
+  }
+
   // ---------------------------------------------------------------- pictures
   /// A new picture (JPEG) from the screen capture.
   void onFrame(Uint8List jpeg) {
@@ -509,7 +748,7 @@ class HostCore {
     for (final s in _sessions.values) {
       if (s.peerDown) continue;
       if (s.fa && !s.flow.canSend()) {
-        _wantFrame = true;
+        s.wantFrame = true;
         continue;
       }
       // a viewer that does not acknowledge pictures gets at most its own frame rate: nothing piles up in the socket
@@ -533,17 +772,23 @@ class HostCore {
   // ---------------------------------------------------------------- ending
   void _endSession(int id, String reason, {required bool notify}) {
     _trustNext.remove(id);
+    final wasFirst = _sessions.isNotEmpty && _sessions.keys.first == id;
     final s = _sessions.remove(id);
     if (s == null) return;
     onEnded?.call(id);
+    if (wasFirst) onFilesPeerEnded?.call();
     s.input.release();
     if (s.control) platform.input([{'op': 'clipClear'}]); // what the other side put on the clipboard does not stay behind
     if (notify) send({'t': 'bye', 'to': id, 'reason': reason});
     if (_sessions.isEmpty) {
       platform.stopFrames();
       _last = null;
+      _holder = null;
+      _hostHeld = false;
+      _asks.clear();
     } else {
       platform.setFrames(_wanted());
+      _mvSync(); // the control must still belong to somebody who is here
     }
     _changed();
   }
@@ -575,12 +820,14 @@ class HostCore {
     for (final s in _sessions.values) {
       s.peerDown = false;
     }
+    _mvSync(); // everybody is told again who holds the touch (a no-op while it is off)
     _changed();
   }
 
   /// once a second: handshakes that sat too long, a viewer that stopped answering
   void tick() {
     final t = _now();
+    if (mvOn && _cursorsDirty) _sendCursors();
     for (final e in _pending.entries.toList()) {
       if (t - e.value.at > handshakeMs && _asking != e.key) _reject(e.key, 'timeout');
     }

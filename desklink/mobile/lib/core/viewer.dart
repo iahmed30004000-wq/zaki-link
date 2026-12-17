@@ -232,15 +232,18 @@ class ViewerController extends ChangeNotifier {
       );
       h.core.isViewerPeer = (id) => sess?.id == id || pending?.to == id;
       h.core.filesAllowed = () => settings.fileTransfer;
+      _applyMvHost();
       h.core.onFile = (from, m) {
         if (from == _hostPeer) hostFiles.onMessage(m); // one viewer at a time on a phone: the transfers belong to it
       };
-      h.core.onPeerDown = (id) => hostFiles.cancelAll(notify: false); // pieces lost with the line would corrupt a file
+      h.core.onPeerDown = (id) {
+        if (id == _hostPeer) hostFiles.cancelAll(notify: false); // pieces lost with the line would corrupt a file (the transfers belong to the first viewer)
+      };
       h.onChatNotice = (who, text) => _notice(Notice(t('host_chat_new', {'who': who, 'text': text.length > 80 ? '${text.substring(0, 80)}…' : text}), seconds: 5));
       h.core.onEnded = (id) {
-        hostFiles.cancelAll(notify: false); // a piece lost with the viewer would corrupt the file
         audio?.endPeer(id);
-      }; // a viewer of ours left: its call and its sound stop with it
+      };
+      h.core.onFilesPeerEnded = () => hostFiles.cancelAll(notify: false); // a piece lost with the viewer would corrupt the file // a viewer of ours left: its call and its sound stop with it
       // a trusted device came in with no question: the person is told which one
       h.onTrustedNotice = (id) => _notice(Notice(t('host_trusted_in', {'id': fmtId(id)}), seconds: 8));
       // somebody knocked and could not get in (sharing off / nobody answered): a short message on whatever screen is open, with what was missing
@@ -276,6 +279,22 @@ class ViewerController extends ChangeNotifier {
 
   /// Files of the phone AS A HOST (the other device looks at this phone): the same engine, bound to the viewer that is in.
   late final FileTransfers hostFiles;
+
+  /// «more than one person on this phone» (Settings): the host core is told whenever one of its four values changed
+  void _applyMvHost() {
+    final h = host;
+    if (h == null) return;
+    final c = h.core;
+    final changed = c.mvOn != settings.mvHost || c.mvMax != settings.mvHostMax || c.mvMode != settings.mvHostMode || c.mvLabels != settings.mvHostLabels;
+    if (!changed) return;
+    final was = c.mvOn;
+    c.mvOn = settings.mvHost;
+    c.mvMax = settings.mvHostMax;
+    c.mvMode = settings.mvHostMode;
+    c.mvLabels = settings.mvHostLabels;
+    c.mvApply(was: was);
+  }
+
   int? get _hostPeer {
     final h = host;
     if (h == null) return null;
@@ -611,6 +630,7 @@ class ViewerController extends ChangeNotifier {
       ); } // switched on now: what is on the clipboard now is not sent
     _clipWas = settings.clipboardSync;
     _updateClipTimer();
+    _applyMvHost();
     if (!settings.fileTransfer && files.busy) files.cancelAll();
     if (!settings.fileTransfer && hostFiles.busy) hostFiles.cancelAll(); // switched off: nothing carries on, also for the viewer of this phone // switched off: nothing carries on
     if (sess != null && _qualityKey() != _sentQuality) {
