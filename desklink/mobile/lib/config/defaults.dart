@@ -175,6 +175,11 @@ const bool kDefaultHaptics = true;
 const bool kDefaultRememberPassword =
     false; // the password is NEVER kept unless the person turns this on
 const bool kDefaultResumeSession = true;
+// «more than one person on this phone» (the phone as a host): OFF = one viewer at a time, exactly as before
+const bool kDefaultMvHost = false;
+const int kDefaultMvHostMax = 4; // 2..8
+const String kDefaultMvHostMode = 'ask'; // 'ask' (a viewer takes the control at once) | 'host' (the person at the phone gives it)
+const bool kDefaultMvHostLabels = true; // the viewers' names are shown to each other
 const bool kDefaultFileTransfer = false; // sending / receiving files; the other PC must also allow files and the phone needs control
 const int kDefaultFileMaxMb = 1024; // biggest file the phone sends or accepts (the desktop app allows 4 GB)
 const int kMinFileMaxMb = 16, kMaxFileMaxMb = 4096, kFileMaxStepMb = 16;

@@ -63,6 +63,10 @@ class AppSettings extends ChangeNotifier {
   bool chatNotify = kDefaultChatNotify;
   bool blankButton = kDefaultBlankButton;
   bool fileTransfer = kDefaultFileTransfer;
+  bool mvHost = kDefaultMvHost; // more than one person on this phone (as a host)
+  int mvHostMax = kDefaultMvHostMax;
+  String mvHostMode = kDefaultMvHostMode;
+  bool mvHostLabels = kDefaultMvHostLabels;
   int fileMaxMb = kDefaultFileMaxMb;
   bool autoQuality = kDefaultAutoQuality;
   String orientation = kDefaultOrientation; // 'auto' | 'landscape' | 'portrait'
@@ -104,6 +108,10 @@ class AppSettings extends ChangeNotifier {
     chatNotify: 'chat_notify',
     blankBtn: 'blank_button',
     files: 'file_transfer',
+    mvHost: 'mv_host',
+    mvMax: 'mv_host_max',
+    mvMode: 'mv_host_mode',
+    mvLabels: 'mv_host_labels',
     fileMb: 'file_max_mb',
     aq: 'auto_quality',
     orient: 'orientation',
@@ -173,6 +181,10 @@ class AppSettings extends ChangeNotifier {
     chatNotify = _prefs.getBool(_k.chatNotify) ?? chatNotify;
     blankButton = _prefs.getBool(_k.blankBtn) ?? blankButton;
     fileTransfer = _prefs.getBool(_k.files) ?? fileTransfer;
+    mvHost = _prefs.getBool(_k.mvHost) ?? mvHost;
+    mvHostMax = (_prefs.getInt(_k.mvMax) ?? mvHostMax).clamp(2, 8);
+    mvHostMode = _prefs.getString(_k.mvMode) == 'host' ? 'host' : 'ask';
+    mvHostLabels = _prefs.getBool(_k.mvLabels) ?? mvHostLabels;
     fileMaxMb = (_prefs.getInt(_k.fileMb) ?? fileMaxMb).clamp(
       kMinFileMaxMb,
       kMaxFileMaxMb,
@@ -291,6 +303,10 @@ class AppSettings extends ChangeNotifier {
     await _prefs.setBool(_k.chatNotify, chatNotify);
     await _prefs.setBool(_k.blankBtn, blankButton);
     await _prefs.setBool(_k.files, fileTransfer);
+    await _prefs.setBool(_k.mvHost, mvHost);
+    await _prefs.setInt(_k.mvMax, mvHostMax);
+    await _prefs.setString(_k.mvMode, mvHostMode);
+    await _prefs.setBool(_k.mvLabels, mvHostLabels);
     await _prefs.setInt(_k.fileMb, fileMaxMb);
     await _prefs.setBool(_k.aq, autoQuality);
     await _prefs.setString(_k.orient, orientation);
@@ -332,6 +348,10 @@ class AppSettings extends ChangeNotifier {
     s.chatNotify = kDefaultChatNotify;
     s.blankButton = kDefaultBlankButton;
     s.fileTransfer = kDefaultFileTransfer;
+    s.mvHost = kDefaultMvHost;
+    s.mvHostMax = kDefaultMvHostMax;
+    s.mvHostMode = kDefaultMvHostMode;
+    s.mvHostLabels = kDefaultMvHostLabels;
     s.fileMaxMb = kDefaultFileMaxMb;
     s.autoQuality = kDefaultAutoQuality;
     s.orientation = kDefaultOrientation;
