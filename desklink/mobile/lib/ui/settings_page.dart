@@ -388,6 +388,44 @@ class _SettingsPageState extends State<SettingsPage> {
                   unit: 'MB',
                   onChanged: (v) => s.update((x) => x.fileMaxMb = v.round()),
                 ),
+                _Section(t('s_mv_host')),
+                SwitchListTile(
+                  key: const ValueKey('s-mv-host'),
+                  title: Text(t('s_mv_host_on')),
+                  subtitle: Text(t('s_mv_host_hint')),
+                  value: s.mvHost,
+                  onChanged: (v) => s.update((x) => x.mvHost = v),
+                ),
+                if (s.mvHost) ...[
+                  _Slider(
+                    keyName: 's-mv-host-max',
+                    label: t('s_mv_host_max'),
+                    value: s.mvHostMax.toDouble(),
+                    min: 2,
+                    max: 8,
+                    divisions: 6,
+                    text: '${s.mvHostMax}',
+                    onChanged: (v) => s.update((x) => x.mvHostMax = v.round()),
+                  ),
+                  _Row(
+                    t('s_mv_host_mode'),
+                    SegmentedButton<String>(
+                      key: const ValueKey('s-mv-host-mode'),
+                      segments: [
+                        ButtonSegment(value: 'ask', label: Text(t('s_mv_mode_ask'))),
+                        ButtonSegment(value: 'host', label: Text(t('s_mv_mode_host'))),
+                      ],
+                      selected: {s.mvHostMode},
+                      onSelectionChanged: (v) => s.update((x) => x.mvHostMode = v.first),
+                    ),
+                  ),
+                  SwitchListTile(
+                    key: const ValueKey('s-mv-host-labels'),
+                    title: Text(t('s_mv_host_labels')),
+                    value: s.mvHostLabels,
+                    onChanged: (v) => s.update((x) => x.mvHostLabels = v),
+                  ),
+                ],
                 _Section(t('s_device')),
                 SwitchListTile(
                   key: const ValueKey('s-awake'),

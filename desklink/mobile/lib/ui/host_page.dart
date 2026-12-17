@@ -7,6 +7,7 @@ import '../core/account_gate.dart';
 import '../core/file_transfer.dart';
 import '../core/host/host_controller.dart';
 import '../core/host/host_core.dart';
+import '../core/host/host_mv.dart';
 import '../core/protocol.dart';
 import '../core/viewer.dart';
 import '../l10n/ar.dart';
@@ -279,10 +280,27 @@ class _HostPageState extends State<HostPage> with WidgetsBindingObserver {
                   Text(t('host_sessions'), style: const TextStyle(fontWeight: FontWeight.w700)),
                   const SizedBox(height: 6),
                   if (h.core.sessions.isEmpty) Text(t('host_none'), style: const TextStyle(color: kMutedColor)),
+                  if (h.core.mvOn && h.core.sessions.length > 1)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 6),
+                      child: Text(
+                        t(h.core.holder == null ? (h.core.hostHeld ? 'host_mv_you_hold' : 'host_mv_nobody') : 'host_mv_one_holds'),
+                        key: const ValueKey('host-mv-line'),
+                        style: const TextStyle(fontSize: 12, color: kMutedColor),
+                      ),
+                    ),
+                  if (h.core.mvOn && h.core.holder != null)
+                    Align(
+                      alignment: AlignmentDirectional.centerStart,
+                      child: TextButton(key: const ValueKey('host-mv-take'), onPressed: h.core.mvHostTake, child: Text(t('host_mv_take_back'))),
+                    ),
                   for (final s in h.core.sessions)
                     ListTile(
                       key: ValueKey('host-session-${s.id}'),
                       contentPadding: EdgeInsets.zero,
+                      leading: h.core.mvOn
+                          ? Container(key: ValueKey('host-color-${s.id}'), width: 14, height: 14, decoration: BoxDecoration(color: mvColorValue(s.color), shape: BoxShape.circle))
+                          : null,
                       title: Text(s.name.isNotEmpty ? s.name : fmtId(s.id)),
                       subtitle: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
@@ -293,10 +311,23 @@ class _HostPageState extends State<HostPage> with WidgetsBindingObserver {
                             Text(t('host_no_frames'), key: ValueKey('host-noframes-${s.id}'), style: const TextStyle(fontSize: 12, color: Color(0xFFE5675A))),
                         ],
                       ),
-                      trailing: TextButton(
-                        key: ValueKey('host-end-${s.id}'),
-                        onPressed: () => h.endSession(s.id),
-                        child: Text(t('host_end')),
+                      trailing: Wrap(
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          if (h.core.mvOn && s.control && h.core.holder != s.id)
+                            TextButton(key: ValueKey('host-mv-give-${s.id}'), onPressed: () => h.core.mvGive(s.id), child: Text(t(h.core.asked.contains(s.id) ? 'host_mv_give_asked' : 'host_mv_give'))),
+                          if (h.core.mvOn && h.core.sessions.length > 1)
+                            TextButton(
+                              key: ValueKey('host-mv-watch-${s.id}'),
+                              onPressed: () => h.core.mvSetControl(s.id, !s.control),
+                              child: Text(t(s.control ? 'host_mv_watch_only' : 'host_mv_allow')),
+                            ),
+                          TextButton(
+                            key: ValueKey('host-end-${s.id}'),
+                            onPressed: () => h.endSession(s.id),
+                            child: Text(t('host_end')),
+                          ),
+                        ],
                       ),
                     ),
                   if (h.core.hasSession) ..._sessionTools(),
