@@ -272,6 +272,11 @@ fn release_all_input(state: State<AppState>) {
 /// «Touch mode» (several viewers on; the person at this PC switched it on in Settings): one more viewer acts as a finger. The decision
 /// who may is made in ui/mv-gate.js. It is never made on the lock screen / UAC (the helper there has no touch): every finger is lifted instead.
 #[tauri::command]
+fn set_touch_mode(on: bool) {
+    touch::set_on(on);
+}
+
+#[tauri::command]
 fn inject_touch(id: u8, phase: String, x: f64, y: f64, state: State<AppState>) {
     if state.capture.secure.load(std::sync::atomic::Ordering::Relaxed) {
         touch::release_all();
@@ -719,6 +724,7 @@ fn main() {
             stop_capture,
             inject_input,
             inject_touch,
+            set_touch_mode,
             release_all_input,
             file_open_write,
             file_write_chunk,

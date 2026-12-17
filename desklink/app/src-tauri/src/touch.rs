@@ -1,10 +1,11 @@
 //! «Touch mode» (several viewers on, switched on by the person at this PC; OFF by default): a viewer who does not hold the real mouse
 //! acts as one FINGER, so two people can press and drag at the same time. Windows takes several touch contacts in one call
-//! (`InjectTouchInput`, Windows 10 1809 and later). One viewer = one slot 0..9 (the id the UI gives it).
+//! (`InjectTouchInput`, Windows 8 and later). One viewer = one slot 0..9 (the id the UI gives it).
 //!
 //! The table of fingers and what each event means is plain logic (`plan`), tested without Windows; only `win` talks to the system.
 //! Never used while the lock screen / UAC is up (the caller drops it there), and everything is lifted by `release_all`.
 use crate::capture::Geometry;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 pub const MAX_CONTACTS: usize = 10;
@@ -94,9 +95,24 @@ pub fn pixel(g: Geometry, nx: f64, ny: f64) -> Option<(i32, i32)> {
 
 static TABLE: Mutex<Table> = Mutex::new([None; MAX_CONTACTS]);
 
+/// the person's switch (Settings), pushed from the UI: while it is off the command refuses everything, so the gate is not only in the webview
+static ON: AtomicBool = AtomicBool::new(false);
+
+pub fn set_on(on: bool) {
+    ON.store(on, Ordering::Relaxed);
+    if !on {
+        release_all();
+    }
+}
+
 pub fn apply(g: Geometry, id: u8, phase: &str, nx: f64, ny: f64) {
+    if !ON.load(Ordering::Relaxed) {
+        return;
+    }
     let (Some(phase), Some(pt)) = (Phase::parse(phase), pixel(g, nx, ny)) else { return };
-    let list = plan(&mut TABLE.lock().unwrap_or_else(|e| e.into_inner()), id as usize, phase, pt);
+    // the lock is held across the call so two events cannot reach Windows out of order
+    let mut table = TABLE.lock().unwrap_or_else(|e| e.into_inner());
+    let list = plan(&mut table, id as usize, phase, pt);
     #[cfg(windows)]
     win::inject(&list);
     #[cfg(not(windows))]
@@ -104,7 +120,8 @@ pub fn apply(g: Geometry, id: u8, phase: &str, nx: f64, ny: f64) {
 }
 
 pub fn release_all() {
-    let list = plan_release(&mut TABLE.lock().unwrap_or_else(|e| e.into_inner()));
+    let mut table = TABLE.lock().unwrap_or_else(|e| e.into_inner());
+    let list = plan_release(&mut table);
     #[cfg(windows)]
     win::inject(&list);
     #[cfg(not(windows))]
@@ -113,7 +130,7 @@ pub fn release_all() {
 
 #[cfg(windows)]
 mod win {
-    use super::*;
+    use super::{Kind, MAX_CONTACTS};
     use std::sync::Once;
     use windows::Win32::Foundation::{POINT, RECT};
     use windows::Win32::UI::Controls::*;
@@ -207,6 +224,14 @@ mod tests {
         let p = plan_release(&mut tb);
         assert_eq!(p, vec![(0, Kind::Up, (1, 1)), (4, Kind::Up, (9, 9))]);
         assert!(plan_release(&mut tb).is_empty());
+    }
+
+    #[test]
+    fn while_the_switch_is_off_nothing_is_injected_or_remembered() {
+        assert!(!ON.load(Ordering::Relaxed), "OFF by default");
+        let g = Geometry { x: 0, y: 0, width: 100, height: 100 };
+        apply(g, 0, "down", 0.5, 0.5);
+        assert!(TABLE.lock().unwrap_or_else(|e| e.into_inner()).iter().all(|c| c.is_none()));
     }
 
     #[test]

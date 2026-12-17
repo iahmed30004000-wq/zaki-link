@@ -76,6 +76,8 @@ assert.equal(G.touchDecision({ ...T, k: 'mm', control: false }), null, 'a watche
 assert.equal(G.touchDecision({ ...T, k: 'mm', touch: false }), null, 'OFF by default');
 assert.equal(G.touchDecision({ ...T, k: 'mm', enabled: false }), null, 'only with several viewers on');
 assert.equal(G.touchDecision({ ...T, k: 'mm', holder: null }), 'move', 'nobody holds the mouse: everybody is a finger');
+assert.equal(G.touchDecision({ ...T, k: 'mm', mode: 'host' }), null, 'in mode host nobody becomes a finger on their own');
+assert.equal(G.touchDecision({ ...T, k: 'mm', mode: 'ask' }), 'move');
 assert.equal(G.touchDecision(), null);
 ok('touch mode');
 
