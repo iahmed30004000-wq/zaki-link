@@ -61,6 +61,7 @@ class HostSession {
   final int id;
   HostGrant grant; // the person may take the touch away from one viewer while it is in (only with «more than one person» on)
   final String color; // the pointer's colour for the others (`roster`)
+  bool wantFrame = false; // a picture was ready while this viewer's line was full: it gets one when it acknowledges
   bool pointed = false; // it moved its pointer at least once (only then is it drawn for the others)
   bool mv = false; // this viewer understands the messages about who holds the control (its hello said so)
   final FrameFlow flow;
@@ -204,7 +205,6 @@ class HostCore {
   final Map<int, int> _lockBy = {};
   int _lockUntil = 0;
   Uint8List? _last;
-  bool _wantFrame = false;
 
   static final Random _secure = Random.secure();
   static Uint8List _secureRand(int n) => Uint8List.fromList(List<int>.generate(n, (_) => _secure.nextInt(256)));
@@ -484,8 +484,8 @@ class HostCore {
         if (l is int) {
           s.flow.onAck(l);
           s.lastAck = _now();
-          if (_wantFrame && s.flow.canSend()) {
-            _wantFrame = false;
+          if (s.wantFrame && s.flow.canSend()) {
+            s.wantFrame = false;
             final l2 = _last;
             if (l2 != null) {
               _sendFrame(s, l2); // the same picture we already hold: no second trip to Android
@@ -705,7 +705,7 @@ class HostCore {
     for (final s in _sessions.values) {
       if (s.peerDown) continue;
       if (s.fa && !s.flow.canSend()) {
-        _wantFrame = true;
+        s.wantFrame = true;
         continue;
       }
       // a viewer that does not acknowledge pictures gets at most its own frame rate: nothing piles up in the socket
