@@ -6,7 +6,7 @@ const G = createRequire(import.meta.url)('../../app/ui/mv-gate.js');
 const ok = (m) => console.log('ok  ' + m);
 
 // defaults: OFF; every number has limits
-assert.deepEqual(G.DEFAULTS, { enabled: false, max: 4, pointers: true, mode: 'ask', labels: true });
+assert.deepEqual(G.DEFAULTS, { enabled: false, max: 4, pointers: true, mode: 'ask', labels: true, touch: false });
 assert.equal(G.limits.max(1), 2); assert.equal(G.limits.max(99), 8); assert.equal(G.limits.max('5'), 5);
 assert.equal(G.limits.max(NaN), 4); assert.equal(G.limits.max(undefined), 4); assert.equal(G.limits.max(3.7), 4);
 assert.equal(G.normMode('host'), 'host'); assert.equal(G.normMode('ask'), 'ask');
@@ -62,5 +62,23 @@ assert.deepEqual(G.extras({ enabled: false, labels: false }), {}, 'OFF: not one 
 assert.deepEqual(G.extras({ enabled: true, labels: true }), {});
 assert.deepEqual(G.extras({ enabled: true, labels: false }), { lbl: false });
 ok('optional fields only when needed');
+
+// touch mode: whoever does not hold the real mouse acts as a finger; OFF by default; never for the holder, a watcher, the wheel or the keys
+const T = { enabled: true, touch: true, holder: 7, id: 8, control: true };
+assert.equal(G.touchDecision({ ...T, k: 'mm' }), 'move');
+assert.equal(G.touchDecision({ ...T, k: 'md', b: 0 }), 'down');
+assert.equal(G.touchDecision({ ...T, k: 'mu', b: 0 }), 'up');
+assert.equal(G.touchDecision({ ...T, k: 'md', b: 2 }), null, 'a right click is not a finger');
+assert.equal(G.touchDecision({ ...T, k: 'wh' }), null);
+assert.equal(G.touchDecision({ ...T, k: 'kd' }), null);
+assert.equal(G.touchDecision({ ...T, k: 'mm', id: 7 }), null, 'the holder keeps the real mouse');
+assert.equal(G.touchDecision({ ...T, k: 'mm', control: false }), null, 'a watcher touches nothing');
+assert.equal(G.touchDecision({ ...T, k: 'mm', touch: false }), null, 'OFF by default');
+assert.equal(G.touchDecision({ ...T, k: 'mm', enabled: false }), null, 'only with several viewers on');
+assert.equal(G.touchDecision({ ...T, k: 'mm', holder: null }), 'move', 'nobody holds the mouse: everybody is a finger');
+assert.equal(G.touchDecision({ ...T, k: 'mm', mode: 'host' }), null, 'in mode host nobody becomes a finger on their own');
+assert.equal(G.touchDecision({ ...T, k: 'mm', mode: 'ask' }), 'move');
+assert.equal(G.touchDecision(), null);
+ok('touch mode');
 
 console.log('mvgate: all passed');
