@@ -94,6 +94,7 @@ const shim = (cfg) => `(() => {
       case 'set_capture': H.cfg = args.cfg; H.cfgLog.push(args.cfg); H.needKey = true; return null;
       case 'request_frame': H.needKey = true; return null;
       case 'stop_capture': clearInterval(H.timer); H.ch = null; return null;
+      case 'inject_touch': (H.touches ??= []).push({ id: args.id, phase: args.phase, x: args.x, y: args.y }); return null;
       case 'inject_input': H.inputs.push(args.ev); H.injects.push({ ev: args.ev, secureOk: args.secureOk }); return null;
       case 'secure_helper_info': return { path: 'C:/app/zakilink-helper.exe', sha256: 'ab'.repeat(32) };
       case 'secure_install': H.installCalls.push({ unattended: args.unattended, sasPolicy: args.sasPolicy, expectSha256: args.expectSha256 }); if ((H.installResult || 'done') === 'done') { H.notInstalled = false; H.unattendedNow = !!args.unattended; } return H.installResult || 'done';
