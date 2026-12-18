@@ -96,4 +96,16 @@ assert.equal(G.hostFirstDecision(), 'ok');
 assert.equal(G.holdMs(1), 300); assert.equal(G.holdMs(99999), 10000); assert.equal(G.holdMs('x'), 1500); assert.equal(G.holdMs(2000), 2000);
 ok('host first');
 
+// the viewer whose pointer is held back is told once, then again only after a while
+assert.equal(G.ownerBusyNotice({ dropped: true, last: 0, now: 5000 }), true, 'the first time');
+assert.equal(G.ownerBusyNotice({ dropped: true, last: undefined, now: 5000 }), true);
+assert.equal(G.ownerBusyNotice({ dropped: true, last: 5000, now: 6000 }), false, 'not again at once');
+assert.equal(G.ownerBusyNotice({ dropped: true, last: 5000, now: 5000 + G.OWNER_NOTE_EVERY - 1 }), false);
+assert.equal(G.ownerBusyNotice({ dropped: true, last: 5000, now: 5000 + G.OWNER_NOTE_EVERY }), true, 'a reminder after a while');
+assert.equal(G.ownerBusyNotice({ dropped: true, last: 5000, now: 8000, every: 2000 }), true, 'the interval can be given');
+assert.equal(G.ownerBusyNotice({ dropped: false, last: 0, now: 5000 }), false, 'nothing held back: nothing to say');
+assert.equal(G.ownerBusyNotice(), false);
+assert.equal(G.ownerBusyNotice({ dropped: 'yes', last: 0, now: 1 }), false, 'only a real true');
+ok('owner busy notice');
+
 console.log('mvgate: all passed');

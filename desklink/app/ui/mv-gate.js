@@ -57,12 +57,21 @@
     return Number(idleMs) < holdMs(hold) ? 'drop' : 'ok';
   }
 
+  // The viewer whose pointer is being held back is told so (`ctrl owner_busy`, one short notice, nothing else): at most once per `every` ms, so a long
+  // stretch of the owner moving is a reminder now and then, not a flood. true = send it now.
+  const OWNER_NOTE_EVERY = 10000;
+  function ownerBusyNotice({ dropped, last, now, every } = {}) {
+    if (dropped !== true) return false;
+    const e = Number(every) > 0 ? Number(every) : OWNER_NOTE_EVERY;
+    return !(Number(last) > 0) || Number(now) - Number(last) >= e;
+  }
+
   const mayRelease = ({ holder, id } = {}) => holder != null && holder === id;
 
   // optional fields added to roster / cursors messages: none at all while OFF
   const extras = ({ enabled, labels } = {}) => (enabled === true && labels === false ? { lbl: false } : {});
 
-  const api = { DEFAULTS, limits, normMode, maxViewers, canAdmit, inputDecision, autoHolder, takeDecision, mayRelease, extras, touchDecision, hostFirstDecision, holdMs, HOLD };
+  const api = { DEFAULTS, limits, normMode, maxViewers, canAdmit, inputDecision, autoHolder, takeDecision, mayRelease, extras, touchDecision, hostFirstDecision, ownerBusyNotice, OWNER_NOTE_EVERY, holdMs, HOLD };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.ZLMv = api;
 })(typeof self !== 'undefined' ? self : this);

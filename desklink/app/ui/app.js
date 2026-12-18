@@ -1134,6 +1134,7 @@ async function onTrustOffer(m, s) {
 function onHostCtrl(m, s) {
   if (m.op === 'trust') return void onTrustOffer(m, s);
   if (m.op === 'ctl_state') return onCtlState(m, s);
+  if (m.op === 'owner_busy') return toast(t('owner_busy'));   // the person at that PC is moving their mouse: this pointer waits until they stop
   if (m.op === 'ctl_denied') { s.mvWaiting = false; renderTakeButton(); return toast(t(m.reason === 'view_only' ? 'mv_denied_view_only' : 'mv_denied_off'), true); }
   if (m.op !== 'rec') return;
   if (m.on === true) { s.recSince = Date.now() - ZLRec.agoMs(0, Math.max(0, Number(m.ago) || 0)); if (!s.recording) logEvent('rec', 'host records this session ' + maskId(s.id)); s.recording = true; }
@@ -1249,7 +1250,12 @@ function onRemoteInput(m, s) {
   // «host first» (OFF by default): the person at this PC moves the real mouse → the pointer from viewers waits until they stop
   if (S.hostFirst) {
     if (ev.k === 'mu' && s.mdDropped) { s.mdDropped = false; return; }   // its press was held back: its release has nothing to release
-    if (ZLMv.hostFirstDecision({ enabled: true, idleMs: Date.now() - S.localLastAt, hold: S.hostFirstMs, k: ev.k }) === 'drop') { if (ev.k === 'md') s.mdDropped = true; return; }
+    if (ZLMv.hostFirstDecision({ enabled: true, idleMs: Date.now() - S.localLastAt, hold: S.hostFirstMs, k: ev.k }) === 'drop') {
+      if (ev.k === 'md') s.mdDropped = true;
+      // the one whose pointer is held back is told why, now and then (an older viewer ignores the message)
+      if (ZLMv.ownerBusyNotice({ dropped: true, last: s.ownerNoteAt, now: Date.now() })) { s.ownerNoteAt = Date.now(); sendTo(s, { t: 'ctrl', op: 'owner_busy' }); }
+      return;
+    }
   }
   if (S.mvEnabled) {   // several viewers: the real mouse belongs to the one who was given it (never to whoever moves)
     if (ZLMv.inputDecision({ enabled: true, holder: S.controller, id: s.id, control: s.perms.control }) !== 'ok') {
