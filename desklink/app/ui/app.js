@@ -3034,10 +3034,37 @@ function applyExperimental(direct, h264) {
   if (hChanged && isHosting()) { if (h264) probeH264().then(() => { applyHostCfg(); recSync(); }); else { applyHostCfg(); recSync(); } }
 }
 
+/* ---- settings: the folder received files go to. Rust opens the system folder picker and stores the choice;
+ * the page never sends a path, it only asks for the picker / for the default and shows what Rust reports. ---- */
+function showRecvDir(r) {
+  $('#recv-dir-path').textContent = r ? r.path : '';
+  $('#recv-dir-reset').hidden = !(r && (r.custom || r.fallback));
+  $('#recv-dir-fallback').hidden = !(r && r.fallback);
+}
+async function refreshRecvDir() {
+  try { showRecvDir(await invoke('recv_dir_get')); } catch { showRecvDir(null); }
+}
+let recvDirBusy = false;
+$('#recv-dir-pick').addEventListener('click', async () => {
+  if (recvDirBusy) return;
+  recvDirBusy = true; $('#recv-dir-pick').disabled = true;
+  try {
+    const r = await invoke('recv_dir_pick');   // null = the person closed the picker
+    if (r) { showRecvDir(r); toast(t('recv_dir_changed', { path: r.path })); }
+  } catch (e) {
+    const code = String(e);
+    toast(t(code === 'long' ? 'recv_dir_long' : code === 'busy' ? 'recv_dir_busy' : code === 'unusable' ? 'recv_dir_bad' : 'recv_dir_err'), true);
+  } finally { recvDirBusy = false; $('#recv-dir-pick').disabled = false; }
+});
+$('#recv-dir-reset').addEventListener('click', async () => {
+  try { showRecvDir(await invoke('recv_dir_reset')); toast(t('recv_dir_back')); } catch { toast(t('recv_dir_err'), true); }
+});
+
 let lowMemInitial = false;
 let autostartInitial = false;
 $('#btn-settings').addEventListener('click', async () => {
   try { lowMemInitial = await invoke('get_low_memory'); } catch { lowMemInitial = false; }
+  refreshRecvDir();
   $('#set-lowmem').checked = lowMemInitial;
   try { autostartInitial = !!(await invoke('autostart_get')).enabled; $('#set-autostart').disabled = false; }
   catch { autostartInitial = false; $('#set-autostart').disabled = true; }   // not Windows / no registry: the switch is off and locked

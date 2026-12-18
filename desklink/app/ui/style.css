@@ -114,6 +114,10 @@ svg { width: 20px; height: 20px; flex: none; }
 .overlay.stall .row { display: flex; gap: 10px; }
 #lat-badge[data-level="good"] { color: #2f9e44; } #lat-badge[data-level="mid"] { color: #e8590c; } #lat-badge[data-level="bad"] { color: #fff; background: var(--danger); }
 .app-foot { grid-column: 1 / -1; display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 10px; font-size: 13px; }
+.recv-dir { display: grid; gap: 6px; margin: 6px 0; }
+.recv-dir-title { font-weight: 600; }
+.recv-dir-path { font-size: 13px; overflow-wrap: anywhere; user-select: text; }
+.recv-dir-btns { display: flex; flex-wrap: wrap; gap: 8px; }
 .card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 24px; box-shadow: 0 1px 2px rgb(0 0 0 / .05); }
 .card h2 { margin: 0 0 18px; font-size: 18px; }
 .field { margin-block-end: 18px; }

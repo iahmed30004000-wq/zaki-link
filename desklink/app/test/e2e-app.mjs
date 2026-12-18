@@ -58,6 +58,8 @@ const shim = (cfg) => `(() => {
     injects: [], autostart: false, autostartCalls: [], secArm: [], armCalls: [], armLog: [], sasCalls: 0, secState: null, secFrame: null, secureOn: false, arm: null,
     audit: [], calls: [], returnSaves: 0, trustSaves: 0, installCalls: [], uninstallCalls: 0, preloginSets: [], preloginClears: 0, preloginOn: false, bridgeReady: false, installResult: null, unattendedNow: null, alive: 0, black: false, localOff: false, blackFail: null,
     rec: false, recStarts: 0, recPics: [], recFail: null, recErr: '' };
+  H.recvDir = null; H.recvStale = false; H.recvNext = null;
+  H.recvInfo = () => { const own = H.recvDir && !H.recvStale; return { path: (own ? H.recvDir : 'C:/Users/x/Downloads') + '/ZakiLink', custom: !!own, fallback: !!H.recvDir && H.recvStale }; };
   window.__H = H;
   let jpegN = 0;
   async function tick() {
@@ -110,6 +112,16 @@ const shim = (cfg) => `(() => {
       case 'release_all_input': H.released++; return null;
       case 'h264_supported': return true;
       case 'get_low_memory': return false;
+      // received-files folder (recvdir.rs): Rust owns the choice and the picker; the page only sees what it reports and never sends a path
+      case 'recv_dir_get': H.calls.push({ cmd, args }); return H.recvInfo();
+      case 'recv_dir_pick': {
+        H.calls.push({ cmd, args });
+        const n = H.recvNext; H.recvNext = null;
+        if (n === 'busy' || n === 'unusable' || n === 'long') throw n;   // what the app reports (a string)
+        if (n) { H.recvDir = n.dir; H.recvStale = !!n.stale; }
+        return n ? H.recvInfo() : null;   // nothing set up = the person closed the picker
+      }
+      case 'recv_dir_reset': H.calls.push({ cmd, args }); H.recvDir = null; H.recvStale = false; return H.recvInfo();
       case 'autostart_get': return { enabled: H.autostart, stale: false };
       case 'autostart_set': H.autostartCalls.push(args.on); H.autostart = args.on; return null;
       // remote restart / return: what the Rust side would do, recorded. The return file survives a page reload (= a restart of the app).
@@ -447,6 +459,51 @@ async function autostartScenario() {
 }
 
 
+
+/* ---------------------------------------------------------------- the folder received files go to (settings) */
+async function recvDirScenario() {
+  const tag = (x) => `recv folder: ${x}`;
+  const page = await openPage(`http://localhost:${PORT}/index.html`, { server: `ws://127.0.0.1:${RELAY}`, pw: 'TESTPW12', direct: false, h264: false, id: 333333344, key: 'a'.repeat(32), name: 'PC', autostartDecided: true });
+  const open = async () => { await page.ev('document.querySelector("#btn-settings").click(); 1'); return page.until('document.querySelector("#dlg-settings").open && document.querySelector("#recv-dir-path") !== null', 4000); };
+  const shown = () => page.ev('document.querySelector("#recv-dir-path").textContent');
+  const resetHidden = () => page.ev('document.querySelector("#recv-dir-reset").hidden');
+  const fallbackHidden = () => page.ev('document.querySelector("#recv-dir-fallback").hidden');
+  const pick = async () => { await page.ev('document.querySelector("#recv-dir-pick").click(); 1'); await sleep(400); };
+  try {
+    check(tag('page online'), await page.until('S.online'));
+    check(tag('settings open'), await open());
+    check(tag('default: Downloads\\ZakiLink, no reset button, no warning'), (await page.until('document.querySelector("#recv-dir-path").textContent !== ""', 3000)) && (await shown()) === 'C:/Users/x/Downloads/ZakiLink' && (await resetHidden()) === true && (await fallbackHidden()) === true, await shown());
+    // the person closes the picker: nothing changes
+    await pick();
+    check(tag('closing the picker changes nothing'), (await shown()) === 'C:/Users/x/Downloads/ZakiLink' && (await resetHidden()) === true);
+    // a real pick
+    await page.ev('__H.recvNext = { dir: "D:/Inbox" }; 1');
+    await pick();
+    check(tag('a picked folder shows <folder>\\ZakiLink and offers the way back'), (await shown()) === 'D:/Inbox/ZakiLink' && (await resetHidden()) === false, await shown());
+    check(tag('the page is told where it went (a message)'), await page.until('[...document.querySelectorAll("#toasts .toast")].some((e) => e.textContent.includes("D:/Inbox/ZakiLink"))', 2000));
+    // a folder that cannot be used: refused with a message, the earlier choice stays
+    await page.ev('__H.recvNext = "unusable"; 1');
+    await pick();
+    check(tag('an unusable folder is refused with a message'), await page.until('document.querySelector("#toasts .toast.err") !== null', 2000));
+    check(tag('...and the earlier choice stays'), (await shown()) === 'D:/Inbox/ZakiLink');
+    // reopening reads it from the app, not from the page
+    await page.ev('document.querySelector("#dlg-settings").close("save"); 1'); await sleep(300);
+    await open();
+    check(tag('reopening shows the choice (read from the app)'), await page.until('document.querySelector("#recv-dir-path").textContent === "D:/Inbox/ZakiLink"', 3000));
+    // the chosen drive is gone: the app falls back to Downloads and says so
+    await page.ev('__H.recvStale = true; 1');
+    await page.ev('document.querySelector("#dlg-settings").close("save"); 1'); await sleep(300);
+    await open();
+    check(tag('a folder that is gone: Downloads is shown, with a warning and the reset button'), await page.until('document.querySelector("#recv-dir-path").textContent === "C:/Users/x/Downloads/ZakiLink" && document.querySelector("#recv-dir-fallback").hidden === false && document.querySelector("#recv-dir-reset").hidden === false', 3000), await shown());
+    await page.ev('document.querySelector("#recv-dir-reset").click(); 1');
+    check(tag('reset goes back to Downloads, no warning, no reset button'), await page.until('document.querySelector("#recv-dir-path").textContent === "C:/Users/x/Downloads/ZakiLink" && document.querySelector("#recv-dir-reset").hidden === true && document.querySelector("#recv-dir-fallback").hidden === true', 3000), await shown());
+    // the rule: no command takes a path from the page
+    const calls = await page.ev('JSON.stringify(__H.calls.filter((c) => c.cmd.startsWith("recv_dir")))');
+    const list = JSON.parse(calls);
+    check(tag('the page asked the app only to pick / reset / read, never with a path'), list.length >= 4 && list.every((c) => c.args === undefined || c.args === null || Object.keys(c.args).length === 0), calls);
+    check(tag('no page errors'), page.logs.length === 0, page.logs);
+  } finally { await page.close(); }
+}
 
 /* a stand-in for the Android app: just the relay protocol (shared by the scenarios that talk to a host page like a phone does) */
 const mac = async (k, nonce) => {
@@ -1392,6 +1449,7 @@ try {
   if (process.env.ONLY === 'aq') await aqScenario();
   else if (process.env.ONLY === 'updating') await updatingScenario();
   else if (process.env.ONLY === 'autostart') await autostartScenario();
+  else if (process.env.ONLY === 'recvdir') await recvDirScenario();
   else if (process.env.ONLY === 'return') await returnScenario();
   else if (process.env.ONLY === 'blank') await blankScenario();
   else if (process.env.ONLY === 'rec') { await recScenario(); await recViewerScenario(); }
@@ -1414,6 +1472,7 @@ try {
     await aqScenario();
     await updatingScenario();
     await autostartScenario();
+    await recvDirScenario();
     await returnScenario();
     await blankScenario();
     await recScenario();
