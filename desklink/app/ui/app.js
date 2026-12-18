@@ -1582,14 +1582,21 @@ function mvSetControl(id, on) {
 }
 // «host first»: ask Rust now and then how long ago the person at this PC moved the mouse (only while the switch is on and somebody is connected)
 let hostFirstTimer = null;
+let localWatching = false;   // Rust's own thread is looking at the cursor (it keeps looking when this page's timers are slowed down)
+function localWatchSet(on) {
+  if (localWatching === on) return;
+  localWatching = on;
+  invoke('local_watch', { on }).catch(() => {});
+}
 function hostFirstSync() {
   const want = S.hostFirst;
   if (want && !hostFirstTimer) {
     hostFirstTimer = setInterval(() => {
-      if (!isHosting()) { S.localLastAt = 0; return; }
+      if (!isHosting()) { S.localLastAt = 0; localWatchSet(false); return; }
+      localWatchSet(true);
       invoke('local_idle_ms').then((ms) => { S.localLastAt = ms >= 1e12 ? 0 : Date.now() - ms; }).catch(() => {});
     }, 100);
-  } else if (!want && hostFirstTimer) { clearInterval(hostFirstTimer); hostFirstTimer = null; S.localLastAt = 0; }
+  } else if (!want && hostFirstTimer) { clearInterval(hostFirstTimer); hostFirstTimer = null; S.localLastAt = 0; localWatchSet(false); }
 }
 function pushTouchMode() { invoke('set_touch_mode', { on: S.mvEnabled && S.mvTouch }).catch(() => {}); }
 // the switch / mode / labels were changed in Settings: everybody learns the new state; turning it off puts everything back as it was
