@@ -1,7 +1,5 @@
 // The pointers of the people on the phone: the LAST move of a quick burst used to wait for the one-second tick before the others saw it.
 // The controller now looks several times a second (HostCore.flush), so it arrives right after the rate limit instead.
-import 'dart:async';
-
 import 'package:flutter_test/flutter_test.dart';
 import 'package:zaki_link_mobile/core/host/host_controller.dart';
 import 'package:zaki_link_mobile/core/host/host_core.dart';
