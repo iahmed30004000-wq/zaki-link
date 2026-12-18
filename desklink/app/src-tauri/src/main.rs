@@ -355,6 +355,13 @@ fn local_idle_ms() -> u64 {
     local::idle_ms()
 }
 
+/// «Host first»: the page switches the cursor-looking thread on while the setting is on AND somebody is connected (and off otherwise),
+/// so the answer of `local_idle_ms` does not depend on how fast the page's timers run (a hidden or minimised window slows them down).
+#[tauri::command]
+fn local_watch(on: bool) {
+    local::set_watching(on);
+}
+
 /// «Touch mode» (several viewers on; the person at this PC switched it on in Settings): the switch the UI pushes. While it is off, `inject_touch` refuses everything.
 #[tauri::command]
 fn set_touch_mode(on: bool) {
@@ -830,6 +837,7 @@ fn main() {
             inject_touch,
             set_touch_mode,
             local_idle_ms,
+            local_watch,
             release_all_input,
             file_open_write,
             file_write_chunk,

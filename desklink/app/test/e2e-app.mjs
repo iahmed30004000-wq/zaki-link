@@ -96,6 +96,7 @@ const shim = (cfg) => `(() => {
       case 'set_capture': H.cfg = args.cfg; H.cfgLog.push(args.cfg); H.needKey = true; return null;
       case 'request_frame': H.needKey = true; return null;
       case 'stop_capture': clearInterval(H.timer); H.ch = null; return null;
+      case 'local_watch': (H.localWatch ??= []).push(args.on); return null;   // the thread in Rust that looks at the cursor: on while sharing, off otherwise
       case 'local_idle_ms': return H.localIdle ?? 1e13;   // H.localIdle = 0: the person at this PC has just moved the real mouse
       case 'set_touch_mode': (H.touchMode ??= []).push(args.on); return null;
       case 'inject_touch': (H.touches ??= []).push({ id: args.id, phase: args.phase, x: args.x, y: args.y }); return null;
@@ -541,6 +542,11 @@ async function ownerBusyScenario() {
     // the viewer side (PC app as a viewer): the message shows a notice
     await host.ev('onHostCtrl({ op: "owner_busy" }, { id: 1 }); 1');
     check(L('a PC viewer shows the notice'), await host.until('document.querySelector("#toasts").textContent.includes("صاحب الجهاز بيحرّك الماوس")', 2000));
+    // the cursor is looked at by Rust's own thread: switched on while the PC is shared, never asked twice in a row
+    const lw = JSON.stringify(await host.ev('__H.localWatch'));
+    check(L('Rust\'s cursor-looking thread was switched on once while somebody is connected'), lw === '[true]', lw);
+    p.send({ t: 'bye', to: HOSTID, reason: 'closed' });
+    check(L('...and switched off when nobody is left'), await host.until('JSON.stringify(__H.localWatch) === "[true,false]"', 4000), await host.ev('JSON.stringify(__H.localWatch)'));
     check(L('no page errors'), host.logs.length === 0, host.logs);
   } finally { p.ws.close(); await host.close(); }
 }

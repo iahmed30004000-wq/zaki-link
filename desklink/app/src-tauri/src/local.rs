@@ -4,8 +4,13 @@
 //!
 //! Our own injected moves must not count as local: every position we inject is remembered (a short ring), and a cursor position that
 //! matches one of them (within a few pixels: absolute coordinates are rounded) is ours. Anything else that moved the cursor is a person.
+//!
+//! Looking at the cursor is done by a thread of its own (`set_watching`), so the answer stays right when the window is hidden or minimised and
+//! the page's timers run slowly. Without that thread (the page never asked for it) `idle_ms` looks at the cursor itself, as before.
 #![cfg_attr(not(windows), allow(dead_code))]
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 pub const TOLERANCE: i32 = 3;
 const RING: usize = 24;
@@ -55,6 +60,58 @@ impl Watch {
 
 static WATCH: Mutex<Watch> = Mutex::new(Watch { last_seen: None, injected: Vec::new(), local_at: None, last_at: None });
 
+/// How often the thread looks at the cursor. Our own moves are remembered for a second, so this is much finer than it needs to be.
+const LOOK_EVERY: Duration = Duration::from_millis(50);
+
+/// Looks at the cursor every `period` until `stop` is set. The cursor and the clock are parameters so a test can drive it.
+fn run_loop(watch: &Mutex<Watch>, stop: &AtomicBool, read: impl Fn() -> Option<(i32, i32)>, now: impl Fn() -> u64, period: Duration) {
+    while !stop.load(Ordering::Relaxed) {
+        if let Some(p) = read() {
+            watch.lock().unwrap_or_else(|e| e.into_inner()).seen(p, now());
+        }
+        std::thread::sleep(period);
+    }
+}
+
+#[cfg(windows)]
+fn cursor_pos() -> Option<(i32, i32)> {
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
+    let mut p = POINT::default();
+    unsafe { GetCursorPos(&mut p) }.ok().map(|_| (p.x, p.y))
+}
+#[cfg(not(windows))]
+fn cursor_pos() -> Option<(i32, i32)> {
+    None
+}
+
+/// The stop flag of the looking thread while there is one.
+static LOOKER: Mutex<Option<Arc<AtomicBool>>> = Mutex::new(None);
+
+/// Starts (`on`) or stops the thread that looks at the cursor. The page switches it on only while the «owner first» setting is on AND somebody
+/// is connected, so nothing is watched otherwise. Switching on twice keeps the one thread; off ends it within one look.
+pub fn set_watching(on: bool) {
+    let mut g = LOOKER.lock().unwrap_or_else(|e| e.into_inner());
+    if !on {
+        if let Some(stop) = g.take() {
+            stop.store(true, Ordering::Relaxed);
+        }
+        return;
+    }
+    if g.is_some() {
+        return;
+    }
+    let stop = Arc::new(AtomicBool::new(false));
+    let mine = stop.clone();
+    if std::thread::Builder::new().name("zl-local-watch".into()).spawn(move || run_loop(&WATCH, &mine, cursor_pos, clock_ms, LOOK_EVERY)).is_ok() {
+        *g = Some(stop);
+    }
+}
+
+fn watching() -> bool {
+    LOOKER.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+}
+
 fn clock_ms() -> u64 {
     use std::sync::OnceLock;
     use std::time::Instant;
@@ -70,12 +127,11 @@ pub fn note_injected(pt: (i32, i32)) {
 pub fn idle_ms() -> u64 {
     #[cfg(windows)]
     {
-        use windows::Win32::Foundation::POINT;
-        use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
-        let mut p = POINT::default();
         let mut w = WATCH.lock().unwrap_or_else(|e| e.into_inner());
-        if unsafe { GetCursorPos(&mut p) }.is_ok() {
-            w.seen((p.x, p.y), clock_ms());
+        if !watching() {
+            if let Some(p) = cursor_pos() {
+                w.seen(p, clock_ms()); // nobody is looking in the background: look now
+            }
         }
         w.idle(clock_ms())
     }
@@ -141,6 +197,72 @@ mod tests {
         assert_eq!(w.idle(5000), u64::MAX);
         w.seen((10, 10), 5100);
         assert_eq!(w.idle(5100), 0);
+    }
+
+    #[test]
+    fn the_looking_thread_notices_a_move_nobody_asked_about_and_stops_when_told() {
+        use std::sync::atomic::AtomicU64;
+        let watch = Arc::new(Mutex::new(Watch::default()));
+        let stop = Arc::new(AtomicBool::new(false));
+        let pos = Arc::new(AtomicU64::new(0)); // x in the high half, y in the low half
+        let clock = Arc::new(AtomicU64::new(0));
+        let (w2, s2, p2, c2) = (watch.clone(), stop.clone(), pos.clone(), clock.clone());
+        let t = std::thread::spawn(move || {
+            run_loop(
+                &w2,
+                &s2,
+                || {
+                    let v = p2.load(Ordering::Relaxed);
+                    Some(((v >> 32) as i32, (v & 0xffff_ffff) as i32))
+                },
+                || c2.load(Ordering::Relaxed),
+                Duration::from_millis(2),
+            )
+        });
+        let wait_for = |f: &dyn Fn() -> bool| {
+            for _ in 0..500 {
+                if f() {
+                    return true;
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            false
+        };
+        // it looks at a still cursor: nothing moved
+        clock.store(100, Ordering::Relaxed);
+        std::thread::sleep(Duration::from_millis(20));
+        assert_eq!(watch.lock().unwrap().idle(100), u64::MAX);
+        // the cursor moves although nobody called anything: the thread saw it
+        clock.store(200, Ordering::Relaxed);
+        pos.store((50u64 << 32) | 60, Ordering::Relaxed);
+        assert!(wait_for(&|| watch.lock().unwrap().idle(200) == 0), "the person's move was noticed by the thread alone");
+        // a move that matches one we injected is not the person
+        clock.store(300, Ordering::Relaxed);
+        watch.lock().unwrap().injected((300, 400));
+        pos.store((300u64 << 32) | 400, Ordering::Relaxed);
+        assert!(wait_for(&|| watch.lock().unwrap().idle(300) == 100), "our own move did not reset the idle time");
+        // told to stop, it stops: later moves are not seen
+        stop.store(true, Ordering::Relaxed);
+        t.join().unwrap();
+        clock.store(900, Ordering::Relaxed);
+        pos.store((700u64 << 32) | 800, Ordering::Relaxed);
+        std::thread::sleep(Duration::from_millis(20));
+        assert_eq!(watch.lock().unwrap().idle(900), 700, "after the stop nothing looks any more");
+    }
+
+    #[test]
+    fn switching_the_thread_on_twice_keeps_one_and_off_ends_it() {
+        set_watching(false);
+        assert!(!watching());
+        set_watching(true);
+        let first = LOOKER.lock().unwrap().as_ref().map(Arc::as_ptr);
+        set_watching(true);
+        let second = LOOKER.lock().unwrap().as_ref().map(Arc::as_ptr);
+        assert!(watching());
+        assert_eq!(first, second, "no second thread");
+        set_watching(false);
+        assert!(!watching());
+        set_watching(false); // twice is fine
     }
 
     #[test]
