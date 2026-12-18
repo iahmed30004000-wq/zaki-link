@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- The only folder the file provider hands to Android's installer: the downloaded update (cache/zl-update). -->
+<!-- The only folders the file provider hands out: the downloaded update (cache/zl-update, to Android's installer) and the one screenshot
+     that was copied to the clipboard (cache/zl-shot, to the app that pastes it). Nothing else of the app is reachable through it. -->
 <paths>
     <cache-path name="updates" path="zl-update/" />
+    <cache-path name="shots" path="zl-shot/" />
 </paths>

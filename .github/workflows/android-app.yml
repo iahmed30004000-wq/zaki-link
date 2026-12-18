@@ -155,7 +155,7 @@ jobs:
           grep -q "ic_launcher_foreground" "$RUNNER_TEMP/resources.txt"
           grep -q "ic_launcher_monochrome" "$RUNNER_TEMP/resources.txt"
           grep -q "ic_launcher_background" "$RUNNER_TEMP/resources.txt"
-          # the FileProvider that hands the update to Android's installer: only the app's own update folder
+          # the FileProvider that hands the update to Android's installer (and a copied screenshot to the app that pastes it): only the app's own cache folders
           grep -q "FileProvider" "$RUNNER_TEMP/manifest.txt"
           # who signed it
           "$bt/apksigner" verify --print-certs "$apk" | tee "$RUNNER_TEMP/certs.txt" | head -3

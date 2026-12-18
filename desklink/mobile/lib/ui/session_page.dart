@@ -273,6 +273,12 @@ class _SessionPageState extends State<SessionPage> {
         label: t('m_shot'),
         onTap: act(() => c.takeScreenshot()),
       ),
+      MenuEntry(
+        id: 'shot-copy',
+        icon: Icons.content_copy,
+        label: t('m_shot_copy'),
+        onTap: act(() => c.copyScreenshot()),
+      ),
       if (control)
         MenuEntry(
           id: 'clip',

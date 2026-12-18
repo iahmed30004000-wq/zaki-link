@@ -1,6 +1,9 @@
 package io.zakiai.zakilink
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.ContentValues
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
@@ -15,6 +18,10 @@ import io.flutter.plugin.common.MethodChannel
 import java.io.File
 
 class MainActivity : FlutterActivity() {
+    private companion object {
+        const val MAX_SHOT_BYTES = 40 * 1024 * 1024
+    }
+
     private val files = FileBridge(this)
     private val notify = NotifyBridge(this)
     private val host = HostBridge(this)
@@ -73,31 +80,77 @@ class MainActivity : FlutterActivity() {
                 else -> result.notImplemented()
             }
         }
-        // Saves a screenshot of the remote screen (a PNG made by the app) into the phone's pictures, without any storage permission.
+        // A screenshot of the remote screen (a PNG made by the app): saved into the phone's pictures ("savePng"), or put on the clipboard as a
+        // picture ("copyPng"), both without any storage permission.
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "io.zakiai.zakilink/gallery").setMethodCallHandler { call, result ->
-            if (call.method != "savePng") {
-                result.notImplemented()
-                return@setMethodCallHandler
-            }
             val bytes = call.argument<ByteArray>("bytes")
             val name = call.argument<String>("name")
-            val folder = call.argument<String>("folder")
-            if (bytes == null || name == null || folder == null) {
-                result.success(false)
-                return@setMethodCallHandler
-            }
-            Thread {
-                val ok = try {
-                    savePng(bytes, name.replace(Regex("[^A-Za-z0-9._-]"), "_"), folder.replace(Regex("[\\\\/:*?\"<>|]"), "_"))
-                } catch (e: Exception) {
-                    false
+            when (call.method) {
+                "savePng" -> {
+                    val folder = call.argument<String>("folder")
+                    if (bytes == null || name == null || folder == null) {
+                        result.success(false)
+                        return@setMethodCallHandler
+                    }
+                    Thread {
+                        val ok = try {
+                            savePng(bytes, name.replace(Regex("[^A-Za-z0-9._-]"), "_"), folder.replace(Regex("[\\\\/:*?\"<>|]"), "_"))
+                        } catch (e: Exception) {
+                            false
+                        }
+                        runOnUiThread { result.success(ok) }
+                    }.start()
                 }
-                runOnUiThread { result.success(ok) }
-            }.start()
+                "copyPng" -> {
+                    if (bytes == null || name == null || bytes.isEmpty() || bytes.size > MAX_SHOT_BYTES) {
+                        result.success(false)
+                        return@setMethodCallHandler
+                    }
+                    Thread {
+                        // the file is written off the UI thread; the clipboard is set on it
+                        val uri = try {
+                            writeShot(bytes, name.replace(Regex("[^A-Za-z0-9._-]"), "_"))
+                        } catch (e: Exception) {
+                            null
+                        }
+                        runOnUiThread {
+                            val ok = try {
+                                if (uri == null) {
+                                    false
+                                } else {
+                                    val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                    cm.setPrimaryClip(ClipData.newUri(contentResolver, "Zaki Link", uri))
+                                    true
+                                }
+                            } catch (e: Exception) {
+                                false
+                            }
+                            result.success(ok)
+                        }
+                    }.start()
+                }
+                else -> result.notImplemented()
+            }
         }
     }
 
     private fun updateDir() = File(cacheDir, "zl-update")
+
+    /** The one folder the copied screenshot lives in (see res/xml/update_paths.xml): only the latest picture is kept. */
+    private fun shotDir() = File(cacheDir, "zl-shot")
+
+    /**
+     * Writes the picture into the app's own cache and returns a content:// link to it through the app's FileProvider. An app that pastes it
+     * is given read access to that one picture by Android itself (the provider allows grants and is not exported).
+     */
+    private fun writeShot(bytes: ByteArray, name: String): Uri {
+        val dir = shotDir()
+        dir.mkdirs()
+        dir.listFiles()?.forEach { it.delete() }
+        val f = File(dir, "$name.png")
+        f.writeBytes(bytes)
+        return FileProvider.getUriForFile(this, "$packageName.updates", f)
+    }
 
     /**
      * Hands a downloaded APK to Android's installer (the person confirms on the system screen: an install from outside the Play

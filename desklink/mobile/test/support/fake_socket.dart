@@ -135,13 +135,20 @@ class FakeClipboard implements ClipboardIO {
   }
 }
 
-/// "Save to the gallery", for tests.
+/// "Save to the gallery" and "copy to the clipboard", for tests.
 class FakeSaver implements ScreenshotSaver {
   final List<({String name, Uint8List png})> saved = [];
+  final List<({String name, Uint8List png})> copied = [];
   bool ok = true;
   @override
   Future<bool> savePng(Uint8List png, String name) async {
     if (ok) saved.add((name: name, png: png));
+    return ok;
+  }
+
+  @override
+  Future<bool> copyPng(Uint8List png, String name) async {
+    if (ok) copied.add((name: name, png: png));
     return ok;
   }
 }

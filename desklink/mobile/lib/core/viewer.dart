@@ -1922,8 +1922,13 @@ class ViewerController extends ChangeNotifier {
     return true;
   }
 
-  // ---------------------------------------------------------------- screenshot (of the other screen, into the phone's pictures)
-  Future<bool> takeScreenshot() async {
+  // ---------------------------------------------------------------- screenshot (of the other screen: into the phone's pictures, or onto its clipboard)
+  Future<bool> takeScreenshot() => _screenshot(copy: false);
+
+  /// The same picture, put on the phone's clipboard as an image instead of being saved (a button of its own beside the save one).
+  Future<bool> copyScreenshot() => _screenshot(copy: true);
+
+  Future<bool> _screenshot({required bool copy}) async {
     final img = frame;
     if (img == null || sess == null) {
       _notice(Notice(t('shot_none'), error: true));
@@ -1937,16 +1942,14 @@ class ViewerController extends ChangeNotifier {
       String two(int n) => n.toString().padLeft(2, '0');
       final name =
           'zakilink-${d.year}${two(d.month)}${two(d.day)}-${two(d.hour)}${two(d.minute)}${two(d.second)}';
-      ok = await saver.savePng(
-        data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes),
-        name,
-      );
+      final png = data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
+      ok = copy ? await saver.copyPng(png, name) : await saver.savePng(png, name);
     } catch (_) {
       ok = false;
     }
     _notice(
       Notice(
-        t(ok ? 'shot_saved' : 'shot_failed'),
+        t(ok ? (copy ? 'shot_copied' : 'shot_saved') : (copy ? 'shot_copy_failed' : 'shot_failed')),
         error: !ok,
         seconds: ok ? 3 : 5,
       ),

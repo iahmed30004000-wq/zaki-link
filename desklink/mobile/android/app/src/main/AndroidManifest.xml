@@ -86,7 +86,7 @@
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED"/>
             </intent-filter>
         </receiver>
-        <!-- Lets Android's installer read the downloaded update (only the app's own update folder, see res/xml/update_paths.xml). -->
+        <!-- Lets Android's installer read the downloaded update, and an app that pastes a copied screenshot read that one picture (only the app's own two cache folders, see res/xml/update_paths.xml). -->
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.updates"
