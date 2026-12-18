@@ -873,11 +873,18 @@ class HostCore {
     _changed();
   }
 
+  /// Sends what a throttled pointer move left waiting (to the other viewers, and to the dots on this phone's screen). The pointers are sent at most
+  /// every [cursorEveryMs], so the LAST move of a burst waits for a look after that time: the controller calls this several times a second, not
+  /// only with the one-second [tick] (the last position of a pointer used to arrive up to a second late).
+  void flush() {
+    if (mvOn && _cursorsDirty) _sendCursors();
+    if (_pointersDirty) _emitPointers();
+  }
+
   /// once a second: handshakes that sat too long, a viewer that stopped answering
   void tick() {
     final t = _now();
-    if (mvOn && _cursorsDirty) _sendCursors();
-    if (_pointersDirty) _emitPointers();
+    flush();
     for (final e in _pending.entries.toList()) {
       if (t - e.value.at > handshakeMs && _asking != e.key) _reject(e.key, 'timeout');
     }

@@ -322,6 +322,25 @@ void main() {
     expect(cancelled, 1);
   });
 
+  test('flush(): the last move of a burst, held back by the rate limit, is sent by the next look after the limit, with no one-second tick', () async {
+    final r = _Rig();
+    await r.join(7);
+    await r.join(8);
+    r.tap(8, 0.2, 0.3);
+    final seen = r.to(7, 'cursors').length;
+    r.core.onText({'t': 'input', 'from': 8, 'k': 'mm', 'x': 0.9, 'y': 0.3}); // inside the 80 ms limit: held back
+    expect(r.to(7, 'cursors').length, seen);
+    r.core.flush(); // too early: still held back
+    expect(r.to(7, 'cursors').length, seen);
+    r.now += 100;
+    r.core.flush();
+    final last = (r.to(7, 'cursors').last['list'] as List).cast<Map>().single;
+    expect(last['x'], 0.9);
+    final n = r.to(7, 'cursors').length;
+    r.core.flush(); // nothing new: nothing sent
+    expect(r.to(7, 'cursors').length, n);
+  });
+
   // ---------------------------------------------------------------- coloured dots on the phone's own screen
   test('pointers on the phone: OFF by default - nothing is ever handed to the screen', () async {
     final r = _Rig();
