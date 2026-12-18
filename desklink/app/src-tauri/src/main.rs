@@ -24,6 +24,7 @@ mod own_window;
 mod picture;
 mod power;
 mod recorder;
+mod recvdir;
 mod route;
 mod touch;
 mod restart;
@@ -142,13 +143,91 @@ fn capture_status(state: State<AppState>) -> CaptureStatus {
     CaptureStatus { running, age_ms, locked: desk::locked() }
 }
 
-/// Writes the diagnostics report the person asked for into Downloads\\ZakiLink and returns its path.
+/* ---- where received files go: `Downloads\ZakiLink` or `<chosen folder>\ZakiLink` (recvdir.rs). No command takes a path from the webview. ---- */
+
+fn recv_cfg(app: &tauri::AppHandle) -> std::path::PathBuf {
+    app.path().app_config_dir().unwrap_or_default().join(recvdir::FILE_NAME)
+}
+
+/// The base the next received file goes under (a chosen folder that cannot be written to falls back to Downloads).
+fn recv_base(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
+    let default = app.path().download_dir().map_err(|e| e.to_string())?;
+    let custom = recvdir::load(&recv_cfg(app));
+    Ok(recvdir::resolve(custom.as_deref(), &default, recvdir::writable).0)
+}
+
+fn recv_info(app: &tauri::AppHandle) -> Result<recvdir::Info, String> {
+    let default = app.path().download_dir().map_err(|e| e.to_string())?;
+    let custom = recvdir::load(&recv_cfg(app));
+    Ok(recvdir::info(custom.as_deref(), &default, recvdir::writable))
+}
+
+#[tauri::command]
+async fn recv_dir_get(app: tauri::AppHandle) -> Result<recvdir::Info, String> {
+    tauri::async_runtime::spawn_blocking(move || recv_info(&app)).await.map_err(|e| e.to_string())?
+}
+
+/// Opens the system folder picker (owned by the main window), checks the pick and keeps it. `None` = the person cancelled.
+/// Errors: "unusable" / "long" (the folder cannot be used), "busy" (a picker is already open), "unsupported".
+#[tauri::command]
+async fn recv_dir_pick(app: tauri::AppHandle, window: tauri::WebviewWindow) -> Result<Option<recvdir::Info>, String> {
+    #[cfg(windows)]
+    {
+        static OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        use std::sync::atomic::Ordering;
+        if OPEN.swap(true, Ordering::SeqCst) {
+            return Err("busy".into());
+        }
+        let start = recv_base(&app).ok();
+        let picked = tauri::async_runtime::spawn_blocking(move || {
+            let mut d = rfd::FileDialog::new().set_parent(&window);
+            if let Some(s) = start {
+                d = d.set_directory(s);
+            }
+            d.pick_folder()
+        })
+        .await;
+        OPEN.store(false, Ordering::SeqCst);
+        let Some(dir) = picked.map_err(|e| e.to_string())? else { return Ok(None) };
+        let app2 = app.clone();
+        tauri::async_runtime::spawn_blocking(move || -> Result<Option<recvdir::Info>, String> {
+            recvdir::check_choice(&dir).map_err(|e| e.to_string())?;
+            if !recvdir::writable(&dir) {
+                return Err("unusable".into());
+            }
+            recvdir::save(&recv_cfg(&app2), &dir)?;
+            audit::log("recv_dir chosen");
+            recv_info(&app2).map(Some)
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (app, window);
+        Err("unsupported".into())
+    }
+}
+
+/// Back to `Downloads\ZakiLink`.
+#[tauri::command]
+async fn recv_dir_reset(app: tauri::AppHandle) -> Result<recvdir::Info, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        recvdir::clear(&recv_cfg(&app))?;
+        audit::log("recv_dir reset");
+        recv_info(&app)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Writes the diagnostics report the person asked for into the received-files folder (`ZakiLink`) and returns its path.
 #[tauri::command]
 fn save_diagnostics(app: tauri::AppHandle, text: String) -> Result<String, String> {
     if text.len() > 400_000 {
         return Err("too big".into());
     }
-    let dir = app.path().download_dir().map_err(|e| e.to_string())?.join("ZakiLink");
+    let dir = recv_base(&app)?.join(recvdir::SUB);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     let path = dir.join(format!("zakilink-diag-{stamp}.txt"));
@@ -291,17 +370,17 @@ fn inject_touch(id: u8, phase: String, x: f64, y: f64, state: State<AppState>) {
     touch::apply(state.capture.geometry(), id, &phase, x, y);
 }
 
+/// Opens a received file for writing under the received-files folder (see recvdir.rs). Blocking-pool work: the
+/// folder may sit on a slow or unplugged drive, and that must never freeze the window.
 #[tauri::command]
-fn file_open_write(
-    app: tauri::AppHandle,
-    id: u32,
-    name: String,
-    size: u64,
-    state: State<AppState>,
-) -> Result<String, String> {
-    let base = app.path().download_dir().map_err(|e| e.to_string())?;
-    fileset::check_space(&base, size)?;   // Err("space"): not enough free disk
-    state.transfers.open(&base, id, &name, size)
+async fn file_open_write(app: tauri::AppHandle, id: u32, name: String, size: u64) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let base = recv_base(&app)?;
+        fileset::check_space(&base, size)?;   // Err("space"): not enough free disk
+        app.state::<AppState>().transfers.open(&base, id, &name, size)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -358,9 +437,11 @@ fn fileset_release(id: u32, state: State<AppState>) {
 /// Errors include "space" (the disk is too full) and "busy".
 #[tauri::command]
 async fn fileset_open(app: tauri::AppHandle, id: u32, items: Vec<Item>) -> Result<String, String> {
-    let base = app.path().download_dir().map_err(|e| e.to_string())?;
-    tauri::async_runtime::spawn_blocking(move || app.state::<AppState>().sets.open(&base, id, &items))
-        .await
+    tauri::async_runtime::spawn_blocking(move || {
+        let base = recv_base(&app)?;
+        app.state::<AppState>().sets.open(&base, id, &items)
+    })
+    .await
         .map_err(|e| e.to_string())?
 }
 
@@ -399,9 +480,13 @@ async fn fileset_cancel(app: tauri::AppHandle, id: u32) -> Result<(), String> {
 
 #[tauri::command]
 fn reveal_download(app: tauri::AppHandle, path: String) -> Result<(), String> {
-    let base = app.path().download_dir().map_err(|e| e.to_string())?.join("ZakiLink");
+    // the current received-files folder, and the default one (files received before the folder was changed stay revealable)
+    let mut roots = vec![recv_base(&app)?];
+    if let Ok(d) = app.path().download_dir() {
+        roots.push(d);
+    }
     let p = std::path::PathBuf::from(&path);
-    if !p.starts_with(&base) {
+    if !recvdir::reveal_allowed(&p, &roots) {
         return Err("path outside the ZakiLink download folder".into());
     }
     #[cfg(windows)]
@@ -667,9 +752,22 @@ fn main() {
                 });
             }
             // old received `Clipboard*` folders (7+ days) are cleaned up in the background
-            if let Ok(dl) = app.path().download_dir() {
+            // (the default folder and the chosen one, if any; asked on the worker: a chosen network drive may answer slowly)
+            {
+                let handle = app.handle().clone();
                 let _ = std::thread::Builder::new().name("zl-sweep".into()).spawn(move || {
-                    fileset::sweep_old(&dl.join("ZakiLink"), fileset::STALE_AFTER);
+                    let mut bases = Vec::new();
+                    if let Ok(dl) = handle.path().download_dir() {
+                        bases.push(dl);
+                    }
+                    if let Ok(b) = recv_base(&handle) {
+                        if !bases.contains(&b) {
+                            bases.push(b);
+                        }
+                    }
+                    for b in bases {
+                        fileset::sweep_old(&b.join(recvdir::SUB), fileset::STALE_AFTER);
+                    }
                 });
             }
             // service mode: the running helper service replaces itself with the newer, release-signed one that ships with this app
@@ -744,6 +842,9 @@ fn main() {
             fileset_finish,
             fileset_cancel,
             reveal_download,
+            recv_dir_get,
+            recv_dir_pick,
+            recv_dir_reset,
             device_name,
             keep_awake,
             capture_status,
