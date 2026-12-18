@@ -493,6 +493,49 @@ void main() {
     expect(r.bin.length, 7);
   });
 
+  test('several viewers: a slower one gets pictures at its own rate, not the fastest one\'s; the one it skipped still arrives when the screen stops changing', () async {
+    final r = Rig();
+    r.core.mvOn = true;
+    await r.join(7);
+    await r.join(8);
+    for (final v in [7, 8]) {
+      r.core.onText({'t': 'hello', 'from': v, 'caps': {'fa': true}});
+    }
+    r.core.onText({'t': 'ctrl', 'from': 7, 'op': 'cfg', 'fps': 5, 'quality': 55, 'scale': 0.75});
+    r.core.onText({'t': 'ctrl', 'from': 8, 'op': 'cfg', 'fps': 20, 'quality': 55, 'scale': 0.75});
+    expect(r.platform.cfg!.fps, 20, reason: 'the capture runs at the fastest viewer\'s rate');
+    int count(int v) => r.bin.where((b) => ByteData.sublistView(b).getUint32(0) == v).length;
+    var last = Uint8List(0);
+    for (var i = 0; i < 20; i++) {
+      r.now += 50; // 20 pictures a second for one second
+      last = Uint8List.fromList([0xff, 0xd8, i, 9]);
+      r.core.onFrame(last);
+      for (final b in r.bin.toList()) {
+        r.core.onText({'t': 'ctrl', 'from': ByteData.sublistView(b).getUint32(0), 'op': 'fa', 'l': b.length}); // everything arrives at once
+      }
+    }
+    expect(count(8), 20, reason: 'the fast viewer gets every picture');
+    expect(count(7), inInclusiveRange(4, 7), reason: 'the 5 fps viewer is not sent 20 a second');
+    // the screen stops changing; the last picture (at 1000 ms) came 150 ms after the one before it, too soon for the 5 fps viewer: it was held
+    final before = count(7);
+    r.now += 300;
+    r.core.flush();
+    expect(count(7), before + 1, reason: 'the held picture goes out when it is due, without any new picture from the capture');
+    expect(r.bin.where((b) => ByteData.sublistView(b).getUint32(0) == 7).last.sublist(5), last);
+    r.core.flush();
+    expect(count(7), before + 1, reason: 'and nothing is sent twice');
+  });
+
+  test('one viewer: pictures are not paced by the host at all (as before)', () async {
+    final r = Rig();
+    await r.join(7);
+    r.core.onText({'t': 'hello', 'from': 7, 'caps': {'fa': true}});
+    r.core.onText({'t': 'ctrl', 'from': 7, 'op': 'cfg', 'fps': 5, 'quality': 55, 'scale': 0.75});
+    r.core.onFrame(Uint8List.fromList([1]));
+    r.core.onFrame(Uint8List.fromList([2]));
+    expect(r.bin.length, 2, reason: 'a lone viewer: only its own flow window limits it');
+  });
+
   test('cfg is clamped and drives the capture', () async {
     final r = Rig();
     await r.join(7);

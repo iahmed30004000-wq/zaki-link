@@ -507,15 +507,7 @@ class HostCore {
         if (l is int) {
           s.flow.onAck(l);
           s.lastAck = _now();
-          if (s.wantFrame && s.flow.canSend()) {
-            s.wantFrame = false;
-            final l2 = _last;
-            if (l2 != null) {
-              _sendFrame(s, l2); // the same picture we already hold: no second trip to Android
-            } else {
-              platform.requestFrame();
-            }
-          }
+          _sendPending(s);
         }
       case 'release':
         s.input.release();
@@ -801,7 +793,33 @@ class HostCore {
       }
       // a viewer that does not acknowledge pictures gets at most its own frame rate: nothing piles up in the socket
       if (!s.fa && s.sent > 0 && t - s.lastSentAt < 1000 ~/ s.cfg.fps) continue;
+      // several viewers: the capture runs at the fastest one's rate, and a slower viewer gets no more than its own (the others would only
+      // cost it bytes). The picture it skipped waits as the one to send next (`wantFrame`), so a screen that then stops changing still arrives.
+      if (!_due(s, t)) {
+        s.wantFrame = true;
+        continue;
+      }
       _sendFrame(s, jpeg);
+    }
+  }
+
+  /// The least gap between two pictures to ONE viewer: its own frame rate, with 20 % slack so the capture's jitter never costs it a picture.
+  /// Only while more than one viewer is in; a lone viewer is not paced here at all (the capture already runs at its rate).
+  int _gapMs(HostSession s) => _sessions.length > 1 ? 800 ~/ s.cfg.fps.clamp(1, 60) : 0;
+  bool _due(HostSession s, int t) => s.sent == 0 || t - s.lastSentAt >= _gapMs(s);
+
+  /// The picture that had to wait (the line was full, or the viewer's own rate said not yet) goes out as soon as it may: the one already held,
+  /// no second trip to Android.
+  void _sendPending(HostSession s) {
+    if (!s.wantFrame || s.peerDown) return;
+    if (s.fa && !s.flow.canSend()) return;
+    if (!_due(s, _now())) return;
+    final l = _last;
+    if (l != null) {
+      _sendFrame(s, l);
+    } else {
+      s.wantFrame = false;
+      platform.requestFrame();
     }
   }
 
@@ -814,6 +832,7 @@ class HostCore {
     sendBinary(out);
     s.sent++;
     s.lastSentAt = _now();
+    s.wantFrame = false; // it has a picture now
     if (s.fa) s.flow.onSent(out.length);
   }
 
@@ -873,10 +892,13 @@ class HostCore {
     _changed();
   }
 
-  /// Sends what a throttled pointer move left waiting (to the other viewers, and to the dots on this phone's screen). The pointers are sent at most
+  /// Sends what was held back and is due: a picture a viewer's own frame rate postponed, and a throttled pointer move (to the other viewers, and to the dots on this phone's screen). The pointers are sent at most
   /// every [cursorEveryMs], so the LAST move of a burst waits for a look after that time: the controller calls this several times a second, not
   /// only with the one-second [tick] (the last position of a pointer used to arrive up to a second late).
   void flush() {
+    for (final s in _sessions.values.toList()) {
+      if (s.wantFrame && _last != null) _sendPending(s); // a picture a viewer's own rate held back, now due
+    }
     if (mvOn && _cursorsDirty) _sendCursors();
     if (_pointersDirty) _emitPointers();
   }
