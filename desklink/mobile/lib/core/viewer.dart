@@ -1755,6 +1755,9 @@ class ViewerController extends ChangeNotifier {
     switch (m['op']) {
       case 'ctl_state':
         _onCtlState(m);
+      case 'owner_busy':
+        // the person at that PC is moving their own mouse: this pointer waits until they stop (the PC says it at most every 10 s)
+        if (s != null && from == s.id) _notice(Notice(t('owner_busy'), seconds: 4));
       case 'ctl_denied':
         if (s != null && from == s.id) {
           s.mvWaiting = false;

@@ -96,7 +96,7 @@ const shim = (cfg) => `(() => {
       case 'set_capture': H.cfg = args.cfg; H.cfgLog.push(args.cfg); H.needKey = true; return null;
       case 'request_frame': H.needKey = true; return null;
       case 'stop_capture': clearInterval(H.timer); H.ch = null; return null;
-      case 'local_idle_ms': return 1e13;
+      case 'local_idle_ms': return H.localIdle ?? 1e13;   // H.localIdle = 0: the person at this PC has just moved the real mouse
       case 'set_touch_mode': (H.touchMode ??= []).push(args.on); return null;
       case 'inject_touch': (H.touches ??= []).push({ id: args.id, phase: args.phase, x: args.x, y: args.y }); return null;
       case 'inject_input': H.inputs.push(args.ev); H.injects.push({ ev: args.ev, secureOk: args.secureOk }); return null;
@@ -503,6 +503,46 @@ async function recvDirScenario() {
     check(tag('the page asked the app only to pick / reset / read, never with a path'), list.length >= 4 && list.every((c) => c.args === undefined || c.args === null || Object.keys(c.args).length === 0), calls);
     check(tag('no page errors'), page.logs.length === 0, page.logs);
   } finally { await page.close(); }
+}
+
+/* ---------------------------------------------------------------- the owner moves the real mouse: the viewer held back is told */
+async function ownerBusyScenario() {
+  const L = (x) => `owner busy notice: ${x}`;
+  const HOSTID = 111111111;   // (the phone stand-in always connects to this id)
+  const host = await openPage(`http://localhost:${PORT}/index.html`, { server: `ws://127.0.0.1:${RELAY}`, pw: 'TESTPW12', direct: false, h264: false, id: HOSTID, key: 'h'.repeat(32), name: 'HOSTPC', autostartDecided: true });
+  const p = await phone(565656561, 'q'.repeat(31) + '1');
+  try {
+    check(L('host online'), await host.until('S.online'));
+    const a = await p.connect({ pw: 'TESTPW12' });
+    check(L('a viewer with control is in'), a.t === 'accept', a);
+    p.send({ t: 'hello', to: HOSTID, name: 'P1', caps: {} });
+    const before = await host.ev('__H.inputs.length');
+    const busy = () => p.inbox.filter((m) => m.t === 'ctrl' && m.op === 'owner_busy').length;
+    // nobody at the PC: the pointer is made, nothing is said
+    p.send({ t: 'input', to: HOSTID, k: 'mm', x: 0.2, y: 0.2 });
+    check(L('nobody at the PC: the move is made'), await host.until(`__H.inputs.length === ${before + 1}`, 3000));
+    await sleep(300);
+    check(L('...and no notice'), busy() === 0);
+    // the person at the PC moves the real mouse: the viewer's moves wait, and it is told once
+    await host.ev('__H.localIdle = 0; 1');
+    await sleep(400);
+    for (let i = 0; i < 5; i++) { p.send({ t: 'input', to: HOSTID, k: 'mm', x: 0.3 + i * 0.01, y: 0.3 }); await sleep(50); }
+    const note = await p.take((m) => m.t === 'ctrl' && m.op === 'owner_busy', 4000);
+    check(L('the held-back viewer is told (ctrl owner_busy), and the message carries nothing else'), note && Object.keys(note).sort().join() === 'from,op,t', note);
+    await sleep(300);
+    check(L('five moves, ONE notice (the one taken above; no second one waiting)'), busy() === 0, busy());
+    check(L('the held-back moves were not made'), (await host.ev('__H.inputs.length')) === before + 1, await host.ev('__H.inputs.length'));
+    // the person stops: the viewer works again, and nothing is said
+    await host.ev('__H.localIdle = 1e13; 1');
+    await sleep(400);
+    p.send({ t: 'input', to: HOSTID, k: 'mm', x: 0.8, y: 0.8 });
+    check(L('after the person stopped the move is made again'), await host.until(`__H.inputs.length === ${before + 2}`, 3000));
+    check(L('...with no new notice'), busy() === 0);
+    // the viewer side (PC app as a viewer): the message shows a notice
+    await host.ev('onHostCtrl({ op: "owner_busy" }, { id: 1 }); 1');
+    check(L('a PC viewer shows the notice'), await host.until('document.querySelector("#toasts").textContent.includes("صاحب الجهاز بيحرّك الماوس")', 2000));
+    check(L('no page errors'), host.logs.length === 0, host.logs);
+  } finally { p.ws.close(); await host.close(); }
 }
 
 /* a stand-in for the Android app: just the relay protocol (shared by the scenarios that talk to a host page like a phone does) */
@@ -1456,6 +1496,7 @@ try {
   else if (process.env.ONLY === 'conn') await connScenario();
   else if (process.env.ONLY === 'panel') await panelScenario();
   else if (process.env.ONLY === 'multi') await multiScenario();
+  else if (process.env.ONLY === 'ownerbusy') await ownerBusyScenario();
   else if (process.env.ONLY === 'mvview') await mvViewerScenario();
   else if (process.env.ONLY === 'multi+mvview') { await multiScenario(); await mvViewerScenario(); }
   else if (process.env.ONLY === 'ptr') await ptrScenario();
@@ -1481,6 +1522,7 @@ try {
     await panelScenario();
     await accountScenario();
     await multiScenario();
+    await ownerBusyScenario();
     await mvViewerScenario();
     await ptrScenario();
     await uacScenario();

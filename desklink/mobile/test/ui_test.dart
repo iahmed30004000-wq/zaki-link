@@ -1463,6 +1463,21 @@ void main() {
     expect(settings.mvHost, isFalse);
   });
 
+  testWidgets('the PC says its owner is moving the real mouse: a short notice, nothing is sent back, and an old PC that never says it changes nothing', (tester) async {
+    await boot(tester);
+    await enterSession(tester);
+    expect(find.text(t('owner_busy')), findsNothing);
+    pc.received.clear();
+    socket.fromPc({'t': 'ctrl', 'op': 'owner_busy'});
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(find.text(t('owner_busy')), findsOneWidget);
+    expect(pc.received, isEmpty, reason: 'it is only news: nothing is answered');
+    await tester.pump(const Duration(seconds: 6));
+    expect(find.text(t('owner_busy')), findsNothing, reason: 'the notice goes away by itself');
+    expect(c.sess, isNotNull, reason: 'the session carries on');
+  });
+
   testWidgets('«restart the app» has its own confirmation and no force box', (tester) async {
     await boot(tester);
     await enterSession(tester);
