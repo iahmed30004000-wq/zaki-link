@@ -20,6 +20,7 @@ const int kHostPasswordLength = 12; // 31^12 is about 60 bits: guessing it from 
 const int kHostAskSeconds = 60;
 const int kHostMissedKeep = 5;
 const int kHostChatKeep = 200;
+const int kHostFlushMs = 100; // how often a pointer move that was held back by the rate limit is sent (a little more than the limit itself)
 
 /// One line of the chat with whoever is looking at this phone.
 class HostChatLine {
@@ -115,6 +116,7 @@ class HostController extends ChangeNotifier {
   DateTime? _askAt;
   Completer<HostGrant>? _answer;
   Timer? _timer;
+  Timer? _flushTimer;
   int _tickN = 0;
   int _diagTick = 0;
   int _aliasTries = 0;
@@ -283,6 +285,8 @@ class HostController extends ChangeNotifier {
       on = true;
       _timer?.cancel();
       _timer = Timer.periodic(const Duration(seconds: 1), (_) => _tick());
+      _flushTimer?.cancel();
+      _flushTimer = Timer.periodic(const Duration(milliseconds: kHostFlushMs), (_) => core.flush());
       _aliasTries = 0;
       _aliasChanged?.call();
       return true;
@@ -301,6 +305,8 @@ class HostController extends ChangeNotifier {
     on = false;
     _timer?.cancel();
     _timer = null;
+    _flushTimer?.cancel();
+    _flushTimer = null;
     await device.stopCapture();
     device.stopFrames();
     if (was) _send?.call({'t': 'alias', 'alias': null});
@@ -392,6 +398,7 @@ class HostController extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     _timer?.cancel();
+    _flushTimer?.cancel();
     _answer?.complete(HostGrant.deny);
     if (on) {
       core.stopAll();
