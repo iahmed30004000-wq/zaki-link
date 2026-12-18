@@ -138,6 +138,7 @@ class HostCore {
   bool pointersOn = false;
   void Function(List<Map<String, Object?>> list)? onPointers;
   bool _pointersShown = false;
+  bool _stopping = false; // stopAll is ending everybody: the ones still here are told nothing but «bye»
   bool _pointersDirty = false;
   int _lastPointersAt = 0;
   static const int pointersEveryMs = 80;
@@ -853,11 +854,11 @@ class HostCore {
       _holder = null;
       _hostHeld = false;
       _asks.clear();
-    } else {
+    } else if (!_stopping) {
       platform.setFrames(_wanted());
       _mvSync(); // the control must still belong to somebody who is here
     }
-    _emitPointers(force: true); // the one who left takes its dot with it
+    if (!_stopping) _emitPointers(force: true); // the one who left takes its dot with it
     _changed();
   }
 
@@ -871,9 +872,16 @@ class HostCore {
     }
     _pending.clear();
     _trustNext.clear();
-    for (final id in _sessions.keys.toList()) {
-      _endSession(id, 'closed', notify: true);
+    // everybody goes: each one is told «bye» and nothing else (no roster / control state / pointers for people who are about to leave too)
+    _stopping = true;
+    try {
+      for (final id in _sessions.keys.toList()) {
+        _endSession(id, 'closed', notify: true);
+      }
+    } finally {
+      _stopping = false;
     }
+    _emitPointers(force: true); // the dots go with the people
     _changed();
   }
 

@@ -342,6 +342,33 @@ void main() {
   });
 
   // ---------------------------------------------------------------- coloured dots on the phone's own screen
+  test('stopAll (sharing switched off): every viewer gets «bye» and nothing else, no roster / control state / pointers first', () async {
+    final r = _Rig();
+    await r.join(7);
+    await r.join(8);
+    await r.join(9);
+    r.tap(8, 0.2, 0.3);
+    final before = r.sent.length;
+    r.core.stopAll();
+    final after = r.sent.skip(before).toList();
+    expect(after.map((m) => m['t']).toSet(), {'bye'}, reason: 'only «bye», to everybody');
+    expect(after.map((m) => m['to']! as int).toList()..sort(), [7, 8, 9], reason: 'once each');
+    expect(r.core.hasSession, isFalse);
+    expect(r.core.holder, isNull);
+  });
+
+  test('a viewer who leaves alone still makes the others hear about it (the roster and the control state follow)', () async {
+    final r = _Rig();
+    await r.join(7);
+    await r.join(8);
+    await r.join(9);
+    final before = r.sent.length;
+    r.core.endSession(8);
+    final after = r.sent.skip(before).toList();
+    expect(after.where((m) => m['t'] == 'roster' && m['to'] == 7), isNotEmpty);
+    expect(after.where((m) => m['t'] == 'roster' && m['to'] == 9), isNotEmpty);
+  });
+
   test('pointers on the phone: OFF by default - nothing is ever handed to the screen', () async {
     final r = _Rig();
     final seen = <List<Map<String, Object?>>>[];
