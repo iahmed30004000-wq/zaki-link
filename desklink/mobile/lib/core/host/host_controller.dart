@@ -59,6 +59,7 @@ class HostController extends ChangeNotifier {
       ..onTrustChanged = _saveTrust
       ..onChat = _onChatIn
       ..onTrustedIn = (v) => onTrustedNotice?.call(v);
+    core.onPointers = (list) => unawaited(device.pointers(list));
     device.onFrame = core.onFrame;
     device.onStopped = _onCaptureStopped;
   }

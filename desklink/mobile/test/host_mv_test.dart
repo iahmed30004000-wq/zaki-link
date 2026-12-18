@@ -322,6 +322,78 @@ void main() {
     expect(cancelled, 1);
   });
 
+  // ---------------------------------------------------------------- coloured dots on the phone's own screen
+  test('pointers on the phone: OFF by default - nothing is ever handed to the screen', () async {
+    final r = _Rig();
+    final seen = <List<Map<String, Object?>>>[];
+    r.core.onPointers = seen.add;
+    await r.join(7);
+    await r.join(8);
+    r.tap(8, 0.2, 0.3);
+    r.tap(7, 0.5, 0.5);
+    expect(r.core.pointersOn, isFalse);
+    expect(seen, isEmpty);
+  });
+
+  test('pointers on the phone: ON shows each person who moved, with their colour and name, where their pointer is', () async {
+    final r = _Rig();
+    final seen = <List<Map<String, Object?>>>[];
+    r.core.onPointers = (l) => seen.add([for (final e in l) Map<String, Object?>.from(e)]);
+    r.core.setPointers(true);
+    await r.join(7, name: 'Sami');
+    await r.join(8, name: 'Lina');
+    expect(seen.where((l) => l.isNotEmpty), isEmpty, reason: 'nobody has moved yet: no dot');
+    r.tap(8, 0.2, 0.3);
+    final one = seen.last.single;
+    expect([one['id'], one['x'], one['y'], one['name']], [8, 0.2, 0.3, 'Lina']);
+    expect(kMvPalette, contains(one['color']));
+    r.tap(7, 0.6, 0.7);
+    final two = seen.last;
+    expect(two.map((e) => e['id']).toSet(), {7, 8}, reason: 'the one touching is shown too');
+    expect(two.map((e) => e['color']).toSet().length, 2, reason: 'each has its own colour');
+  });
+
+  test('pointers on the phone: «names shown» off means no names, a person leaving takes its dot, switching off clears everything', () async {
+    final r = _Rig();
+    final seen = <List<Map<String, Object?>>>[];
+    r.core.onPointers = (l) => seen.add([for (final e in l) Map<String, Object?>.from(e)]);
+    r.core.mvLabels = false;
+    r.core.setPointers(true);
+    await r.join(7, name: 'Sami');
+    await r.join(8, name: 'Lina');
+    r.tap(7, 0.5, 0.5);
+    r.tap(8, 0.2, 0.3);
+    expect(seen.last.every((e) => e['name'] == ''), isTrue);
+    r.core.endSession(8);
+    expect(seen.last.map((e) => e['id']), [7]);
+    r.core.setPointers(false);
+    expect(seen.last, isEmpty, reason: 'switched off: nothing stays drawn');
+    final n = seen.length;
+    r.tap(7, 0.4, 0.4);
+    expect(seen.length, n, reason: 'and nothing more is sent');
+  });
+
+  test('pointers on the phone: «more than one person» off clears them (they need it), and a quick move is flushed by the next tick', () async {
+    final r = _Rig();
+    final seen = <List<Map<String, Object?>>>[];
+    r.core.onPointers = (l) => seen.add([for (final e in l) Map<String, Object?>.from(e)]);
+    r.core.setPointers(true);
+    await r.join(7);
+    await r.join(8);
+    r.tap(8, 0.2, 0.3);
+    final n = seen.length;
+    // a second move less than 80 ms later is held back...
+    r.core.onText({'t': 'input', 'from': 8, 'k': 'mm', 'x': 0.9, 'y': 0.9});
+    expect(seen.length, n);
+    // ...and sent by the next tick once the time has passed
+    r.now += 200;
+    r.core.tick();
+    expect(seen.last.firstWhere((e) => e['id'] == 8)['x'], 0.9);
+    r.core.mvOn = false;
+    r.core.mvApply(was: true);
+    expect(seen.last, isEmpty);
+  });
+
   test('the pure decisions', () {
     expect(mvCapacity(on: false, max: 8), 1);
     expect(mvCapacity(on: true, max: 99), 8);

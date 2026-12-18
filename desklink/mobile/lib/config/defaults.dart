@@ -180,6 +180,7 @@ const bool kDefaultMvHost = false;
 const int kDefaultMvHostMax = 4; // 2..8
 const String kDefaultMvHostMode = 'ask'; // 'ask' (a viewer takes the control at once) | 'host' (the person at the phone gives it)
 const bool kDefaultMvHostLabels = true; // the viewers' names are shown to each other
+const bool kDefaultMvHostPointers = false; // each person's coloured dot + name on this phone's own screen (needs «more than one person» on)
 const bool kDefaultFileTransfer = false; // sending / receiving files; the other PC must also allow files and the phone needs control
 const int kDefaultFileMaxMb = 1024; // biggest file the phone sends or accepts (the desktop app allows 4 GB)
 const int kMinFileMaxMb = 16, kMaxFileMaxMb = 4096, kFileMaxStepMb = 16;

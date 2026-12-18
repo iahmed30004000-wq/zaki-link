@@ -26,6 +26,9 @@ abstract class HostDevice implements HostPlatform {
   /// the system's page about this app (where «Allow restricted settings» is)
   Future<void> openAppInfo();
   Future<void> notificationState(String state);
+
+  /// the coloured pointers of the people who are in, drawn on this phone's own screen (an empty list clears them)
+  Future<void> pointers(List<Map<String, Object?>> list);
 }
 
 class ChannelHostPlatform implements HostDevice {
@@ -137,6 +140,14 @@ class ChannelHostPlatform implements HostDevice {
   Future<void> notificationState(String state) async {
     try {
       await _m.invokeMethod<void>('ask', {'state': state});
+    } catch (_) {}
+  }
+
+  /// [{x, y} fractions of the screen, color '#rrggbb', name}]: drawn by the accessibility service (no extra permission); nothing if it is off
+  @override
+  Future<void> pointers(List<Map<String, Object?>> list) async {
+    try {
+      await _m.invokeMethod<void>('pointers', {'list': list});
     } catch (_) {}
   }
 

@@ -66,6 +66,9 @@ class FakeHostDevice implements HostDevice {
   Future<void> openAccessibilitySettings() async => calls.add('openAccessibility');
   @override
   Future<void> notificationState(String state) async => states.add(state);
+  final List<List<Map<String, Object?>>> pointerCalls = [];
+  @override
+  Future<void> pointers(List<Map<String, Object?>> list) async => pointerCalls.add(list);
   @override
   void startFrames(HostCfg c) {
     calls.add('start');
