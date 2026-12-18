@@ -1443,6 +1443,26 @@ void main() {
     expect(settings.blankButton, isTrue);
   });
 
+  testWidgets('Settings: the coloured dots on this phone\'s screen are OFF by default, only offered with «more than one person», say what they need, and reset turns them off', (tester) async {
+    await boot(tester);
+    await tester.tap(find.byKey(const ValueKey('b-settings')));
+    await tester.pumpAndSettle();
+    await reveal(tester, 's-mv-host');
+    expect(settings.mvHostPointers, isFalse);
+    expect(find.byKey(const ValueKey('s-mv-host-pointers')), findsNothing, reason: 'it needs «more than one person»');
+    await tester.tap(find.byKey(const ValueKey('s-mv-host')));
+    await tester.pumpAndSettle();
+    await reveal(tester, 's-mv-host-pointers');
+    expect(tester.widget<SwitchListTile>(find.byKey(const ValueKey('s-mv-host-pointers'))).value, isFalse);
+    expect(find.text(t('s_mv_host_pointers_hint')), findsOneWidget, reason: 'it says what it needs and that the dots are in the shared picture too');
+    await tester.tap(find.byKey(const ValueKey('s-mv-host-pointers')));
+    await tester.pump();
+    expect(settings.mvHostPointers, isTrue);
+    settings.resetToDefaults();
+    expect(settings.mvHostPointers, isFalse);
+    expect(settings.mvHost, isFalse);
+  });
+
   testWidgets('«restart the app» has its own confirmation and no force box', (tester) async {
     await boot(tester);
     await enterSession(tester);

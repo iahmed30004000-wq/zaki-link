@@ -107,6 +107,14 @@ class HostBridge(private val activity: Activity) : EventChannel.StreamHandler {
                 }
                 result.success(true)
             }
+            "pointers" -> {
+                // the coloured dots on this phone's own screen: only while the screen is shared, and only if the accessibility service is on
+                @Suppress("UNCHECKED_CAST")
+                val list = call.argument<List<Map<String, Any?>>>("list") ?: emptyList()
+                val svc = ZakiAccessibilityService.instance
+                svc?.pointers(if (HostCapture.active) list else emptyList())
+                result.success(svc != null)
+            }
             "input" -> {
                 @Suppress("UNCHECKED_CAST")
                 val cmds = call.argument<List<Map<String, Any?>>>("cmds") ?: emptyList()

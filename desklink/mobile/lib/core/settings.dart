@@ -67,6 +67,7 @@ class AppSettings extends ChangeNotifier {
   int mvHostMax = kDefaultMvHostMax;
   String mvHostMode = kDefaultMvHostMode;
   bool mvHostLabels = kDefaultMvHostLabels;
+  bool mvHostPointers = kDefaultMvHostPointers; // coloured dots on this phone's own screen
   int fileMaxMb = kDefaultFileMaxMb;
   bool autoQuality = kDefaultAutoQuality;
   String orientation = kDefaultOrientation; // 'auto' | 'landscape' | 'portrait'
@@ -112,6 +113,7 @@ class AppSettings extends ChangeNotifier {
     mvMax: 'mv_host_max',
     mvMode: 'mv_host_mode',
     mvLabels: 'mv_host_labels',
+    mvPointers: 'mv_host_pointers',
     fileMb: 'file_max_mb',
     aq: 'auto_quality',
     orient: 'orientation',
@@ -185,6 +187,7 @@ class AppSettings extends ChangeNotifier {
     mvHostMax = (_prefs.getInt(_k.mvMax) ?? mvHostMax).clamp(2, 8);
     mvHostMode = _prefs.getString(_k.mvMode) == 'host' ? 'host' : 'ask';
     mvHostLabels = _prefs.getBool(_k.mvLabels) ?? mvHostLabels;
+    mvHostPointers = _prefs.getBool(_k.mvPointers) ?? mvHostPointers;
     fileMaxMb = (_prefs.getInt(_k.fileMb) ?? fileMaxMb).clamp(
       kMinFileMaxMb,
       kMaxFileMaxMb,
@@ -307,6 +310,7 @@ class AppSettings extends ChangeNotifier {
     await _prefs.setInt(_k.mvMax, mvHostMax);
     await _prefs.setString(_k.mvMode, mvHostMode);
     await _prefs.setBool(_k.mvLabels, mvHostLabels);
+    await _prefs.setBool(_k.mvPointers, mvHostPointers);
     await _prefs.setInt(_k.fileMb, fileMaxMb);
     await _prefs.setBool(_k.aq, autoQuality);
     await _prefs.setString(_k.orient, orientation);
@@ -352,6 +356,7 @@ class AppSettings extends ChangeNotifier {
     s.mvHostMax = kDefaultMvHostMax;
     s.mvHostMode = kDefaultMvHostMode;
     s.mvHostLabels = kDefaultMvHostLabels;
+    s.mvHostPointers = kDefaultMvHostPointers;
     s.fileMaxMb = kDefaultFileMaxMb;
     s.autoQuality = kDefaultAutoQuality;
     s.orientation = kDefaultOrientation;

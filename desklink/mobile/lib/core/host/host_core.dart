@@ -131,6 +131,16 @@ class HostCore {
   bool _cursorsShown = false; // pointers of other people were sent last time (so one empty list clears them when the room empties)
   static const int cursorEveryMs = 80;
   int? get holder => _holder;
+
+  // ---------------------------------------------------------------- coloured pointers on THIS phone's own screen (OFF by default; Settings)
+  // The people who are in each get a dot (their colour, their name) where their pointer is, drawn by the accessibility service over the other
+  // apps. Only with «more than one person» ON as well. [onPointers] gets the whole list every time (an empty list = draw nothing).
+  bool pointersOn = false;
+  void Function(List<Map<String, Object?>> list)? onPointers;
+  bool _pointersShown = false;
+  bool _pointersDirty = false;
+  int _lastPointersAt = 0;
+  static const int pointersEveryMs = 80;
   bool get hostHeld => _hostHeld;
   Set<int> get asked => Set.unmodifiable(_asks);
   int get _capacity => mvCapacity(on: mvOn, max: mvMax);
@@ -435,6 +445,7 @@ class HostCore {
             s.pointed = true;
             _cursorsDirty = true;
             _sendCursors();
+            _emitPointers();
           }
           // everybody's pointer is shown to everybody; only the holder's touches are made
           if (mvInputDecision(holder: _holder, id: from, control: s.control) != 'ok') {
@@ -618,6 +629,41 @@ class HostCore {
     }
   }
 
+  /// Tells the phone's screen where each person's pointer is (a few times a second at most; `force` for a change of who is in).
+  void _emitPointers({bool force = false}) {
+    final cb = onPointers;
+    if (cb == null) return;
+    if (!pointersOn || !mvOn) {
+      _pointersDirty = false;
+      if (_pointersShown) {
+        _pointersShown = false;
+        cb(const []); // switched off (or the feature that needs it): nothing stays on the screen
+      }
+      return;
+    }
+    final t = _now();
+    if (!force && t - _lastPointersAt < pointersEveryMs) {
+      _pointersDirty = true;
+      return;
+    }
+    _lastPointersAt = t;
+    _pointersDirty = false;
+    final list = <Map<String, Object?>>[
+      for (final s in _sessions.values)
+        if (s.pointed && !s.peerDown) {'id': s.id, 'x': s.input.x, 'y': s.input.y, 'color': s.color, 'name': mvLabels ? s.name : ''},
+    ];
+    if (list.isEmpty && !_pointersShown) return;
+    _pointersShown = list.isNotEmpty;
+    cb(list);
+  }
+
+  /// the Settings switch for the dots on this phone
+  void setPointers(bool on) {
+    if (pointersOn == on) return;
+    pointersOn = on;
+    _emitPointers(force: true);
+  }
+
   /// somebody joined / left / went away: the control must still belong to somebody who is here
   void _mvSync() {
     if (!mvOn) return;
@@ -631,6 +677,7 @@ class HostCore {
     _broadcastRoster();
     _broadcastCtlState();
     _sendCursors(force: true);
+    _emitPointers(force: true);
   }
 
   void _setHolder(int? id) {
@@ -736,6 +783,7 @@ class HostCore {
         s.input.release();
       }
     }
+    _emitPointers(force: true);
     _changed();
   }
 
@@ -790,6 +838,7 @@ class HostCore {
       platform.setFrames(_wanted());
       _mvSync(); // the control must still belong to somebody who is here
     }
+    _emitPointers(force: true); // the one who left takes its dot with it
     _changed();
   }
 
@@ -828,6 +877,7 @@ class HostCore {
   void tick() {
     final t = _now();
     if (mvOn && _cursorsDirty) _sendCursors();
+    if (_pointersDirty) _emitPointers();
     for (final e in _pending.entries.toList()) {
       if (t - e.value.at > handshakeMs && _asking != e.key) _reject(e.key, 'timeout');
     }

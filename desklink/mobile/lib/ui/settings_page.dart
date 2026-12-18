@@ -425,6 +425,13 @@ class _SettingsPageState extends State<SettingsPage> {
                     value: s.mvHostLabels,
                     onChanged: (v) => s.update((x) => x.mvHostLabels = v),
                   ),
+                  SwitchListTile(
+                    key: const ValueKey('s-mv-host-pointers'),
+                    title: Text(t('s_mv_host_pointers')),
+                    subtitle: Text(t('s_mv_host_pointers_hint')),
+                    value: s.mvHostPointers,
+                    onChanged: (v) => s.update((x) => x.mvHostPointers = v),
+                  ),
                 ],
                 _Section(t('s_device')),
                 SwitchListTile(

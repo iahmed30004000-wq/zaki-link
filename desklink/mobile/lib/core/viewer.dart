@@ -285,6 +285,7 @@ class ViewerController extends ChangeNotifier {
     final h = host;
     if (h == null) return;
     final c = h.core;
+    c.setPointers(settings.mvHostPointers); // (a no-op when it did not change)
     final changed = c.mvOn != settings.mvHost || c.mvMax != settings.mvHostMax || c.mvMode != settings.mvHostMode || c.mvLabels != settings.mvHostLabels;
     if (!changed) return;
     final was = c.mvOn;

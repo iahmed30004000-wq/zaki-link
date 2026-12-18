@@ -25,11 +25,13 @@ class ZakiAccessibilityService : AccessibilityService() {
     }
 
     override fun onUnbind(intent: android.content.Intent?): Boolean {
+        pointerOverlay?.remove()
         instance = null
         return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
+        pointerOverlay?.remove()
         instance = null
         super.onDestroy()
     }
@@ -37,6 +39,14 @@ class ZakiAccessibilityService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
 
     override fun onInterrupt() {}
+
+    private var pointerOverlay: PointerOverlay? = null
+
+    /** The coloured dots of the people looking at this phone (see PointerOverlay); an empty list removes them. */
+    fun pointers(list: List<Map<String, Any?>>) {
+        val o = pointerOverlay ?: PointerOverlay(this).also { pointerOverlay = it }
+        o.show(list)
+    }
 
     /** One batch of commands from the app (maps built by HostInput). Unknown or malformed ones are skipped. */
     fun run(cmds: List<Map<String, Any?>>) {
