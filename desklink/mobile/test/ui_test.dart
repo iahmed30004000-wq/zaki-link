@@ -472,7 +472,7 @@ void main() {
       for (final id in ['keyboard', 'keys', 'mouse', 'clip', 'pointer', 'drag']) {
         expect(find.byKey(ValueKey('menu-$id')), findsNothing, reason: id);
       }
-      for (final id in ['screens', 'shot', 'settings', 'end']) {
+      for (final id in ['screens', 'shot', 'shot-copy', 'settings', 'end']) {
         expect(find.byKey(ValueKey('menu-$id')), findsOneWidget, reason: id);
       }
       await closeMenuByTapOutside(tester);
@@ -707,6 +707,7 @@ void main() {
         'screens',
         'quality',
         'shot',
+        'shot-copy',
         'clip',
         'settings',
         'end',
@@ -812,6 +813,7 @@ void main() {
         'cad',
         'quality',
         'shot',
+        'shot-copy',
         'restart-app',
         'end',
       ]) {
@@ -1859,6 +1861,27 @@ void main() {
       await menuTap(tester, 'shot');
       await settle(tester, 100);
       expect(find.text(t('shot_failed')), findsOneWidget);
+      expect(saver.copied, isEmpty, reason: 'saving never touches the clipboard');
+    },
+  );
+
+  testWidgets(
+    'screenshot: the copy button puts the PC screen on the phone clipboard as a PNG and saves nothing',
+    (tester) async {
+      await boot(tester);
+      await enterSession(tester);
+      await menuTap(tester, 'shot-copy');
+      await settle(tester, 100);
+      expect(saver.copied, hasLength(1));
+      expect(saver.saved, isEmpty, reason: 'copying does not also write to the gallery');
+      expect(saver.copied.single.png.sublist(0, 8), [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+      expect(saver.copied.single.name, matches(RegExp(r'^zakilink-\d{8}-\d{6}$')));
+      expect(find.text(t('shot_copied')), findsOneWidget);
+      saver.ok = false;
+      await menuTap(tester, 'shot-copy');
+      await settle(tester, 100);
+      expect(find.text(t('shot_copy_failed')), findsOneWidget);
+      expect(saver.copied, hasLength(1), reason: 'a failed copy adds nothing');
     },
   );
 

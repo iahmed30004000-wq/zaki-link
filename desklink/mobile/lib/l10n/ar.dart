@@ -337,6 +337,7 @@ const Map<String, String> kAr = {
   'm_quality': 'جودة الصورة',
   'menu_button': 'زر القائمة (اسحبه لتغيير مكانه)',
   'm_shot': 'لقطة شاشة',
+  'm_shot_copy': 'انسخ لقطة الشاشة',
   'm_clip': 'الحافظة',
   'm_settings': 'الإعدادات',
   'm_blank': 'إخفاء شاشة الجهاز',
@@ -402,6 +403,8 @@ const Map<String, String> kAr = {
   // screenshot
   'shot_saved': 'حُفظت لقطة الشاشة في صور الهاتف',
   'shot_failed': 'تعذّر حفظ لقطة الشاشة',
+  'shot_copied': 'نُسخت لقطة الشاشة، الصقها في أي تطبيق',
+  'shot_copy_failed': 'تعذّر نسخ لقطة الشاشة',
   'shot_none': 'لا توجد صورة للشاشة بعد',
 
   // clipboard

@@ -29,10 +29,14 @@ class SystemClipboardIO implements ClipboardIO {
 abstract class ScreenshotSaver {
   /// Saves a PNG into the phone's pictures; true when it was written.
   Future<bool> savePng(Uint8List png, String name);
+
+  /// Puts a PNG on the phone's clipboard as a picture (not text), so another app can paste it; true when it was placed.
+  Future<bool> copyPng(Uint8List png, String name);
 }
 
 /// Saves through MainActivity.kt: MediaStore (Pictures/the folder) on Android 10+, the app's own pictures folder before that.
-/// Neither needs a storage permission, so the app still asks for INTERNET and WAKE_LOCK only.
+/// Copying puts the picture in the app's own cache and hands the clipboard a content:// link to it through the app's FileProvider.
+/// None of this needs a storage permission, so the app still asks for INTERNET and WAKE_LOCK only.
 class GalleryScreenshotSaver implements ScreenshotSaver {
   const GalleryScreenshotSaver();
   static const _channel = MethodChannel('io.zakiai.zakilink/gallery');
@@ -45,6 +49,15 @@ class GalleryScreenshotSaver implements ScreenshotSaver {
             'folder': kScreenshotFolder,
           }) ??
           false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  @override
+  Future<bool> copyPng(Uint8List png, String name) async {
+    try {
+      return await _channel.invokeMethod<bool>('copyPng', {'bytes': png, 'name': name}) ?? false;
     } catch (_) {
       return false;
     }
