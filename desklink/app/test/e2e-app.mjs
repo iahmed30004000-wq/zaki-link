@@ -31,7 +31,7 @@ const shim = (cfg) => `(() => {
   try {
     const set = (k, v) => localStorage.setItem('dl.' + k, JSON.stringify(v));
     set('id', CFG.id); set('key', CFG.key); set('pw', CFG.pw); set('server', CFG.server);
-    if (!sessionStorage.getItem('zl.init')) { sessionStorage.setItem('zl.init', '1'); localStorage.removeItem('dl.alias'); localStorage.removeItem('dl.aliasChosen'); localStorage.removeItem('dl.autostart_decided'); localStorage.removeItem('zl.return'); localStorage.removeItem('zl.trust'); for (const k of ['trust', 'rec', 'recfps', 'recseg', 'reccap', 'mv', 'mvmax', 'mvptr', 'mvmode', 'mvlbl']) localStorage.removeItem('dl.' + k); }   // a clean install; a reload keeps what the app saved
+    if (!sessionStorage.getItem('zl.init')) { sessionStorage.setItem('zl.init', '1'); localStorage.removeItem('dl.alias'); localStorage.removeItem('dl.aliasChosen'); localStorage.removeItem('dl.autostart_decided'); localStorage.removeItem('zl.return'); localStorage.removeItem('zl.trust'); localStorage.removeItem('zl.devices'); for (const k of ['contacts', 'contacts_at', 'recent', 'trust', 'rec', 'recfps', 'recseg', 'reccap', 'mv', 'mvmax', 'mvptr', 'mvmode', 'mvlbl']) localStorage.removeItem('dl.' + k); }   // a clean install; a reload keeps what the app saved
     if (CFG.alias) { set('alias', CFG.alias); set('aliasChosen', true); }   // a chosen user name (6b); without it the app makes its own
     if (CFG.autostartDecided) set('autostart_decided', true);   // this scenario is about the Settings switch itself, not the first-start default (see the return scenario)
     set('direct', CFG.direct); set('h264', CFG.h264); set('unattended', true); set('rotate', false);
@@ -126,8 +126,12 @@ const shim = (cfg) => `(() => {
       case 'autostart_get': return { enabled: H.autostart, stale: false };
       case 'autostart_set': H.autostartCalls.push(args.on); H.autostart = args.on; return null;
       // remote restart / return: what the Rust side would do, recorded. The return file survives a page reload (= a restart of the app).
-      case 'secret_protect': return 'P:' + args.text;
-      case 'secret_unprotect': return String(args.data).slice(2);
+      // DPAPI stand-in: an opaque hex blob (the text is not in it), so a test can tell a protected password from a plain one
+      case 'secret_protect': return [...new TextEncoder().encode(args.text)].map((b) => (b ^ 0x5a).toString(16).padStart(2, '0')).join('');
+      case 'secret_unprotect': { const h = String(args.data); if (!/^([0-9a-f]{2})+$/.test(h)) return null; return new TextDecoder().decode(new Uint8Array(h.match(/../g).map((x) => parseInt(x, 16) ^ 0x5a))); }
+      // the device book file (devices.json in Rust): survives a page reload like the real file survives a restart
+      case 'devices_save': (H.deviceSaves ??= []).push(args.text.length); localStorage.setItem('zl.devices', args.text); return null;
+      case 'devices_load': return localStorage.getItem('zl.devices');
       case 'return_save': localStorage.setItem('zl.return', args.text); H.returnSaves++; return null;
       case 'return_load': return localStorage.getItem('zl.return');
       case 'trust_save': localStorage.setItem('zl.trust', args.text); H.trustSaves++; return null;
@@ -551,6 +555,133 @@ async function ownerBusyScenario() {
   } finally { p.ws.close(); await host.close(); }
 }
 
+/* ---------------------------------------------------------------- the device book: every device stays, passwords kept protected, survives a restart */
+async function bookScenario() {
+  const L = (x) => `device book: ${x}`;
+  const HOST = 111111111, OTHER = 444444444;
+  const HOSTPW = 'TESTPW12', NEWPW = 'NEWPW9876', MYPW = 'VIEWERPW1';
+  // the host page first, the viewer page last: the pages share one storage, and the viewer's own password must be the one left in it
+  const host = await openPage(`http://localhost:${PORT}/index.html`, { server: `ws://127.0.0.1:${RELAY}`, pw: HOSTPW, direct: false, h264: false, id: HOST, key: 'h'.repeat(32), name: 'OFFICEPC', autostartDecided: true });
+  const view = await openPage(`http://localhost:${PORT}/index.html`, { server: `ws://127.0.0.1:${RELAY}`, pw: MYPW, direct: false, h264: false, id: 222222233, key: 'v'.repeat(32), name: 'MYPC', autostartDecided: true });
+  const book = () => view.ev('JSON.stringify(JSON.parse(localStorage.getItem("dl.contacts") || "[]"))').then(JSON.parse);
+  const file = () => view.ev('localStorage.getItem("zl.devices")');
+  const everything = () => view.ev('JSON.stringify(Object.fromEntries(Object.entries(localStorage)))');
+  const rows = () => view.ev('[...document.querySelectorAll("#contacts li.contact-row")].map((li) => li.textContent).join("|")');
+  const dialogOpen = () => view.ev('document.querySelector("#dlg-password").open');
+  const typeAndConnect = async (pw, keep) => {
+    await view.until('document.querySelector("#dlg-password").open', 8000);
+    await view.ev(`document.querySelector("#pw-input").value = ${JSON.stringify(pw)}; document.querySelector("#pw-save-pw").checked = ${keep}; document.querySelector("#dlg-password").close("connect"); 1`);
+  };
+  try {
+    check(L('both pages online'), (await host.until('S.online')) && (await view.until('S.online')));
+    check(L('empty at the start, and the «clear all» button is hidden'), (await book()).length === 0 && (await view.ev('document.querySelector("#contacts-clear").hidden')) === true);
+
+    // 1. a first connection by typing the password: the dialog has «keep the password» ticked by default, and no «save the device» choice (it is always saved)
+    await view.ev(`startConnect("${HOST}"); 1`);
+    await view.until('document.querySelector("#dlg-password").open', 8000);
+    check(L('the password dialog offers «keep the password», ticked by default'), (await view.ev('document.querySelector("#pw-save-pw").checked')) === true);
+    check(L('...and no «save this device» box any more: every device is kept'), (await view.ev('document.querySelector("#pw-save") === null')) === true);
+    await typeAndConnect(HOSTPW, true);
+    check(L('connected'), await view.until(`S.sessions.get(${HOST})?.role === "viewer"`, 10000));
+    check(L('the device is in the book with its name, number and the time of this connection'), await view.until(`JSON.parse(localStorage.getItem("dl.contacts") || "[]").some((c) => c.id === ${HOST} && c.at > 0)`, 4000));
+    let b = await book();
+    const mine = b.find((c) => c.id === HOST);
+    check(L('its name is the one the device gave itself'), mine?.name === 'OFFICEPC', mine);
+    check(L('the password is kept, as an opaque protected blob'), /^[0-9a-f]+$/.test(mine?.pwe || '') && mine.pwe.length > 8, mine);
+    check(L('the list shows the number, the name and «last connected»'), (await rows()).includes('111 111 111') && (await rows()).includes('OFFICEPC') && (await rows()).includes('آخر اتصال'), await rows());
+    check(L('the file Rust keeps has the same book (written at the change)'), JSON.parse(await file() || 'null')?.list?.some((c) => c.id === HOST && c.pwe === mine.pwe), await file());
+    check(L('the password is NOWHERE as text: not in the page storage, not in the file, not in any key'), !(await everything()).includes(HOSTPW) && !(await file()).includes(HOSTPW));
+
+    // 2. one click reconnects with nothing typed
+    await view.ev(`endSession(${HOST}, null, { notify: true }); 1`);
+    check(L('the session ended'), await view.until(`!S.sessions.has(${HOST})`, 6000));
+    await view.ev('document.querySelector("#contacts li.contact-row button").click(); 1');
+    check(L('ONE click: connected again with no dialog and nothing typed'), await view.until(`S.sessions.get(${HOST})?.role === "viewer"`, 10000) && !(await dialogOpen()));
+    check(L('the time of the last connection moved on'), (await book()).find((c) => c.id === HOST).at >= mine.at);
+
+    // 3. the other side changed its password: told, asked for the new one, and the device is NOT deleted
+    await view.ev(`endSession(${HOST}, null, { notify: true }); 1`);
+    await view.until(`!S.sessions.has(${HOST})`, 6000);
+    await host.ev(`S.pw = ${JSON.stringify(NEWPW)}; 1`);
+    await view.ev('document.querySelector("#contacts li.contact-row button").click(); 1');
+    check(L('the saved password is refused: the dialog opens again by itself'), await view.until('document.querySelector("#dlg-password").open', 12000));
+    check(L('...and says the password changed'), (await view.ev('document.querySelector("#password-body").textContent')).includes('تغيّرت'));
+    b = await book();
+    check(L('the device is still in the book, only its old password is gone'), b.some((c) => c.id === HOST) && !b.find((c) => c.id === HOST).pwe, b);
+    await typeAndConnect(NEWPW, true);
+    check(L('the new password works and is kept'), await view.until(`S.sessions.get(${HOST})?.role === "viewer" && JSON.parse(localStorage.getItem("dl.contacts")).find((c) => c.id === ${HOST}).pwe`, 10000));
+    check(L('...and is not in any storage as text either'), !(await everything()).includes(NEWPW) && !(await file()).includes(NEWPW));
+
+    // 4. pin, edit the name, delete (a second device is added the way a connection would)
+    await view.ev(`storeContacts(ZLBook.connected(contacts(), { id: ${OTHER}, name: "HOMEPC", now: Date.now() + 5000 })); 1`);
+    check(L('the newest device is on top'), (await rows()).startsWith('444 444 444') || (await rows()).replace(/\s/g, '').startsWith('444444444'), await rows());
+    await view.ev(`document.querySelectorAll("#contacts li.contact-row")[1].querySelector(".contact-pin").click(); 1`);
+    check(L('pinned: the older device goes to the top and stays there'), (await book())[0].id === HOST && (await book())[0].pin === true, await book());
+    await view.ev(`openContactEditor(${HOST}); 1`);
+    await view.ev('document.querySelector("#ct-label").value = "Accounting laptop"; document.querySelector("#contact-form button[value=save]").click(); 1');
+    check(L('the person\'s own name is kept, with the pin, the time and the password'), await view.until(`JSON.parse(localStorage.getItem("dl.contacts")).find((c) => c.id === ${HOST})?.label === "Accounting laptop"`, 4000));
+    b = await book(); const e = b.find((c) => c.id === HOST);
+    check(L('...renaming did not lose anything'), e.pin === true && e.pwe && e.at > 0, e);
+    check(L('the own name is what the list shows'), (await rows()).includes('Accounting laptop'), await rows());
+    await view.ev(`document.querySelectorAll("#contacts li.contact-row")[1].querySelector(".contact-del").click(); 1`);
+    check(L('delete: the device is gone from the book and from the file'), await view.until(`!JSON.parse(localStorage.getItem("dl.contacts")).some((c) => c.id === ${OTHER})`, 3000) && !(await file()).includes(String(OTHER)));
+
+    // 5. «forget the password»: the device stays, the password is gone, the dialog does not tick it again
+    await view.ev(`endSession(${HOST}, null, { notify: true }); 1`);
+    await view.until(`!S.sessions.has(${HOST})`, 6000);
+    await view.ev(`openContactEditor(${HOST}); 1`);
+    check(L('the editor has a «forget the password» button when one is kept'), (await view.ev('document.querySelector("#ct-pw-forget").hidden')) === false);
+    await view.ev('document.querySelector("#ct-pw-forget").click(); 1');
+    b = await book();
+    check(L('forgotten: no password, the device and its name stay'), b.some((c) => c.id === HOST && c.label === 'Accounting laptop' && !c.pwe && c.npw === true), b);
+    check(L('...also in the file'), !JSON.parse(await file()).list.find((c) => c.id === HOST).pwe);
+    await view.ev('document.querySelector("#contact-form button[value=cancel]").click(); 1');
+    await view.ev('document.querySelector("#contacts li.contact-row button").click(); 1');
+    check(L('the next connection asks for the password (nothing saved)'), await view.until('document.querySelector("#dlg-password").open', 10000));
+    check(L('...and the «keep» box is NOT ticked again (the person said forget)'), (await view.ev('document.querySelector("#pw-save-pw").checked')) === false);
+    await view.ev('document.querySelector("#dlg-password").close("cancel"); 1'); await sleep(300);
+
+    // 6. it all survives a restart of the app (the page is loaded again), and a wiped page storage (the file brings it back)
+    await typeAndConnectHelper(view, HOST, NEWPW, true);
+    await view.ev(`endSession(${HOST}, null, { notify: true }); 1`);
+    await view.until(`!S.sessions.has(${HOST})`, 6000);
+    const before = await book();
+    await view.ev('location.reload(); 1'); await sleep(800);
+    check(L('restart: the page comes back and the book is the same'), await view.until('S.online', 10000) && JSON.stringify(await book()) === JSON.stringify(before), await book());
+    await view.ev('localStorage.removeItem("dl.contacts"); localStorage.removeItem("dl.contacts_at"); 1');
+    await view.ev('location.reload(); 1'); await sleep(800);
+    check(L('the page\'s storage was wiped: the file brings the whole book back, passwords included'), await view.until(`JSON.parse(localStorage.getItem("dl.contacts") || "[]").find((c) => c.id === ${HOST})?.pwe`, 8000) && JSON.stringify(await book()) === JSON.stringify(before), await book());
+    await view.ev('document.querySelector("#contacts li.contact-row button").click(); 1');
+    check(L('...and one click still connects with the restored password'), await view.until(`S.sessions.get(${HOST})?.role === "viewer"`, 10000) && !(await dialogOpen()));
+    await view.ev(`endSession(${HOST}, null, { notify: true }); 1`);
+    await view.until(`!S.sessions.has(${HOST})`, 6000);
+    // the file was lost instead: the page's copy goes back into it
+    await view.ev('localStorage.removeItem("zl.devices"); 1');
+    await view.ev('location.reload(); 1'); await sleep(800);
+    check(L('the file was lost: the page\'s copy is written back to it'), await view.until('localStorage.getItem("zl.devices") !== null', 8000) && JSON.parse(await file()).list.some((c) => c.id === HOST && c.pwe), await file());
+
+    // 7. «clear all»: asks first, then everything goes (devices, names, passwords), in both copies, and stays gone after a restart
+    check(L('«clear all» is shown when there is something'), (await view.ev('document.querySelector("#contacts-clear").hidden')) === false);
+    await view.ev('document.querySelector("#contacts-clear").click(); 1');
+    check(L('it asks first'), (await view.ev('document.querySelector("#dlg-clear").open')) === true && (await book()).length > 0);
+    await view.ev('document.querySelector("#dlg-clear").close("cancel"); 1');
+    check(L('cancel changes nothing'), (await book()).length > 0);
+    await view.ev('document.querySelector("#contacts-clear").click(); 1');
+    await view.ev('document.querySelector("#clear-yes").click(); 1');
+    check(L('cleared: no devices, no passwords, in the page and in the file'), await view.until('JSON.parse(localStorage.getItem("dl.contacts") || "[]").length === 0', 4000) && JSON.parse(await file()).list.length === 0, await file());
+    check(L('the list is empty again and the button is hidden'), (await view.ev('document.querySelector("#contacts-clear").hidden')) === true && (await view.ev('document.querySelector("#contacts").textContent')) === 'ما في أجهزة بعد — كل جهاز بتتصل فيه بيظهر هون لحاله');
+    await view.ev('location.reload(); 1'); await sleep(800);
+    check(L('after a restart nothing comes back'), await view.until('S.online', 10000) && (await book()).length === 0, await book());
+    check(L('no page errors'), view.logs.length === 0 && host.logs.length === 0, [view.logs, host.logs]);
+  } finally { await view.close(); await host.close(); }
+}
+async function typeAndConnectHelper(view, host, pw, keep) {
+  await view.ev(`startConnect("${host}"); 1`);
+  await view.until('document.querySelector("#dlg-password").open', 8000);
+  await view.ev(`document.querySelector("#pw-input").value = ${JSON.stringify(pw)}; document.querySelector("#pw-save-pw").checked = ${keep}; document.querySelector("#dlg-password").close("connect"); 1`);
+  await view.until(`S.sessions.get(${host})?.role === "viewer"`, 10000);
+}
+
 /* a stand-in for the Android app: just the relay protocol (shared by the scenarios that talk to a host page like a phone does) */
 const mac = async (k, nonce) => {
   const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(k), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
@@ -768,7 +899,7 @@ async function trustScenario() {
     check(L('a fresh key after the revoke'), !!offD && offD.token !== off.token && (await host.ev('S.trusted.length')) === 1);
     d.ws.close(); await sleep(300);
     await setTrust(false);
-    check(L('OFF again: all keys removed, nothing stored'), (await host.ev('S.trusted.length')) === 0 && (await host.ev('S.trustOn')) === false && await host.until('JSON.parse(localStorage.getItem("zl.trust") || "{\\"d\\":\\"P:[]\\"}").d.endsWith("[]")'));
+    check(L('OFF again: all keys removed, nothing stored'), (await host.ev('S.trusted.length')) === 0 && (await host.ev('S.trustOn')) === false && await host.until('(async () => { const d = JSON.parse(localStorage.getItem("zl.trust") || "null")?.d; return !d || (await invoke("secret_unprotect", { data: d })) === "[]"; })()'));
     const d2 = await mk(464646404, 'd');
     const dead = await d2.connect({ trust: offD.token });
     check(L('OFF again: the old key is refused'), dead.t === 'reject', dead);
@@ -1502,6 +1633,7 @@ try {
   else if (process.env.ONLY === 'conn') await connScenario();
   else if (process.env.ONLY === 'panel') await panelScenario();
   else if (process.env.ONLY === 'multi') await multiScenario();
+  else if (process.env.ONLY === 'book') await bookScenario();
   else if (process.env.ONLY === 'ownerbusy') await ownerBusyScenario();
   else if (process.env.ONLY === 'mvview') await mvViewerScenario();
   else if (process.env.ONLY === 'multi+mvview') { await multiScenario(); await mvViewerScenario(); }
@@ -1528,6 +1660,7 @@ try {
     await panelScenario();
     await accountScenario();
     await multiScenario();
+    await bookScenario();
     await ownerBusyScenario();
     await mvViewerScenario();
     await ptrScenario();

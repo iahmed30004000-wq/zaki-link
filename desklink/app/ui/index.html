@@ -17,6 +17,7 @@
   <script src="return-gate.js" defer></script>
   <script src="account-gate.js" defer></script>
   <script src="trust-gate.js" defer></script>
+  <script src="book-gate.js" defer></script>
   <script src="blank-gate.js" defer></script>
   <script src="rec-gate.js" defer></script>
   <script src="voice.js" defer></script>
@@ -115,10 +116,11 @@
           <button type="submit" class="btn primary" id="btn-connect" data-i18n="connect"></button>
         </div>
       </form>
-      <h3 class="sub" data-i18n="contacts"></h3>
+      <div class="book-head">
+        <h3 class="sub" data-i18n="contacts"></h3>
+        <button type="button" class="btn small" id="contacts-clear" data-i18n="contacts_clear" hidden></button>
+      </div>
       <ul id="contacts" class="recent"></ul>
-      <h3 class="sub" data-i18n="recent"></h3>
-      <ul id="recent" class="recent"></ul>
     </section>
     <footer class="app-foot">
       <span id="home-version" class="muted"></span>
@@ -270,11 +272,21 @@
       <p id="password-body" class="muted"></p>
       <label class="label" for="pw-input" data-i18n="password"></label>
       <input id="pw-input" class="input mono-input" dir="ltr" autocomplete="off" autocapitalize="characters" spellcheck="false" autofocus>
-      <label class="inline"><input type="checkbox" id="pw-save"><span data-i18n="save_contact"></span></label>
       <label class="inline"><input type="checkbox" id="pw-save-pw"><span data-i18n="save_contact_pw"></span></label>
       <div class="actions">
         <button value="cancel" class="btn" formnovalidate data-i18n="cancel"></button>
         <button value="connect" class="btn primary" data-i18n="connect"></button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="dlg-clear" aria-labelledby="dlg-clear-title">
+    <form method="dialog">
+      <h2 id="dlg-clear-title" data-i18n="clear_title"></h2>
+      <p class="muted" data-i18n="clear_body"></p>
+      <div class="actions">
+        <button value="cancel" class="btn" formnovalidate data-i18n="cancel"></button>
+        <button value="clear" class="btn danger" id="clear-yes" data-i18n="clear_yes"></button>
       </div>
     </form>
   </dialog>
@@ -289,6 +301,7 @@
       <label class="label" for="ct-pw" data-i18n="password"></label>
       <input id="ct-pw" class="input mono-input" type="text" maxlength="64" dir="ltr" autocomplete="off" autocapitalize="characters" spellcheck="false">
       <label class="inline" id="ct-pw-del-wrap" hidden><input type="checkbox" id="ct-pw-del"><span data-i18n="ct_pw_del"></span></label>
+      <button type="button" class="btn small" id="ct-pw-forget" data-i18n="ct_pw_forget" hidden></button>
       <label class="inline" id="ct-tt-del-wrap" hidden><input type="checkbox" id="ct-tt-del"><span data-i18n="ct_tt_del"></span></label>
       <label class="label" for="ct-note" data-i18n="ct_note"></label>
       <textarea id="ct-note" class="input" rows="2" maxlength="200" dir="auto"></textarea>
