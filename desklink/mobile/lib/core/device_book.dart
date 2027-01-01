@@ -1,5 +1,5 @@
-// The list of devices on the first screen: favourites (kept until removed) and the most recent ones (the last few, newest
-// first). Only the number and the name the other PC gave itself are stored, in ordinary preferences; a password is never
+// The list of devices on the first screen: favourites (kept until removed) and every other device that was connected to (up to
+// kDeviceBookMax, newest first). Only the number and the name the other PC gave itself are stored, in ordinary preferences; a password is never
 // in here (see IdentityStore, and only if the person turned "remember password" on).
 import 'dart:async';
 import 'dart:convert';
@@ -16,12 +16,14 @@ class DeviceEntry {
     required this.favorite,
     required this.lastAt,
     this.alias = '',
+    this.noPassword = false,
   });
   final String id; // 9 digits
   String name; // as the other PC called itself, may be empty (rewritten by every session)
   String alias; // the person's OWN name for it: never written over by a session; empty = none
   bool favorite;
   int lastAt; // milliseconds since epoch of the last session
+  bool noPassword; // the person said «do not keep this device's password» (the connect page does not tick the box again)
 
   /// What the lists show: the person's own name, else the name the PC gave itself (may be empty).
   String get title => alias.isNotEmpty ? alias : name;
@@ -32,6 +34,7 @@ class DeviceEntry {
     'alias': alias,
     'fav': favorite,
     'at': lastAt,
+    if (noPassword) 'npw': true,
   };
 }
 
@@ -70,6 +73,7 @@ class DeviceBook extends ChangeNotifier {
             alias: alias,
             favorite: e['fav'] == true,
             lastAt: e['at'] is num ? (e['at'] as num).toInt() : 0,
+            noPassword: e['npw'] == true,
           ),
         );
       }
@@ -92,11 +96,11 @@ class DeviceBook extends ChangeNotifier {
       (_all.where((d) => d.favorite).toList()
         ..sort((a, b) => b.lastAt.compareTo(a.lastAt)));
 
-  /// The latest devices that are not favourites, newest first, at most [kRecentMax].
+  /// The latest devices that are not favourites, newest first, at most [kDeviceBookMax] (every device that was connected to stays).
   List<DeviceEntry> get recents =>
       (_all.where((d) => !d.favorite).toList()
             ..sort((a, b) => b.lastAt.compareTo(a.lastAt)))
-          .take(kRecentMax)
+          .take(kDeviceBookMax)
           .toList();
 
   bool get isEmpty => favorites.isEmpty && recents.isEmpty;
@@ -155,6 +159,14 @@ class DeviceBook extends ChangeNotifier {
     if (e == null) return;
     e.favorite = on;
     _trim();
+    _save();
+  }
+
+  /// The person's choice about keeping this device's password (the connect page ticks its box from it). Unknown device: nothing.
+  void setKeepPassword(String id, bool keep) {
+    final e = find(id);
+    if (e == null || e.noPassword == !keep) return;
+    e.noPassword = !keep;
     _save();
   }
 

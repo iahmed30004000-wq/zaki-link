@@ -34,29 +34,41 @@ void main() {
     expect(b.find('111111111')!.name, 'جديد');
   });
 
-  test('favourites are separate, stay however many recents come, and can be removed', () {
+  test('favourites are separate and can be removed; every other device stays too, up to the book limit, the oldest one going first', () {
     final b = book();
     b.touch('111111111', 'a');
     b.setFavorite('111111111', true);
-    for (var i = 0; i < kRecentMax + 5; i++) {
+    for (var i = 0; i < kDeviceBookMax + 5; i++) {
       b.touch('${200000000 + i}', 'x$i');
     }
     expect(b.favorites.map((e) => e.id), ['111111111']);
-    expect(b.recents.length, kRecentMax);
-    expect(
-      b.recents.first.id,
-      '${200000000 + kRecentMax + 4}',
-      reason: 'newest first',
-    );
-    expect(
-      b.ids.length,
-      kRecentMax + 1,
-      reason: 'older recents are forgotten: the stored list cannot grow without end',
-    );
+    expect(b.recents.length, kDeviceBookMax, reason: 'up to the limit, not the few it used to keep');
+    expect(b.recents.first.id, '${200000000 + kDeviceBookMax + 4}', reason: 'newest first');
+    expect(b.find('200000000'), isNull, reason: 'the oldest went when the limit was passed');
+    expect(b.find('${200000000 + 6}'), isNotNull, reason: 'a device connected to a while ago is still here');
+    expect(b.ids.length, kDeviceBookMax + 1, reason: 'the favourite plus the limit: the stored list cannot grow without end');
     b.setFavorite('111111111', false);
     expect(b.favorites, isEmpty);
     b.remove('111111111');
     expect(b.find('111111111'), isNull);
+  });
+
+  test('«do not keep this device\'s password» is remembered per device and survives a restart', () async {
+    final b = book();
+    b.touch('111111111', 'a');
+    b.touch('222222222', 'b');
+    expect(b.find('111111111')!.noPassword, isFalse, reason: 'the default: the box is ticked');
+    b.setKeepPassword('111111111', false);
+    expect(b.find('111111111')!.noPassword, isTrue);
+    expect(b.find('222222222')!.noPassword, isFalse, reason: 'only that device');
+    b.setKeepPassword('999999999', false); // unknown: nothing is invented
+    expect(b.find('999999999'), isNull);
+    await Future<void>.delayed(const Duration(milliseconds: 20)); // saving is asynchronous
+    final again = DeviceBook(prefs, now: () => clock);
+    expect(again.find('111111111')!.noPassword, isTrue);
+    expect(again.find('222222222')!.noPassword, isFalse);
+    again.setKeepPassword('111111111', true);
+    expect(again.find('111111111')!.noPassword, isFalse);
   });
 
   test('it survives a restart; garbage in storage is ignored; ids must be 9 digits', () async {

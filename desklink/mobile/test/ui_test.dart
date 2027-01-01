@@ -111,7 +111,15 @@ void main() {
   Future<void> enterSession(WidgetTester tester) async {
     await tester.enterText(find.byKey(const ValueKey('in-id')), '555000111');
     await tester.enterText(find.byKey(const ValueKey('in-pw')), 'abcd 1234');
-    await tester.tap(find.byKey(const ValueKey('btn-connect')));
+    // a short (landscape) screen: the form scrolls, and the button may be below the edge (the «keep the password» box is above it)
+    final connect = find.byKey(const ValueKey('btn-connect'));
+    if (connect.evaluate().isEmpty) {
+      await tester.drag(find.byType(ListView).first, const Offset(0, -300));
+      await tester.pump();
+    }
+    await tester.ensureVisible(connect);
+    await tester.pump();
+    await tester.tap(connect);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 50));
     await tester.pump(const Duration(milliseconds: 50));
@@ -1958,6 +1966,8 @@ void main() {
     'device list: without a saved password a tap fills the number and asks for the password; long press forgets the device',
     (tester) async {
       await boot(tester);
+      await tester.tap(find.byKey(const ValueKey('keep-pw')));
+      await tester.pump();
       await enterSession(tester);
       await menuTap(tester, 'end');
       await tester.pump(const Duration(milliseconds: 100));
@@ -1980,6 +1990,130 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('dev-555000111')), findsNothing);
       expect(c.devices.isEmpty, isTrue);
+    },
+  );
+
+  // ------------------------------------------------------------------------------------------ the device book: every device stays, the password is the person's choice per device
+  Future<void> endAndBack(WidgetTester tester) async {
+    await menuTap(tester, 'end');
+    await tester.pump(const Duration(milliseconds: 100));
+  }
+
+  testWidgets(
+    'device book: the «keep the password» box is ticked for a new device, the password is kept once the PC accepted it, and the list says when we last connected',
+    (tester) async {
+      await boot(tester);
+      expect(tester.widget<CheckboxListTile>(find.byKey(const ValueKey('keep-pw'))).value, isTrue);
+      await enterSession(tester);
+      expect(await c.identities.passwordFor('555000111'), 'ABCD1234');
+      expect(c.devices.find('555000111')!.noPassword, isFalse);
+      await endAndBack(tester);
+      expect(find.byKey(const ValueKey('dev-555000111')), findsOneWidget, reason: 'every device that was connected to stays');
+      expect(find.descendant(of: find.byKey(const ValueKey('dev-555000111')), matching: find.text(t('ago_now'))), findsOneWidget, reason: '«last connected: now»');
+      expect(find.byKey(const ValueKey('forget-pw-555000111')), findsOneWidget, reason: 'the key icon is the way to forget the password');
+    },
+  );
+
+  testWidgets(
+    'device book: unticked, the password is not kept, the choice is remembered for that device, and a tap asks for the password with the box still unticked',
+    (tester) async {
+      await boot(tester);
+      await tester.tap(find.byKey(const ValueKey('keep-pw')));
+      await tester.pump();
+      await enterSession(tester);
+      expect(await c.identities.passwordFor('555000111'), isNull);
+      expect(c.devices.find('555000111')!.noPassword, isTrue, reason: 'the person said no for this device');
+      await endAndBack(tester);
+      await tester.tap(find.byKey(const ValueKey('dev-555000111')));
+      await tester.pump();
+      await settle(tester, 100);
+      expect(find.byKey(const ValueKey('dev-hint')), findsOneWidget);
+      expect(tester.widget<CheckboxListTile>(find.byKey(const ValueKey('keep-pw'))).value, isFalse, reason: 'not ticked again for it');
+    },
+  );
+
+  testWidgets(
+    'device book: a WRONG typed password is never kept (it used to be kept as soon as connect was pressed)',
+    (tester) async {
+      await boot(tester);
+      await tester.enterText(find.byKey(const ValueKey('in-id')), '555000111');
+      await tester.enterText(find.byKey(const ValueKey('in-pw')), 'ZZZZ0000');
+      await tester.tap(find.byKey(const ValueKey('btn-connect')));
+      await tester.pump();
+      await settle(tester, 250);
+      expect(find.text(t('err_bad_password')), findsOneWidget);
+      expect(c.sess, isNull);
+      expect(await c.identities.passwordFor('555000111'), isNull);
+      expect(c.devices.isEmpty, isTrue, reason: 'it never connected: not in the list');
+    },
+  );
+
+  testWidgets(
+    'device book: the PC changed its password: only the saved password goes, the device stays, the person is told and asked for the new one, which is then kept',
+    (tester) async {
+      await boot(tester);
+      await enterSession(tester);
+      await endAndBack(tester);
+      secrets.data['pw_555000111'] = 'WRONG9999'; // what is saved is no longer the PC's password
+      await tester.tap(find.byKey(const ValueKey('dev-555000111')));
+      await tester.pump();
+      await settle(tester, 250);
+      expect(c.sess, isNull);
+      expect(find.text(t('err_saved_pw_changed')), findsOneWidget, reason: 'told that it changed (not just «wrong password»)');
+      expect(c.devices.find('555000111'), isNotNull, reason: 'the device is NOT deleted');
+      expect(await c.identities.passwordFor('555000111'), isNull, reason: 'only the old password went');
+      expect(tester.widget<TextField>(find.byKey(const ValueKey('in-id'))).controller!.text, '555 000 111', reason: 'its number is in the box');
+      expect(tester.widget<TextField>(find.byKey(const ValueKey('in-pw'))).controller!.text, isEmpty);
+      await tester.enterText(find.byKey(const ValueKey('in-pw')), 'abcd 1234');
+      await tester.tap(find.byKey(const ValueKey('btn-connect')));
+      await tester.pump();
+      await settle(tester, 250);
+      expect(c.sess, isNotNull);
+      expect(await c.identities.passwordFor('555000111'), 'ABCD1234', reason: 'the new password is kept');
+    },
+  );
+
+  testWidgets(
+    'device book: «forget the password» removes only the password; the device, its name and its place stay',
+    (tester) async {
+      await boot(tester);
+      await enterSession(tester);
+      await endAndBack(tester);
+      await tester.tap(find.byKey(const ValueKey('forget-pw-555000111')));
+      await tester.pump();
+      await settle(tester, 100);
+      expect(await c.identities.passwordFor('555000111'), isNull);
+      expect(c.devices.find('555000111'), isNotNull);
+      expect(c.devices.find('555000111')!.noPassword, isTrue);
+      expect(find.byKey(const ValueKey('forget-pw-555000111')), findsNothing, reason: 'nothing kept any more');
+      pc.received.clear();
+      await tester.tap(find.byKey(const ValueKey('dev-555000111')));
+      await tester.pump();
+      await settle(tester, 100);
+      expect(pc.received.where((m) => m['t'] == 'connect'), isEmpty, reason: 'a tap now asks for the password');
+    },
+  );
+
+  testWidgets(
+    'device book: «clear all» asks first, then removes every device and its password',
+    (tester) async {
+      await boot(tester);
+      await enterSession(tester);
+      await endAndBack(tester);
+      await tester.tap(find.byKey(const ValueKey('clear-all')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('clear-all-no')));
+      await tester.pumpAndSettle();
+      expect(c.devices.find('555000111'), isNotNull, reason: 'cancelled: nothing is removed');
+      expect(await c.identities.passwordFor('555000111'), 'ABCD1234');
+      await tester.tap(find.byKey(const ValueKey('clear-all')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('clear-all-yes')));
+      await tester.pumpAndSettle();
+      expect(c.devices.isEmpty, isTrue);
+      expect(await c.identities.passwordFor('555000111'), isNull);
+      expect(find.byKey(const ValueKey('device-list')), findsNothing);
+      expect(secrets.data.keys.where((k) => k.startsWith('pw_') || k.startsWith('trust_')), isEmpty);
     },
   );
 
@@ -2242,15 +2376,7 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('s-invert')));
       await tester.pump();
       expect(settings.invertScroll, isTrue);
-      await reveal(tester, 's-remember');
-      expect(
-        settings.rememberPassword,
-        isFalse,
-        reason: 'the password is not kept unless asked',
-      );
-      await tester.tap(find.byKey(const ValueKey('s-remember')));
-      await tester.pump();
-      expect(settings.rememberPassword, isTrue);
+      expect(find.byKey(const ValueKey('s-remember')), findsNothing, reason: 'the password is chosen per device on the connect page now');
       // back to the defaults
       await reveal(tester, 's-reset');
       await shot(tester, boundary, '09-settings-bottom');
@@ -2356,7 +2482,7 @@ void main() {
   );
 
   testWidgets(
-    'the password is only remembered when the person turned that on, and "forget" removes it',
+    'the password is kept (box ticked), and "forget" removes it while the device stays in the list',
     (tester) async {
       await boot(tester, prefs: {'remember_pw': true});
       await enterSession(tester);
@@ -2382,9 +2508,11 @@ void main() {
   );
 
   testWidgets(
-    'without "remember password" nothing of the password is stored anywhere',
+    'with the «keep the password» box unticked nothing of the password is stored anywhere',
     (tester) async {
       await boot(tester);
+      await tester.tap(find.byKey(const ValueKey('keep-pw')));
+      await tester.pump();
       await enterSession(tester);
       expect(secrets.data.keys.toSet(), {'relay_id', 'relay_key'});
       expect(
