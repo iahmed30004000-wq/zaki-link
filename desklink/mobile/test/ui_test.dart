@@ -111,7 +111,15 @@ void main() {
   Future<void> enterSession(WidgetTester tester) async {
     await tester.enterText(find.byKey(const ValueKey('in-id')), '555000111');
     await tester.enterText(find.byKey(const ValueKey('in-pw')), 'abcd 1234');
-    await tester.tap(find.byKey(const ValueKey('btn-connect')));
+    // a short (landscape) screen: the form scrolls, and the button may be below the edge (the «keep the password» box is above it)
+    final connect = find.byKey(const ValueKey('btn-connect'));
+    if (connect.evaluate().isEmpty) {
+      await tester.drag(find.byType(ListView).first, const Offset(0, -300));
+      await tester.pump();
+    }
+    await tester.ensureVisible(connect);
+    await tester.pump();
+    await tester.tap(connect);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 50));
     await tester.pump(const Duration(milliseconds: 50));

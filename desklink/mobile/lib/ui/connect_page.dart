@@ -492,6 +492,7 @@ class _ConnectPageState extends State<ConnectPage> {
                     value: _keepPw,
                     onChanged: busy ? null : (v) => setState(() => _keepPw = v ?? true),
                     dense: true,
+                    visualDensity: VisualDensity.compact,
                     contentPadding: EdgeInsets.zero,
                     controlAffinity: ListTileControlAffinity.leading,
                     title: Text(t('keep_pw'), style: const TextStyle(fontSize: 13.5)),
