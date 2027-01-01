@@ -643,6 +643,17 @@ fn return_load() -> Option<String> {
 }
 
 /// The devices the owner chose to trust («ثق بهالجهاز»): a file of its own, written and flushed like the return file.
+/// The device book (see audit.rs): written whole and flushed at every change; the page protects the passwords in it (DPAPI) first.
+#[tauri::command]
+fn devices_save(text: String) -> Result<(), String> {
+    audit::save_devices(&text)
+}
+
+#[tauri::command]
+fn devices_load() -> Option<String> {
+    audit::load_devices()
+}
+
 #[tauri::command]
 fn trust_save(text: String) -> Result<(), String> {
     audit::save_trust(&text)
@@ -877,6 +888,8 @@ fn main() {
             return_save,
             return_load,
             trust_save,
+            devices_save,
+            devices_load,
             trust_load,
             watchdog_set,
             watchdog_pause,

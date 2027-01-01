@@ -424,7 +424,7 @@ function startConnect(rawId, opts = {}) {
   // the box takes a number, a user name, or a name + password pasted from somebody's «copy» button (6b)
   const target = ZLAccount.parseTarget(String(rawId));
   if (!target) return toast(t(/^[\d\s]*$/.test(String(rawId)) ? 'err_invalid_id' : 'err_invalid_target'), true);
-  if (target.kind === 'creds') { opts = { ...opts, pw: target.password }; }
+  if (target.kind === 'creds') { opts = { ...opts, pw: target.password, pasted: true }; }
   if (target.kind === 'alias' || (target.kind === 'creds' && !target.byId)) {
     const alias = target.kind === 'alias' ? target.alias : target.target;
     if (alias === S.alias) return toast(t('err_self'), true);
@@ -453,7 +453,8 @@ function startConnect(rawId, opts = {}) {
   if (S.pending) return;
   // opts.pw: saved password of a contact -> no password dialog (quick connect)
   if (!opts.auto) clearTimeout(S.retryTimer);   // the person decided something else: stop retrying by ourselves
-  S.pending = { to: id, viaAlias: opts.viaAlias || null, nonce: null, pw: opts.pw || null, pwUsed: false, save: false, savePw: false, typedPw: null,
+  S.pending = { to: id, viaAlias: opts.viaAlias || null, nonce: null, pw: opts.pw || null, pwUsed: false, saveAsked: false, savePw: false, typedPw: null,
+                pastedPw: opts.pasted && opts.pw ? opts.pw : null, changed: !!opts.changed,
                 usedPw: opts.pw || null, fromRecall: !!opts.recall, auto: opts.auto || null, quiet: !!opts.quiet,
                 timer: setTimeout(() => { if (!retryAuto()) failPending(t(S.pending && S.pending.nonce ? 'err_timeout_ask' : 'err_timeout_silent')); }, 90000) };
   markBusy();
@@ -555,11 +556,11 @@ function answerWithPassword(m) {
 function showPasswordDialog(m) {
   if (!S.pending || m.from !== S.pending.to) return;
   // when the person typed a name, the dialog shows which number it turned out to be: a look-alike name is seen here
-  $('#password-body').textContent = S.pending?.viaAlias ? t('password_body_alias', { name: S.pending.viaAlias, id: fmtId(m.from) }) : t('password_body', { id: fmtId(m.from) });
+  $('#password-body').textContent = S.pending?.changed ? t('password_body_changed', { id: fmtId(m.from) }) : S.pending?.viaAlias ? t('password_body_alias', { name: S.pending.viaAlias, id: fmtId(m.from) }) : t('password_body', { id: fmtId(m.from) });
   const input = $('#pw-input');
   input.value = '';
   const known = contacts().find((c) => c.id === m.from);
-  $('#pw-save').checked = !!known; $('#pw-save-pw').checked = !!known?.pwe;
+  $('#pw-save-pw').checked = !known?.npw;   // kept by default; a device whose password the person said «forget» is not ticked again
   $('#dlg-password').showModal();
 }
 $('#dlg-password').addEventListener('close', async () => {
@@ -569,8 +570,8 @@ $('#dlg-password').addEventListener('close', async () => {
   if (rv === 'connect') {
     const pw = normPw($('#pw-input').value);
     $('#pw-input').value = '';
-    S.pending.save = $('#pw-save').checked;
-    S.pending.savePw = S.pending.save && $('#pw-save-pw').checked;
+    S.pending.saveAsked = true;
+    S.pending.savePw = $('#pw-save-pw').checked;
     S.pending.typedPw = S.pending.savePw ? pw : null; // kept in memory only until the host accepts
     S.pending.usedPw = pw;
     const mac = await hmacHex(pw, S.pending.nonce);
@@ -595,13 +596,15 @@ function onAccepted(m) {
   setCaps(s, m.caps);
   rememberRecent(m.from, name);
   if (m.note === 'no_control' && !pend.quiet) toast(t('host_no_control'), true);
-  const saved = contacts().find((c) => c.id === m.from);
-  if (pend.save) {
-    const nm = saved?.name || name;
-    // the password is stored encrypted with Windows DPAPI (this user, this PC) - never as plain text
-    (pend.savePw && pend.typedPw ? invoke('secret_protect', { text: pend.typedPw }).catch(() => null) : Promise.resolve(null))
-      .then((pwe) => saveContact(m.from, nm, pwe));
-  } else if (saved && pend.pwUsed) saveContact(m.from, saved.name || name, saved.pwe); // refresh order/name only
+  // EVERY device that was connected to goes into the device book (name, number, time). A password is kept only when the person ticked «keep the
+  // password» (or pasted name + password, which is the same wish) and then only protected with Windows DPAPI (this user, this PC), never as plain text.
+  const wantPw = pend.saveAsked ? pend.savePw : !!pend.pastedPw && !contactOf(m.from)?.npw;
+  const pwToKeep = wantPw ? (pend.saveAsked ? pend.typedPw : pend.pastedPw) : null;
+  (pwToKeep ? invoke('secret_protect', { text: pwToKeep }).catch(() => null) : Promise.resolve(undefined))
+    .then((pwe) => {
+      if (pwToKeep && !pwe) toast(t('ct_pw_fail'), true);   // could not be protected: the device is saved, the password is not
+      storeContacts(ZLBook.connected(contacts(), { id: m.from, name, now: Date.now(), pwe: pwe || undefined, npw: pend.saveAsked && !pend.savePw ? true : undefined }));
+    });
   if (pend.usedPw) rememberPassword(m.from, pend.usedPw);
   send({ t: 'hello', to: m.from, name: S.deviceName, caps: myCaps('viewer') });
   // a quiet (automatic) reconnect never pulls the person away from the device they are working on
@@ -615,18 +618,21 @@ function onRejected(m) {
   if (S.pending && m.from === S.pending.to) {
     if (m.reason === 'bad_password') S.recall.delete(m.from);
     if (m.reason === 'bad_password' && S.pending.ttUsed) {   // the key was refused (the other owner took the trust away): forget it, the password is asked next time
-      const c = contacts().find((x) => x.id === m.from);
-      if (c) storeContacts([contactEntry(c.id, c.name, c.label, c.note, c.pwe), ...contacts().filter((x) => x.id !== c.id)]);
+      storeContacts(ZLBook.dropTrust(contacts(), m.from));   // only the key goes: the device (and its password) stay in the book
       return failPending(t('err_trust_gone'));
     }
     if (m.reason === 'updating') {
       if (!S.pending.auto) { S.pending.auto = { id: m.from, left: UPDATE_TRIES, quiet: false, upd: true, pw: S.pending.pw }; toast(t('err_updating_wait')); }
       if (retryAuto()) return;
     }
-    if (m.reason === 'bad_password' && S.pending.pwUsed && !S.pending.fromRecall) { // the saved password is stale: forget it
-      const c = contacts().find((x) => x.id === m.from);
-      if (c) saveContact(c.id, c.name, null);
-      return failPending(t('err_saved_pw'));
+    if (m.reason === 'bad_password' && S.pending.pwUsed && !S.pending.fromRecall) { // the saved password is stale (the other side changed it)
+      const quiet = S.pending.quiet || !!S.pending.auto;
+      const id = m.from;
+      // ONLY the password goes; the device stays in the book. The person is told it changed and asked for the new one (the dialog opens again).
+      if (contactOf(id)) storeContacts(ZLBook.forgetPassword(contacts(), id));
+      failPending(t('err_saved_pw'));
+      if (!quiet) setTimeout(() => startConnect(String(id), { changed: true }), 400);
+      return;
     }
     failPending(t(Object.hasOwn(reasons, m.reason) ? reasons[m.reason] : 'err_rejected'));
   }
@@ -1128,7 +1134,7 @@ async function onTrustOffer(m, s) {
   const tte = await invoke('secret_protect', { text: m.token }).catch(() => null);
   if (!tte || !S.sessions.has(s.id)) { s.trustGot = false; return; }
   const old = contactOf(s.id);   // read again: the entry may have been saved while the key was being encrypted
-  storeContacts([contactEntry(s.id, old?.name || s.name || '', old?.label, old?.note, old?.pwe, tte), ...contacts().filter((c) => c.id !== s.id)]);
+  storeContacts(ZLBook.put(contacts(), { ...(old || { id: s.id, at: 0 }), name: old?.name || s.name || '', tte }));
   toast(t('trust_got'));
 }
 function onHostCtrl(m, s) {
@@ -2851,6 +2857,7 @@ function rememberRecent(id, name) {
 }
 function renderRecent() {
   const ul = $('#recent');
+  if (!ul) return;   // the device book above replaced this list
   const list = store.get('recent', []);
   if (!list.length) { const li = document.createElement('li'); li.className = 'empty'; li.textContent = t('no_recent'); ul.replaceChildren(li); return; }
   ul.replaceChildren(...list.map((r) => {
@@ -2865,34 +2872,54 @@ function renderRecent() {
 }
 
 /* ------------------------------------------------------------------ saved contacts (quick connect) */
-const contacts = () => store.get('contacts', []);
+/* The DEVICE BOOK (book-gate.js): every device this PC connected to stays here, with the person's own name / note / pin and, only if they chose it,
+ * the password, PROTECTED with Windows DPAPI (this user, this PC: never plain text, never in a log, never sent anywhere). It is kept in two places:
+ * the page's storage and a file Rust writes whole and flushes at every change (devices.json), because the page's storage is not safe against a
+ * killed app (the restart / update / watcher) or a wiped profile. At start `restoreBook` decides which copy is newer. */
+const contacts = () => ZLBook.normalize(store.get('contacts', []));
+let bookAt = store.get('contacts_at', 0);
+let bookFileFailed = false;
+let bookSave = Promise.resolve();
+function persistBook(list) {
+  const at = Math.max(Date.now(), bookAt + 1); bookAt = at;
+  store.set('contacts', list); store.set('contacts_at', at);
+  const text = ZLBook.serialize(list, at);
+  bookSave = bookSave.then(() => invoke('devices_save', { text })).then(() => { bookFileFailed = false; }).catch(() => { if (!bookFileFailed) { bookFileFailed = true; audit('device book file not saved'); } });
+  return bookSave;
+}
 // older versions kept saved passwords as plain text: encrypt them once (and drop them if that is impossible)
 async function migrateContacts() {
-  const list = contacts();
-  if (!list.some((c) => typeof c.pw === 'string')) return;
+  const raw = store.get('contacts', []);
+  if (!Array.isArray(raw) || !raw.some((c) => c && typeof c.pw === 'string')) return;
   const out = [];
-  for (const c of list) {
+  for (const c of raw) {
+    if (!c || typeof c !== 'object') continue;
     const { pw, ...rest } = c;
     if (typeof pw === 'string' && pw) { try { const pwe = await invoke('secret_protect', { text: pw }); if (pwe) rest.pwe = pwe; } catch { /* dropped */ } }
     out.push(rest);
   }
-  store.set('contacts', out); renderContacts();
+  store.set('contacts', out);   // the file (below) is written by restoreBook from this
+}
+// at start: the page's copy and the file's copy are compared, the newer one is believed, and the other one is brought up to date
+async function restoreBook() {
+  let file = null;
+  try { file = ZLBook.parseFile(await invoke('devices_load')); } catch { /* no file yet */ }
+  const local = store.get('contacts', null);
+  const r = ZLBook.reconcile({ file, local: Array.isArray(local) ? local : null, localAt: store.get('contacts_at', 0) });
+  const at = r.at || Date.now();
+  bookAt = at;
+  if (r.toLocal || (r.toFile && !store.get('contacts_at', 0))) { store.set('contacts', r.list); store.set('contacts_at', at); }
+  if (r.toFile) bookSave = bookSave.then(() => invoke('devices_save', { text: ZLBook.serialize(r.list, at) })).catch(() => { bookFileFailed = true; audit('device book file not saved'); });
+  renderContacts(); renderRecent();
 }
 const contactOf = (id) => contacts().find((c) => c.id === id);
 // what to call a device: the name the user gave it, otherwise the name the device reports
 const deviceName = (id, reported) => contactOf(id)?.label || reported || '';
-function contactEntry(id, name, label, note, pwe, tte) {
-  return { id, name: name || '', ...(label ? { label } : {}), ...(note ? { note } : {}), ...(pwe ? { pwe } : {}), ...(tte ? { tte } : {}) };
-}
 function storeContacts(list) {
-  store.set('contacts', list.slice(0, 50));
+  persistBook(ZLBook.normalize(list));
   renderContacts(); renderRecent(); renderSessions(); renderActive();
 }
-function saveContact(id, name, pwe) {
-  const old = contactOf(id);   // the user's own name and note survive every reconnect / password refresh
-  storeContacts([contactEntry(id, name, old?.label, old?.note, pwe, old?.tte), ...contacts().filter((c) => c.id !== id)]);
-}
-function removeContact(id) { storeContacts(contacts().filter((c) => c.id !== id)); }
+function removeContact(id) { storeContacts(ZLBook.remove(contacts(), id)); }
 
 /* ---- edit a device: the user's name for it, its number, a note, the saved password ---- */
 let editingContact = null;
@@ -2908,6 +2935,7 @@ function openContactEditor(id) {
   $('#ct-pw').placeholder = t(c?.pwe ? 'ct_pw_keep' : 'ct_pw_none');
   $('#ct-pw-del').checked = false;
   $('#ct-pw-del-wrap').hidden = !c?.pwe;
+  $('#ct-pw-forget').hidden = !c?.pwe;
   $('#ct-tt-del').checked = false;
   $('#ct-tt-del-wrap').hidden = !c?.tte;
   $('#dlg-contact').showModal();
@@ -2921,7 +2949,8 @@ async function submitContactEditor() {
   const same = id === from;
   const reported = same ? old?.name || store.get('recent', []).find((r) => r.id === id)?.name : '';
   // a saved password belongs to the old number: never carry it to a different device
-  let pwe = same && !$('#ct-pw-del').checked ? old?.pwe ?? null : null;
+  const pwDel = $('#ct-pw-del').checked;
+  let pwe = same && !pwDel ? old?.pwe ?? null : null;
   const pw = normPw($('#ct-pw').value);
   if (pw) {
     pwe = await invoke('secret_protect', { text: pw }).catch(() => null);
@@ -2929,11 +2958,10 @@ async function submitContactEditor() {
   }
   // a trust key belongs to the device it came from, and goes when the person ticks «forget the trust»
   const tte = same && !$('#ct-tt-del').checked ? old?.tte ?? null : null;
-  const entry = contactEntry(id, reported, $('#ct-label').value.trim().slice(0, 60), $('#ct-note').value.trim().slice(0, 200), pwe, tte);
-  const list = contacts();
-  const at = list.findIndex((c) => c.id === from);
-  if (at < 0) list.unshift(entry); else list[at] = entry;   // editing keeps the row where it was
-  storeContacts(list);
+  // the rest of what the book knows (last connection, pin) stays with the device when only its name / note changed
+  const keep = same ? { at: old?.at ?? 0, ...(old?.pin ? { pin: true } : {}) } : { at: 0 };
+  const entry = { id, name: reported, label: $('#ct-label').value.trim().slice(0, 60), note: $('#ct-note').value.trim().slice(0, 200), ...(pwe ? { pwe } : {}), ...(tte ? { tte } : {}), ...(!pwe && (pwDel || old?.npw) ? { npw: true } : {}), ...keep };
+  storeContacts(ZLBook.put(contacts().filter((c) => c.id !== from || id === from), entry));
   $('#ct-pw').value = '';
   $('#dlg-contact').close();
   toast(t('ct_saved'));
@@ -2952,7 +2980,7 @@ function editButton(id) {
   return b;
 }
 // number on one side; the name (the user's own, otherwise the device's) with details under it on the other
-function deviceRow(id, reported, { star = false, note = '' } = {}) {
+function deviceRow(id, reported, { star = false, note = '', when = '' } = {}) {
   const a = document.createElement('span'); a.dir = 'ltr'; a.textContent = fmtId(id);
   const col = document.createElement('span'); col.className = 'who-col';
   const label = contactOf(id)?.label;
@@ -2961,30 +2989,76 @@ function deviceRow(id, reported, { star = false, note = '' } = {}) {
   col.append(main);
   const extra = [label ? reported : '', note].filter(Boolean).join(' · ');
   if (extra) { const s = document.createElement('small'); s.className = 'muted'; s.dir = 'auto'; s.textContent = extra; col.append(s); }
+  if (when) { const s = document.createElement('small'); s.className = 'muted when'; s.dir = 'auto'; s.textContent = when; col.append(s); }
   return [a, col];
+}
+// «last connected: 5 minutes ago» (the time we last connected; an older entry without a time says so)
+function whenText(at) {
+  const a = ZLBook.ago(at, Date.now());
+  return t('ago_' + a.key, { n: a.n });
+}
+function pinButton(c) {
+  const b = document.createElement('button');
+  b.type = 'button'; b.className = 'contact-pin'; b.textContent = '📌';
+  b.setAttribute('aria-pressed', c.pin ? 'true' : 'false');
+  b.title = t(c.pin ? 'contact_unpin' : 'contact_pin'); b.setAttribute('aria-label', `${b.title} ${fmtId(c.id)}`);
+  b.onclick = () => storeContacts(ZLBook.setPin(contacts(), c.id, !c.pin));
+  return b;
+}
+// one click: a device with a kept password connects at once, with nothing typed; otherwise the box gets its number and the dialog asks
+function quickConnect(c) {
+  $('#remote-id').value = fmtId(c.id);
+  if (!c.pwe) return startConnect(String(c.id));
+  invoke('secret_unprotect', { data: c.pwe }).then((pw) => {
+    if (pw) return startConnect(String(c.id), { pw });
+    throw new Error('unreadable');
+  }).catch(() => {
+    // the kept password cannot be opened (another Windows user, a copied profile): it is forgotten, the device stays, and the person is asked
+    storeContacts(ZLBook.forgetPassword(contacts(), c.id));
+    toast(t('pw_unreadable'), true);
+    startConnect(String(c.id));
+  });
 }
 function renderContacts() {
   const ul = $('#contacts');
   const list = contacts();
+  $('#contacts-clear').hidden = !list.length;
   if (!list.length) { const li = document.createElement('li'); li.className = 'empty'; li.textContent = t('no_contacts'); ul.replaceChildren(li); return; }
   ul.replaceChildren(...list.map((c) => {
     const li = document.createElement('li'); li.className = 'contact-row';
     const b = document.createElement('button');
     b.type = 'button'; b.title = t('contact_quick');
-    b.append(...deviceRow(c.id, c.name, { star: !!c.pwe || !!c.tte, note: c.note }));
-    b.onclick = () => {
-      $('#remote-id').value = fmtId(c.id);
-      if (!c.pwe) return startConnect(String(c.id));
-      invoke('secret_unprotect', { data: c.pwe }).then((pw) => startConnect(String(c.id), pw ? { pw } : {})).catch(() => startConnect(String(c.id)));
-    };
+    b.append(...deviceRow(c.id, c.name, { star: !!c.pwe || !!c.tte, note: c.note, when: whenText(c.at) }));
+    b.onclick = () => quickConnect(c);
     const d = document.createElement('button');
     d.type = 'button'; d.className = 'contact-del'; d.textContent = '✕';
     d.title = t('contact_remove'); d.setAttribute('aria-label', t('contact_remove'));
     d.onclick = () => removeContact(c.id);
-    li.append(b, editButton(c.id), d);
+    li.append(b, pinButton(c), editButton(c.id), d);
     return li;
   }));
 }
+setInterval(() => { if (S.view === 'home' || !S.view) renderContacts(); }, 60_000);   // «5 minutes ago» moves on
+
+// «forget the saved password» inside the editor: now, without pressing Save (the device, its names and its trust key stay)
+$('#ct-pw-forget').addEventListener('click', () => {
+  const id = editingContact;
+  if (id === null || !contactOf(id)) return;
+  storeContacts(ZLBook.forgetPassword(contacts(), id));
+  $('#ct-pw-forget').hidden = true; $('#ct-pw-del-wrap').hidden = true; $('#ct-pw').placeholder = t('ct_pw_none');
+  toast(t('ct_pw_forgot'));
+});
+// «clear all»: every device, its names, the kept passwords and trust keys of this PC, after a confirmation
+$('#contacts-clear').addEventListener('click', () => $('#dlg-clear').showModal());
+$('#dlg-clear').addEventListener('close', () => {
+  const dlg = $('#dlg-clear');
+  const rv = dlg.returnValue; dlg.returnValue = '';
+  if (rv !== 'clear') return;
+  S.recall.clear();
+  store.set('recent', []);
+  storeContacts([]);
+  toast(t('clear_done'));
+});
 
 /* ------------------------------------------------------------------ wiring */
 let pastedCred = null;   // a name + password pasted from somebody's «copy» button: { shown, password }
@@ -3858,7 +3932,8 @@ window.addEventListener('beforeunload', () => { for (const id of S.sessions.keys
   applyPtrSize();
   pushTouchMode();
   hostFirstSync();
-  migrateContacts();
+  await migrateContacts();
+  await restoreBook();   // the device book: the page's copy and the file's copy agree before anything is shown
   renderIdentity();
   try { S.deviceName = await invoke('device_name'); } catch { /* ignore */ }
   if (window.ZLVideoDecoder) window.ZLVideoDecoder.supported().then((v) => { S.vdecOk = v; }).catch(() => {});
