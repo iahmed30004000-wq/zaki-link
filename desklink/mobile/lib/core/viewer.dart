@@ -111,6 +111,12 @@ class Pending {
   DateTime? until;
   // «ثق بهالجهاز»: the long-lived key this PC gave; answers the challenge instead of a password (null = a password was typed)
   TrustToken? trust;
+  // the password to keep IF this connection is accepted (a wrong one is never kept); null = nothing to keep
+  String? keepValue;
+  // the person's choice of the «keep the password» box for this connection (null = no box was asked)
+  bool? keepChoice;
+  // the password came from the saved ones: if the PC refuses it, it changed
+  bool fromSaved = false;
 }
 
 class ViewerController extends ChangeNotifier {
@@ -755,6 +761,12 @@ class ViewerController extends ChangeNotifier {
           // the PC's owner revoked it (or switched trust off): the key is useless now, the person types the password
           _dropTrust(p.to);
           _failPending(t('err_trust_gone'), notifyPeer: false);
+        } else if (p != null && p.fromSaved && m['from'] == p.to && m['reason'] == 'bad_password') {
+          // the PC's password changed: ONLY the saved password goes (the device stays in the list); the page asks for the new one
+          final id = p.to.toString();
+          unawaited(identities.forgetPassword(id));
+          needPasswordFor = id;
+          _failPending(t('err_saved_pw_changed'), notifyPeer: false);
         } else if (p != null &&
             m['from'] == p.to &&
             !_retryUpdating(p, m['reason'] as String?)) {
@@ -900,7 +912,7 @@ class ViewerController extends ChangeNotifier {
     final id = m['id'];
     if (id is! int || !validRelayId(id)) return _setError(t('err_unknown_user'));
     if (m['online'] != true) return _setError(t('err_offline'));
-    connect('$id', w.password);
+    connect('$id', w.password, keepPw: w.keepPw);
   }
 
   void _onNotFound(Map<String, dynamic> m) {
@@ -947,8 +959,10 @@ class ViewerController extends ChangeNotifier {
 
   // ---------------------------------------------------------------- connect / handshake
   /// [idText]: what the person typed: a number (digits and spaces), a user name, or a name + password pasted from the other
-  /// device's «copy» button; [pwRaw]: the password as typed.
-  void connect(String idText, String pwRaw) {
+  /// device's «copy» button; [pwRaw]: the password as typed. [keepPw]: the person's choice of «keep this device's password» (the connect page's
+  /// box): it is kept only once the PC ACCEPTED it, so a wrong one never replaces a good one; null = the old setting decides.
+  /// [fromSaved]: the password was taken from the saved ones (a refusal then means it changed).
+  void connect(String idText, String pwRaw, {bool? keepPw, bool fromSaved = false}) {
     _setError('');
     final target = parseTarget(idText);
     if (target == null) {
@@ -971,7 +985,7 @@ class ViewerController extends ChangeNotifier {
           connectingLabel = '';
           _setError(t(_pongs > before ? 'err_relay_old' : 'err_timeout_lookup'));
         });
-      }));
+      }), keepPw: keepPw);
       connectingLabel = t('connecting');
       notifyListeners();
       _send({'t': 'lookup', 'alias': alias});
@@ -987,15 +1001,16 @@ class ViewerController extends ChangeNotifier {
     if (!online) return _setError(t('err_not_connected'));
     if (pending != null || sess != null) return;
     final p = Pending(id, pw.isEmpty ? null : pw)..trust = key;
+    final keep = keepPw ?? settings.rememberPassword;
+    p.keepChoice = pw.isEmpty || fromSaved ? null : keepPw;
+    p.keepValue = keep && pw.isNotEmpty && !fromSaved ? pw : null;
+    p.fromSaved = fromSaved && pw.isNotEmpty;
     p.timer = Timer(_handshakeTimeout, () => _failPending(t(p.nonce != null ? 'err_timeout_ask' : 'err_timeout_silent')));
     pending = p;
     connectingLabel = t('connecting');
     notifyListeners();
     _send({'t': 'connect', 'to': id});
     settings.update((s) => s.lastDeviceId = digits);
-    if (settings.rememberPassword && pw.isNotEmpty) {
-      unawaited(identities.savePassword(digits, pw));
-    }
   }
 
   /// This PC's owner trusts this phone («ثق بهالجهاز»): it opens with no password.
@@ -1009,7 +1024,7 @@ class ViewerController extends ChangeNotifier {
     }
     final pw = await identities.passwordFor(id);
     if (pw == null) return false;
-    connect(id, pw);
+    connect(id, pw, fromSaved: true);
     return true;
   }
 
@@ -1065,6 +1080,36 @@ class ViewerController extends ChangeNotifier {
       await identities.forgetPassword(id);
     }
     settings.update((s) => s.lastDeviceId = '');
+  }
+
+  /// The device whose saved password was refused (it changed): the connect page asks for the new one, once.
+  String? needPasswordFor;
+
+  /// Reads and clears [needPasswordFor].
+  String? takeNeedPassword() {
+    final id = needPasswordFor;
+    needPasswordFor = null;
+    return id;
+  }
+
+  /// «Forget the password»: only the password of this device goes (the device stays, and the box is not ticked again for it).
+  Future<void> forgetDevicePassword(String id) async {
+    await identities.forgetPassword(id);
+    devices.setKeepPassword(id, false);
+    notifyListeners();
+  }
+
+  /// «Clear all»: every device, its names, its kept password and trust key. The phone's own number at the relay stays (it is not an account).
+  Future<void> clearBook() async {
+    final ids = {...devices.ids, ..._trust.keys.map((e) => '$e'), if (settings.lastDeviceId.isNotEmpty) settings.lastDeviceId};
+    for (final id in ids) {
+      await identities.forgetPassword(id);
+    }
+    _trust.clear();
+    await identities.clearAllTrust();
+    devices.clear();
+    settings.update((s) => s.lastDeviceId = '');
+    notifyListeners();
   }
 
   /// Forget one device: its password and its place in the list.
@@ -1156,6 +1201,11 @@ class ViewerController extends ChangeNotifier {
     });
     final info = parseAccept(m);
     devices.touch(p.to.toString(), info.name);
+    // the PC accepted: NOW the password the person typed is kept (when they chose to), and their choice is remembered for this device
+    final kept = p.keepValue;
+    if (kept != null) unawaited(identities.savePassword(p.to.toString(), kept));
+    final choice = p.keepChoice;
+    if (choice != null) devices.setKeepPassword(p.to.toString(), choice);
     _startSession(p.to, info, resumed: false);
   }
 
@@ -2046,7 +2096,8 @@ class ViewerController extends ChangeNotifier {
 
 /// A connect by user name that waits for the relay to say which number the name is.
 class _Lookup {
-  _Lookup(this.password, this.timer);
+  _Lookup(this.password, this.timer, {this.keepPw});
   final String password;
   final Timer timer;
+  final bool? keepPw;
 }

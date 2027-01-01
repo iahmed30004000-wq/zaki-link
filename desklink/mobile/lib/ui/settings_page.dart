@@ -481,16 +481,6 @@ class _SettingsPageState extends State<SettingsPage> {
                   value: s.resumeSession,
                   onChanged: (v) => s.update((x) => x.resumeSession = v),
                 ),
-                SwitchListTile(
-                  key: const ValueKey('s-remember'),
-                  title: Text(t('s_remember')),
-                  subtitle: Text(t('s_remember_hint')),
-                  value: s.rememberPassword,
-                  onChanged: (v) {
-                    s.update((x) => x.rememberPassword = v);
-                    if (!v) c.forgetSaved();
-                  },
-                ),
                 ListTile(
                   key: const ValueKey('s-forget'),
                   leading: const Icon(Icons.delete_outline),

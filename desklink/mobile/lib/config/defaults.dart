@@ -112,7 +112,8 @@ const double kMinPointerSize = 0.2, kMaxPointerSize = 3.0, kPointerSizeStep = 0.
 const double kOldDefaultPointerSize = 1.0;
 
 /// The device list on the first screen: how many recent (not favourite) devices are kept.
-const int kRecentMax = 8;
+/// How many devices the list keeps (every device that was connected to stays; the oldest that is not a favourite goes first past this).
+const int kDeviceBookMax = 50;
 
 /// The gallery folder screenshots of the remote screen are saved in (the Pictures folder, inside a folder with this name).
 const String kScreenshotFolder = 'Zaki Link';

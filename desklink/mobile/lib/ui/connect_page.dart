@@ -48,6 +48,7 @@ class _ConnectPageState extends State<ConnectPage> {
   final TextEditingController _pw = TextEditingController();
   final FocusNode _pwFocus = FocusNode();
   bool _showPw = false;
+  bool _keepPw = true; // «keep this device's password»: ticked for a new device, and not ticked again for one the person said no to
   String _hint = '';
   Set<String> _saved = {}; // devices whose password is kept on this phone
 
@@ -59,7 +60,21 @@ class _ConnectPageState extends State<ConnectPage> {
     _prefill();
     _id.addListener(_onIdText);
     c.devices.addListener(_loadSaved);
+    c.addListener(_onController);
     _loadSaved();
+  }
+
+  /// The PC refused the saved password (it changed): the device stays in the list, its number is put in the box and the password is asked for.
+  void _onController() {
+    final id = c.takeNeedPassword();
+    if (id == null || !mounted) return;
+    setState(() {
+      _saved = {..._saved}..remove(id);
+      _id.text = fmtId(id);
+      _pw.clear();
+      _keepPw = true;
+    });
+    _pwFocus.requestFocus();
   }
 
   /// A name + password pasted from the other device's «copy» button fills both boxes.
@@ -96,6 +111,7 @@ class _ConnectPageState extends State<ConnectPage> {
   void dispose() {
     _id.removeListener(_onIdText);
     c.devices.removeListener(_loadSaved);
+    c.removeListener(_onController);
     _pwFocus.dispose();
     _id.dispose();
     _pw.dispose();
@@ -105,7 +121,7 @@ class _ConnectPageState extends State<ConnectPage> {
   void _go() {
     FocusScope.of(context).unfocus();
     setState(() => _hint = '');
-    c.connect(_id.text, _pw.text);
+    c.connect(_id.text, _pw.text, keepPw: _keepPw);
   }
 
   /// One tap on a device: connect with its saved password, or fill in its number and ask for the password.
@@ -120,6 +136,7 @@ class _ConnectPageState extends State<ConnectPage> {
     setState(() {
       _id.text = fmtId(d.id);
       _pw.clear();
+      _keepPw = !d.noPassword;
       _hint = t('dev_enter_pw');
     });
     _pwFocus.requestFocus();
@@ -145,6 +162,52 @@ class _ConnectPageState extends State<ConnectPage> {
     if (ok == true) await c.forgetDevice(d.id);
   }
 
+  /// «Last connected: 5 minutes ago» (an older entry without a time says it is not known).
+  String _whenText(DeviceEntry d) {
+    if (d.lastAt <= 0) return t('ago_none');
+    final s = DateTime.now().difference(DateTime.fromMillisecondsSinceEpoch(d.lastAt)).inSeconds;
+    if (s < 60) return t('ago_now');
+    if (s < 3600) return t('ago_min', {'n': s ~/ 60});
+    if (s < 86400) return t('ago_hour', {'n': s ~/ 3600});
+    return t('ago_day', {'n': s ~/ 86400});
+  }
+
+  /// «Forget the saved password»: only the password goes (the device stays, and the box is not ticked again for it).
+  Future<void> _forgetPassword(DeviceEntry d) async {
+    await c.forgetDevicePassword(d.id);
+    if (!mounted) return;
+    setState(() {
+      _saved = {..._saved}..remove(d.id);
+      _hint = t('dev_pw_forgot');
+    });
+  }
+
+  /// «Clear all»: after a confirmation, every device, its password and its trust key.
+  Future<void> _clearAll() async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        content: Text(t('dev_clear_confirm')),
+        actions: [
+          TextButton(
+            key: const ValueKey('clear-all-no'),
+            onPressed: () => Navigator.pop(ctx, false),
+            child: Text(t('no')),
+          ),
+          FilledButton(
+            key: const ValueKey('clear-all-yes'),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: Text(t('yes')),
+          ),
+        ],
+      ),
+    );
+    if (ok == true) {
+      await c.clearBook();
+      if (mounted) setState(() => _saved = {});
+    }
+  }
+
   Widget _deviceTile(DeviceEntry d) => Material(
     color: Colors.transparent,
     child: ListTile(
@@ -168,10 +231,20 @@ class _ConnectPageState extends State<ConnectPage> {
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
       ),
-      subtitle: Text(
-        fmtId(d.id),
-        textDirection: TextDirection.ltr,
-        style: const TextStyle(letterSpacing: 1.5),
+      subtitle: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            fmtId(d.id),
+            textDirection: TextDirection.ltr,
+            style: const TextStyle(letterSpacing: 1.5),
+          ),
+          Text(
+            _whenText(d),
+            key: ValueKey('when-${d.id}'),
+            style: const TextStyle(fontSize: 11.5, color: kMutedColor),
+          ),
+        ],
       ),
       trailing: Row(
         mainAxisSize: MainAxisSize.min,
@@ -191,11 +264,11 @@ class _ConnectPageState extends State<ConnectPage> {
               semanticLabel: t('dev_trusted'),
             )
           else if (_saved.contains(d.id))
-            Icon(
-              Icons.key,
-              size: 18,
-              color: kBrandLight,
-              semanticLabel: t('dev_saved_pw'),
+            IconButton(
+              key: ValueKey('forget-pw-${d.id}'),
+              tooltip: t('dev_forget_pw'),
+              icon: const Icon(Icons.key, size: 18, color: kBrandLight),
+              onPressed: () => _forgetPassword(d),
             )
           else
             const Icon(Icons.chevron_left, color: kMutedColor),
@@ -239,9 +312,20 @@ class _ConnectPageState extends State<ConnectPage> {
             ],
             Padding(
               padding: const EdgeInsets.only(top: 4),
-              child: Text(
-                t('dev_tap_hint'),
-                style: const TextStyle(fontSize: 11.5, color: kMutedColor),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      t('dev_tap_hint'),
+                      style: const TextStyle(fontSize: 11.5, color: kMutedColor),
+                    ),
+                  ),
+                  TextButton(
+                    key: const ValueKey('clear-all'),
+                    onPressed: c.connecting ? null : _clearAll,
+                    child: Text(t('dev_clear_all'), style: const TextStyle(fontSize: 12)),
+                  ),
+                ],
               ),
             ),
           ],
@@ -402,6 +486,15 @@ class _ConnectPageState extends State<ConnectPage> {
                       ),
                     ),
                     onSubmitted: (_) => _go(),
+                  ),
+                  CheckboxListTile(
+                    key: const ValueKey('keep-pw'),
+                    value: _keepPw,
+                    onChanged: busy ? null : (v) => setState(() => _keepPw = v ?? true),
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    controlAffinity: ListTileControlAffinity.leading,
+                    title: Text(t('keep_pw'), style: const TextStyle(fontSize: 13.5)),
                   ),
                   if (_hint.isNotEmpty && c.error.isEmpty)
                     Padding(
